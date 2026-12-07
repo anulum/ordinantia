@@ -104,6 +104,8 @@ def test_real_env_scratch_allowlist_root_temp_and_tmpfs_refusals(
     default_tmp = Path(tempfile.gettempdir())
     with pytest.raises(ValueError, match="system temp"):
         validate_non_root_scratch_root(default_tmp, allowed_scratch_roots=(default_tmp,))
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    assert importers._system_temp_roots() == (sys_tmp, sys_var_tmp)
     monkeypatch.undo()
 
     os_root = Path(os.sep)
