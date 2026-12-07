@@ -1,0 +1,12 @@
+{
+  "capabilities": [],
+  "claims": [],
+  "evidence_maturity": "architecture_only",
+  "lifecycle": "public_repository",
+  "qualified_owned_schema_ids": [],
+  "repository_name": "ORDINANTIA",
+  "source_metadata": {
+    "path": "repository-domain.json",
+    "sha256": "cb0f14219772611e677458af40d526b1afa7f1d14c4d77546ff36c3e31c69aaf"
+  }
+}

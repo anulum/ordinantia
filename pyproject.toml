@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — package and tooling configuration
+[build-system]
+requires = ["setuptools>=75.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ordinantia"
+version = "0.1.0"
+description = "Unified Work Graph schemas, registries, offline validator and provenance tooling."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "LICENSES/*", "NOTICE.md"]
+authors = [
+    { name = "Miroslav Šotek", email = "protoscience@anulum.li" },
+]
+keywords = ["work-graph", "provenance", "governance", "offline-validation", "json-schema"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/anulum/ordinantia"
+Repository = "https://github.com/anulum/ordinantia"
+Documentation = "https://anulum.github.io/ordinantia/"
+Issues = "https://github.com/anulum/ordinantia/issues"
+Changelog = "https://github.com/anulum/ordinantia/blob/main/CHANGELOG.md"
+
+[project.scripts]
+ordinantia = "ordinantia.cli:main"
+
+[project.entry-points."synapse.cli"]
+work = "ordinantia.cli:add_synapse_parsers"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ordinantia = ["py.typed", "schemas/*.json"]
+
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+package = "ordinantia"
+package_dir = "src"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tools", "tests"]
+exclude = [
+    ".git",
+    ".venv",
+    ".tool-cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "__pycache__",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "D"]
+ignore = ["D105"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+mypy_path = ["src", "tools"]
+explicit_package_bases = true
+files = ["src", "tools", "tests"]
+cache_dir = ".tool-cache/mypy"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tools"]
+filterwarnings = ["error"]
+addopts = "--strict-config --strict-markers --doctest-modules"
+
+[tool.coverage.run]
+branch = true
+source = ["ordinantia", "tools"]
+data_file = ".tool-cache/coverage/data"
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+precision = 2

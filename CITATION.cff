@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — citation metadata
+cff-version: 1.2.0
+message: Cite this repository when referencing Ordinantia schemas or offline validation rules.
+title: Ordinantia
+version: 0.1.0
+authors:
+  - family-names: Šotek
+    given-names: Miroslav
+    orcid: https://orcid.org/0009-0009-3560-0851
+license: AGPL-3.0-or-later
+repository-code: https://github.com/anulum/ordinantia
+url: https://github.com/anulum/ordinantia
+keywords:
+  - work-graph
+  - governance
+  - provenance
+  - offline-validation

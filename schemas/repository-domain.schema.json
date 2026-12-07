@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "claims": {
+      "maxItems": 0,
+      "type": "array"
+    },
+    "domain_runtime_dependencies": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "evidence_maturity": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "lifecycle": {
+      "const": "local_scaffold"
+    },
+    "owner_group": {
+      "const": "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS"
+    },
+    "planned_owned_schema_ids": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "public_remote": {
+      "const": "https://github.com/anulum/ordinantia"
+    },
+    "qualified_owned_schema_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "repository_name": {
+      "const": "ORDINANTIA"
+    },
+    "validation_profile": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "const": "gotm.enterprise-repository-tier0.local-scaffold"
+        },
+        "profile_sha256": {
+          "const": "f9e5fe99494efddaf7546af6b73d84b8ef7438342a6c5894a3e89379df84fcca"
+        },
+        "revision": {
+          "const": "2026-12-07"
+        },
+        "standard_sha256": {
+          "const": "b2962611e68f12a8690c8195127f78d3e103b67ca7d4b3d9d7956fc23cddf840"
+        }
+      },
+      "required": [
+        "id",
+        "profile_sha256",
+        "revision",
+        "standard_sha256"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "capabilities",
+    "claims",
+    "domain_runtime_dependencies",
+    "evidence_maturity",
+    "lifecycle",
+    "owner_group",
+    "planned_owned_schema_ids",
+    "public_remote",
+    "qualified_owned_schema_ids",
+    "repository_name",
+    "validation_profile"
+  ],
+  "title": "Ordinantia local repository metadata",
+  "type": "object"
+}

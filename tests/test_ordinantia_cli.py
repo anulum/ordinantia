@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — tests for ordinantia CLI and Synapse work plugin
+"""Exercise standalone ``ordinantia`` CLI and ``synapse work`` plugin registration."""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+from pathlib import Path
+
+from ordinantia import __version__
+from ordinantia.cli import add_synapse_parsers, main
+
+
+def test_cli_version_and_invalid_invocation() -> None:
+    """Version exits cleanly and unknown flags fail with exit code 4."""
+    assert __version__ == "0.1.0"
+    assert main(["--version"]) == 0
+    assert main(["--unknown-flag"]) == 4
+    assert main([]) == 4
+
+
+def test_cli_status_and_validate_offline(tmp_path: Path) -> None:
+    """Status and validate succeed on an existing directory and refuse missing roots."""
+    buf = io.StringIO()
+    assert main(["status", "--offline", "--root", str(tmp_path), "--json"], stdout=buf) == 0
+    doc = json.loads(buf.getvalue())
+    assert doc["status"] == "ok"
+    assert doc["package"] == "ordinantia"
+
+    txt = io.StringIO()
+    assert main(["validate", "--offline", "--root", str(tmp_path)], stdout=txt) == 0
+    assert "ordinantia validate (offline): pass" in txt.getvalue()
+
+    missing = tmp_path / "does_not_exist"
+    err = io.StringIO()
+    assert main(["status", "--root", str(missing), "--json"], stdout=err) == 2
+    assert json.loads(err.getvalue())["status"] == "unavailable"
+
+    verr = io.StringIO()
+    assert main(["validate", "--root", str(missing), "--json"], stdout=verr) == 2
+    vdoc = json.loads(verr.getvalue())
+    assert vdoc["status"] == "refused"
+    assert vdoc["issues"][0]["rule"] == "VAL-00"
+
+
+def test_synapse_work_plugin_entry_point_without_synapse_import(tmp_path: Path) -> None:
+    """Registering ``synapse work`` works standalone without importing ``synapse_channel``."""
+    parent = argparse.ArgumentParser(prog="synapse")
+    sub = parent.add_subparsers(dest="command")
+    add_synapse_parsers(sub)
+    parsed = parent.parse_args(["work", "status", "--offline", "--root", str(tmp_path)])
+    assert parsed.command == "work"
+    assert parsed.func(parsed) == 0

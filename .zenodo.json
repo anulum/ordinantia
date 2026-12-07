@@ -1,0 +1,20 @@
+{
+  "creators": [
+    {
+      "affiliation": "ANULUM",
+      "name": "Šotek, Miroslav",
+      "orcid": "0009-0009-3560-0851"
+    }
+  ],
+  "description": "Standalone Unified Work Graph schemas, registries, offline validator and provenance tooling.",
+  "keywords": [
+    "work-graph",
+    "governance",
+    "provenance",
+    "offline-validation"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "title": "Ordinantia",
+  "upload_type": "software",
+  "version": "0.1.0"
+}

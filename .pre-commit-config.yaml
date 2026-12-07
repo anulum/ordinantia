@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — local Git hook configuration
+minimum_pre_commit_version: "4.0.0"
+default_install_hook_types: [pre-commit, pre-push, commit-msg]
+fail_fast: false
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: Python lint and NumPy docstrings
+        entry: ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: Python formatting
+        entry: ruff format --check
+        language: system
+        types: [python]
+      - id: mypy
+        name: Strict typing across src, tools and tests
+        entry: mypy --strict src tools tests
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: preflight
+        name: Ordinantia repository preflight gates
+        entry: python3 -B tools/preflight.py --root . --json
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: reuse
+        name: REUSE licence and attribution lint
+        entry: reuse lint
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: bandit
+        name: Bandit static security check
+        entry: bandit -r src tools -q
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: typos
+        name: Spell check with typos
+        entry: typos
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: gitleaks
+        name: Secret scan with gitleaks
+        entry: gitleaks git --pre-commit --staged --no-banner --redact
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: actionlint-zizmor
+        name: Workflow lint and security analysis
+        entry: bash -c "actionlint && zizmor --offline .github/workflows"
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: config-format-lint
+        name: YAML, Markdown and TOML lint
+        entry: bash -c "yamllint . && markdownlint . && taplo fmt --check"
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: vale
+        name: Prose style check with Vale
+        entry: vale docs README.md
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: commit-message
+        name: Conventional Commit and trailer policy
+        entry: python3 -B tools/check_commit_message.py
+        language: system
+        stages: [commit-msg]
