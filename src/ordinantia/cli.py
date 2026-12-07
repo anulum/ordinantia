@@ -155,6 +155,56 @@ def _offline_import_scan(
     return 0, payload
 
 
+def _offline_scan_evidence(repo_root: Path) -> tuple[int, dict[str, object]]:
+    """Run the D09 R41 candidate-only repository evidence scanner offline."""
+    from ordinantia.scanner import scan_repository_evidence
+
+    scan = scan_repository_evidence(repo_root)
+    blocking = cast(list[object], scan["blocking_findings"])
+    payload: dict[str, object] = {
+        "command": "scan-evidence",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "pass" if not blocking else "refused",
+        "scan": scan,
+    }
+    return (0 if not blocking else 2), payload
+
+
+def _offline_generate_surfaces(
+    profile_path: Path, output_dir: Path
+) -> tuple[int, dict[str, object]]:
+    """Generate deterministic COMPLIANCE.md, PRACTICES.md and public AGENTS.md from a profile."""
+    from ordinantia.generators import (
+        compute_effective_profile_lock,
+        generate_compliance_md,
+        generate_discoverability_metadata,
+        generate_practices_md,
+        generate_public_agents_md,
+    )
+
+    profile = cast(dict[str, object], json.loads(profile_path.read_text(encoding="utf-8")))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "COMPLIANCE.md").write_text(generate_compliance_md(profile), encoding="utf-8")
+    (output_dir / "PRACTICES.md").write_text(generate_practices_md(profile), encoding="utf-8")
+    (output_dir / "AGENTS.md").write_text(generate_public_agents_md(profile), encoding="utf-8")
+    disc = generate_discoverability_metadata(profile)
+    (output_dir / "discoverability.json").write_text(
+        json.dumps(disc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    payload: dict[str, object] = {
+        "command": "generate-surfaces",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "ok",
+        "effective_profile_lock_sha256": compute_effective_profile_lock(profile),
+        "output_dir": str(output_dir.resolve()),
+    }
+    return 0, payload
+
+
 def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
     """Write structured JSON or concise plain text to ``stream``."""
     if as_json:
@@ -185,6 +235,10 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
             scratch_root=args.scratch_root,
             allowed_scratch_roots=list(args.allowed_scratch_root or ()),
         )
+    elif subcmd == "scan-evidence":
+        code, payload = _offline_scan_evidence(Path(args.root))
+    elif subcmd == "generate-surfaces":
+        code, payload = _offline_generate_surfaces(Path(args.profile), Path(args.output_dir))
     else:
         return 4
     _emit(payload, as_json=bool(args.json), stream=stream)
@@ -239,6 +293,15 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         ),
     )
     imp_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    scan_cmd = sub.add_parser("scan-evidence", help="Run R41 candidate-only evidence scanner.")
+    scan_cmd.add_argument("--root", default=".", help="Repository root to scan.")
+    scan_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    gen_cmd = sub.add_parser("generate-surfaces", help="Generate COMPLIANCE/PRACTICES/AGENTS.")
+    gen_cmd.add_argument("--profile", required=True, help="JSON repository profile path.")
+    gen_cmd.add_argument("--output-dir", required=True, help="Target directory for generated docs.")
+    gen_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
 def add_synapse_parsers(

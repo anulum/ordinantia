@@ -60,6 +60,33 @@ _NON_ITEM_PREFIXES: Final[frozenset[str]] = frozenset(
         "PCI",
         "SOC",
         "OSPS",
+        "PEP",
+        "CEN",
+        "CLC",
+        "ITU",
+        "EN",
+        "ENDF",
+        "ECMA",
+        "OCI",
+        "WCAG",
+        "TLP",
+        "CVSS",
+        "SSVC",
+        "EPSS",
+        "ASVS",
+        "MASVS",
+        "LLM",
+        "OR",
+        "BIS",
+        "NQA",
+        "RG",
+        "SSG",
+        "CFR",
+        "INCF",
+        "TUF",
+        "CODATA",
+        "OCFL",
+        "BCP",
     }
 )
 
@@ -85,6 +112,25 @@ _FORBIDDEN_VOCAB: Final[tuple[str, ...]] = (
 )
 _VENDOR_LEAK_RE = re.compile(
     r"\b(?:anthropic|openai|google|claude-opus|claude-sonnet|gpt-4|gpt-5|gemini-\d)\b",
+    re.IGNORECASE,
+)
+_LOCK_HEADER_RE = re.compile(
+    r"<!--\s*uwg-generated:\s*effective_profile_lock=sha256:([0-9a-f]{64})\s*-->"
+)
+_MD_BADGE_RE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)")
+_THIRD_PARTY_VERIFIER_BADGE_RE = re.compile(
+    r"^https?://(?:"
+    r"img\.shields\.io/(?:pypi|github|conda|codecov|librariesio|readthedocs|ossf-scorecard|zenodo)/"
+    r"|(?:www\.)?bestpractices\.dev/projects/\d+/badge"
+    r"|api\.reuse\.software/badge/|api\.(?:securityscorecards|scorecard)\.dev/projects/"
+    r"|github\.com/[^/]+/[^/]+/actions/workflows/[^/]+/badge\.svg"
+    r"|zenodo\.org/badge/|codecov\.io/"
+    r")",
+    re.IGNORECASE,
+)
+_SELF_ASSERTED_CONFORMANCE_RE = re.compile(
+    r"\b(?:ISO[- _]*\d*|SOC[- _]*2|GDPR|CRA|PLD|NIST|SSDF|SLSA|FIPS|OSPS)\b"
+    r".{0,24}\b(?:compliant|certified|conformant|verified|gold|silver|level[- _]*[1-4])\b",
     re.IGNORECASE,
 )
 _ZERO_FAULT_ENDS: Final[frozenset[str]] = frozenset({"preempted", "quota_yield", "host_reaped"})
@@ -660,6 +706,29 @@ def validate_work_bundle(
             findings.append(
                 ValidationFinding("VAL-30", surface, "vendor/model name leaked on public surface")
             )
+        expected_lock = pub.get("expected_lock_sha256")
+        if is_public and isinstance(expected_lock, str) and expected_lock:
+            m_lock = _LOCK_HEADER_RE.search(content)
+            if m_lock is None or m_lock.group(1) != expected_lock:
+                findings.append(
+                    ValidationFinding(
+                        "VAL-30",
+                        surface,
+                        "generated surface EffectiveProfileLock mismatch or hand edit",
+                    )
+                )
+        if is_public:
+            for alt_text, badge_url in _MD_BADGE_RE.findall(content):
+                if _THIRD_PARTY_VERIFIER_BADGE_RE.match(badge_url):
+                    continue
+                if _SELF_ASSERTED_CONFORMANCE_RE.search(f"{alt_text} {badge_url}"):
+                    findings.append(
+                        ValidationFinding(
+                            "VAL-30",
+                            surface,
+                            "unverified self-asserted standard conformance badge",
+                        )
+                    )
         for claim in cast(list[dict[str, object]], pub.get("claims", [])):
             status = str(claim.get("status", ""))
             if status in {"implements", "conformance-tested", "certified"} and not claim.get(

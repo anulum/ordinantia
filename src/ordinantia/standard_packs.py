@@ -55,6 +55,7 @@ _TARGET_LEVELS: Final[frozenset[str]] = frozenset(
 )
 _SEVERITIES: Final[frozenset[str]] = frozenset({"P0", "P1", "P2", "P3", "P4"})
 _STANDARD_CLASSES: Final[frozenset[str]] = frozenset({"NOW", "ADOPT", "WHEN", "WATCH"})
+_DECISION_DATE_RE: Final = re.compile(r"(20\d{2})-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])")
 
 STANDARDS_REGISTRY_PATH = Path(__file__).resolve().parent / "data" / "standards.json"
 
@@ -71,18 +72,38 @@ class PackSigner(Protocol):
         """Sign ``payload_digest`` under RIGOR's domain-separated Ed25519 v1 protocol."""
 
 
-def sealed_owner_decision_digests(coord_root: Path) -> frozenset[str]:
-    """Return SHA-256 hex digests of every sealed ``OWNER_DECISION_*.md`` under ``coord_root``."""
+def _iter_owner_decision_files(coord_root: Path) -> list[Path]:
+    """Return all ``OWNER_DECISION_*.md`` files under ``coord_root``."""
     if not coord_root.is_dir():
-        return frozenset()
+        return []
     roots = [sub for name in ("planning", "handovers") if (sub := coord_root / name).is_dir()]
     patterns = ("OWNER_DECISION_*.md", "*/OWNER_DECISION_*.md", "*/*/OWNER_DECISION_*.md")
     candidates: list[Path] = [p for sub in roots for pat in patterns for p in sub.glob(pat)]
     candidates.extend(coord_root.glob("OWNER_DECISION_*.md"))
     if not roots:
         candidates.extend(p for pat in patterns[1:] for p in coord_root.glob(pat))
+    return [p for p in candidates if p.is_file()]
+
+
+def sealed_owner_decision_dates(coord_root: Path) -> dict[str, str]:
+    """Return ``{sha256_hex: 'YYYY-MM-DD'}`` for sealed ``OWNER_DECISION_*.md`` files."""
+    dates: dict[str, str] = {}
+    for path in _iter_owner_decision_files(coord_root):
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        match = _DECISION_DATE_RE.search(path.name) or _DECISION_DATE_RE.search(
+            raw.decode("utf-8", errors="replace")[:2048]
+        )
+        if match is not None:
+            dates[digest] = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+    return dates
+
+
+def sealed_owner_decision_digests(coord_root: Path) -> frozenset[str]:
+    """Return SHA-256 hex digests of every sealed ``OWNER_DECISION_*.md`` under ``coord_root``."""
     return frozenset(
-        hashlib.sha256(path.read_bytes()).hexdigest() for path in candidates if path.is_file()
+        hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in _iter_owner_decision_files(coord_root)
     )
 
 
