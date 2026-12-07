@@ -18,24 +18,28 @@ from typing import TextIO
 
 from check_repository_metadata import validate_repository_metadata
 from check_source_provenance import validate_source_provenance
+from check_suppression_markers import validate_suppression_markers
 from check_workflow_policy import validate_workflow_policy
 
 
 def run_preflight(root: Path) -> tuple[int, dict[str, object]]:
-    """Execute metadata, provenance and workflow gates against ``root``."""
+    """Execute metadata, provenance, workflow and suppression-marker gates against ``root``."""
     meta = validate_repository_metadata(root)
     prov = validate_source_provenance(root)
     wf = validate_workflow_policy(root)
+    marks, justified_count = validate_suppression_markers(root)
     checks = {
         "repository_metadata": [{"path": i.path, "code": i.code} for i in meta],
         "source_provenance": [{"path": i.path, "code": i.code} for i in prov],
         "workflow_policy": [{"path": i.path, "code": i.code} for i in wf],
+        "suppression_markers": [{"path": i.path, "line": i.line, "code": i.code} for i in marks],
     }
-    passed = not (meta or prov or wf)
+    passed = not (meta or prov or wf or marks)
     payload: dict[str, object] = {
         "gate": "preflight",
         "scope": "local_scaffold",
         "status": "pass" if passed else "refused",
+        "justified_pragma_count": justified_count,
         "checks": checks,
     }
     return (0 if passed else 2), payload
@@ -59,5 +63,5 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None) -> 
     return code
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

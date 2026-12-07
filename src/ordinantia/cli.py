@@ -11,15 +11,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO, cast
+from typing import TextIO, cast
 
 from ordinantia import __version__
-
-if TYPE_CHECKING:  # pragma: no cover
-    from ordinantia.model_check import DisabledGuard
 
 
 def _offline_status(root: Path) -> tuple[int, dict[str, object]]:
@@ -88,11 +86,11 @@ def _offline_why(item_id: str, bundle_path: Path) -> tuple[int, dict[str, object
     return 0, payload
 
 
-def _offline_model_check(disabled_guard: DisabledGuard) -> tuple[int, dict[str, object]]:
+def _offline_model_check(disabled_guard: str) -> tuple[int, dict[str, object]]:
     """Run the 1:1 Python exhaustive BFS mirror of ``UWGExecution.tla``."""
-    from ordinantia.model_check import run_model_check
+    from ordinantia.model_check import DisabledGuard, run_model_check
 
-    res = run_model_check(disabled_guard=disabled_guard)
+    res = run_model_check(disabled_guard=cast(DisabledGuard, disabled_guard))
     payload: dict[str, object] = {
         "command": "model-check",
         "mode": "offline",
@@ -117,9 +115,15 @@ def _offline_import_scan(
     untracked_files: Sequence[str],
     sqlite_db: str | None,
     scratch_root: str | None,
+    allowed_scratch_roots: Sequence[str] = (),
 ) -> tuple[int, dict[str, object]]:
     """Run a zero-mutation D08 read-only import scan for ``namespace``."""
     from ordinantia.importers import import_namespace_readonly
+
+    configured_allowed = list(allowed_scratch_roots)
+    if not configured_allowed:
+        env_roots = os.environ.get("ORDINANTIA_ALLOWED_SCRATCH_ROOTS", "")
+        configured_allowed = [p for p in env_roots.split(os.pathsep) if p.strip()]
 
     try:
         changeset, report = import_namespace_readonly(
@@ -128,6 +132,7 @@ def _offline_import_scan(
             untracked_todo_files=[Path(p) for p in untracked_files],
             sqlite_db_path=Path(sqlite_db) if sqlite_db else None,
             scratch_root=Path(scratch_root) if scratch_root else None,
+            allowed_scratch_roots=[Path(p) for p in configured_allowed],
         )
     except (OSError, RuntimeError, ValueError) as exc:
         return 2, {
@@ -170,7 +175,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     elif subcmd == "why":
         code, payload = _offline_why(str(args.item_id), Path(args.bundle))
     elif subcmd == "model-check":
-        code, payload = _offline_model_check(cast("DisabledGuard", args.disable_guard))
+        code, payload = _offline_model_check(str(args.disable_guard))
     elif subcmd == "import-scan":
         code, payload = _offline_import_scan(
             str(args.namespace),
@@ -178,6 +183,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
             untracked_files=list(args.untracked_todo or ()),
             sqlite_db=args.sqlite_db,
             scratch_root=args.scratch_root,
+            allowed_scratch_roots=list(args.allowed_scratch_root or ()),
         )
     else:
         return 4
@@ -221,7 +227,16 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     imp_cmd.add_argument(
         "--scratch-root",
         default=None,
-        help="Explicit non-root scratch directory required when --sqlite-db is set.",
+        help="Explicit allowlisted non-root scratch directory required when --sqlite-db is set.",
+    )
+    imp_cmd.add_argument(
+        "--allowed-scratch-root",
+        action="append",
+        default=[],
+        help=(
+            "Configured allowed non-root scratch volume "
+            "(repeatable; or ORDINANTIA_ALLOWED_SCRATCH_ROOTS)."
+        ),
     )
     imp_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
@@ -262,5 +277,5 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None) -> 
     return _run_work_namespace(args, stream=stream)
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

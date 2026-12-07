@@ -83,5 +83,5 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None) -> 
     return 0
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

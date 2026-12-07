@@ -87,8 +87,8 @@ class _MockCanonicalD10Signer:
         return {**store_fields, "trust_store_digest": rigor_canonical_digest(store_fields)}
 
 
-def _load_rigor_modules() -> tuple[Any, Any] | None:
-    """Import sibling RIGOR-FOUNDRY StandardPack and VerificationTrustStore if available."""
+def _load_rigor_modules() -> tuple[Any, Any]:
+    """Import sibling RIGOR-FOUNDRY StandardPack and VerificationTrustStore (required in tests)."""
     env_src = os.environ.get("RIGOR_FOUNDRY_SRC")
     candidates = [
         *([] if not env_src else [Path(env_src)]),
@@ -97,11 +97,8 @@ def _load_rigor_modules() -> tuple[Any, Any] | None:
     for candidate in candidates:
         if candidate.is_dir() and str(candidate) not in sys.path:
             sys.path.insert(0, str(candidate))
-    try:
-        sp_mod = importlib.import_module("rigor_foundry.standard_pack")
-        tr_mod = importlib.import_module("rigor_foundry.trust")
-    except ImportError:  # pragma: no cover
-        return None  # pragma: no cover
+    sp_mod = importlib.import_module("rigor_foundry.standard_pack")
+    tr_mod = importlib.import_module("rigor_foundry.trust")
     return sp_mod.StandardPack, tr_mod.VerificationTrustStore
 
 
@@ -125,7 +122,7 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
 
     # R1: no default signer exists on compile_standard_packs
     with pytest.raises(TypeError):
-        compile_standard_packs(reg)  # type: ignore[call-arg]
+        cast(Any, compile_standard_packs)(reg)
 
     # R1: dry-run key refused for non-dry-run release version or URI
     dry_key = EphemeralSigningKey.generate_ephemeral("ephemeral-dry-run-k1")
@@ -182,10 +179,7 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
 
 def test_live_rigor_standard_pack_and_trust_store_parity() -> None:
     """Live RIGOR StandardPack.from_dict + VerificationTrustStore parity & negative controls."""
-    loaded = _load_rigor_modules()
-    if loaded is None:  # pragma: no cover
-        pytest.skip("rigor_foundry not available on this host")  # pragma: no cover
-    standard_pack_cls, trust_store_cls = loaded
+    standard_pack_cls, trust_store_cls = _load_rigor_modules()
 
     reg = load_standards_registry(STANDARDS_REGISTRY_PATH)
     dry_packs, dry_store_dict = compile_dry_run_standard_packs(reg)

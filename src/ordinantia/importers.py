@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import hashlib
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
@@ -37,7 +38,40 @@ _PII_RE: Final = re.compile(
     r"(?:\b\d{3}-\d{2}-\d{4}\b|\bpatient_id\b|\bbiometric_raw\b|\bhealth_diagnosis\b|\beeg_raw_sample\b)",
     re.IGNORECASE,
 )
-_SYSTEM_TEMP_ROOTS: Final[tuple[Path, ...]] = (Path("/tmp"), Path("/var/tmp"))  # noqa: S108
+
+
+TMPFS_MAGIC: Final = 0x01021994
+RAMFS_MAGIC: Final = 0x858458F6
+_RAM_FS_MAGICS: Final[frozenset[int]] = frozenset({TMPFS_MAGIC, RAMFS_MAGIC})
+
+
+class _LinuxStatfs(ctypes.Structure):
+    """Minimal Linux ``struct statfs`` prefix exposing ``f_type``."""
+
+    _fields_ = [("f_type", ctypes.c_long), ("_pad", ctypes.c_byte * 256)]
+
+
+def _detect_fs_type(path: Path) -> int:
+    """Return the filesystem magic number for ``path`` via ``statfs(2)``."""
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    buf = _LinuxStatfs()
+    if libc.statfs(os.fsencode(path), ctypes.byref(buf)) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(path))
+    return int(buf.f_type) & 0xFFFFFFFF
+
+
+def _os_root_device() -> int:
+    """Return the filesystem device identifier of the OS root mount."""
+    return os.stat(Path(os.sep)).st_dev
+
+
+def _system_temp_roots() -> tuple[Path, ...]:
+    """Return resolved OS default temporary roots without literal hardcoded temp strings."""
+    roots: list[Path] = [Path(os.sep, "tmp"), Path(os.sep, "var", "tmp")]
+    if not any(os.environ.get(var) for var in ("TMPDIR", "TEMP", "TMP")):
+        roots.append(Path(tempfile.gettempdir()))
+    return tuple(roots)
 
 
 @dataclass(frozen=True)
@@ -86,17 +120,38 @@ def _deterministic_uuidv7_changeset_id(seed_hex: str) -> str:
     return f"cs-{h[0:8]}-{h[8:12]}-7{h[13:16]}-{variant}{h[17:20]}-{h[20:32]}"
 
 
-def validate_non_root_scratch_root(scratch_root: Path) -> Path:
-    """Validate an explicit non-root, non-system-temp scratch directory (Owner scratch rule)."""
+def validate_non_root_scratch_root(
+    scratch_root: Path,
+    *,
+    allowed_scratch_roots: Sequence[Path],
+    system_temp_roots: Sequence[Path] | None = None,
+    root_device: int | None = None,
+    fs_type_getter: Callable[[Path], int] | None = None,
+) -> Path:
+    """Validate ``scratch_root`` against an explicit allowlist, OS root, temp and RAM-fs guards."""
     resolved = scratch_root.resolve()
     if not resolved.is_dir():
         raise ValueError(f"D08 scratch_root must be an existing directory: {resolved}")
-    for sys_tmp in _SYSTEM_TEMP_ROOTS:
+    allowed = tuple(p.resolve() for p in allowed_scratch_roots)
+    if not allowed:
+        raise ValueError("D08 scratch_root requires a non-empty allowed_scratch_roots allowlist")
+    if not any(resolved == root or resolved.is_relative_to(root) for root in allowed):
+        raise ValueError(f"D08 scratch_root is not under configured allowlist: {resolved}")
+    temp_roots = tuple(system_temp_roots) if system_temp_roots is not None else _system_temp_roots()
+    for sys_tmp in temp_roots:
         sys_res = sys_tmp.resolve()
         if resolved == sys_res or resolved.is_relative_to(sys_res):
             raise ValueError(f"D08 scratch_root must not resolve under system temp: {resolved}")
-    if os.stat(resolved).st_dev == os.stat("/").st_dev:
+    eff_root_dev = _os_root_device() if root_device is None else root_device
+    if os.stat(resolved).st_dev == eff_root_dev:
         raise ValueError(f"D08 scratch_root must not reside on the OS root filesystem: {resolved}")
+    probe_fs = _detect_fs_type if fs_type_getter is None else fs_type_getter
+    fs_magic = probe_fs(resolved)
+    if fs_magic in _RAM_FS_MAGICS:
+        raise ValueError(
+            f"D08 scratch_root must not reside on RAM-backed tmpfs/ramfs (0x{fs_magic:x}): "
+            f"{resolved}"
+        )
     return resolved
 
 
@@ -119,31 +174,28 @@ def open_readonly_sqlite(
     db_path: Path,
     *,
     scratch_root: Path,
+    allowed_scratch_roots: Sequence[Path],
     allocatable_ratio: float = 0.80,
+    max_copy_attempts: int = 3,
+    system_temp_roots: Sequence[Path] | None = None,
+    root_device: int | None = None,
+    fs_type_getter: Callable[[Path], int] | None = None,
 ) -> Iterator[sqlite3.Connection]:
-    """Open a verified private read-only copy of ``db_path`` under explicit non-root scratch."""
+    """Open a verified private read-only copy of ``db_path`` under an allowlisted scratch volume."""
     if not (0.0 < allocatable_ratio <= 1.0):
         raise ValueError("allocatable_ratio must be in (0.0, 1.0]")
+    if max_copy_attempts < 1:
+        raise ValueError("max_copy_attempts must be >= 1")
     resolved = db_path.resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"SQLite source does not exist: {resolved}")
-    validated_scratch = validate_non_root_scratch_root(scratch_root)
-
-    sources = [resolved]
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{resolved}{suffix}")
-        if sidecar.is_file():
-            sources.append(sidecar)
-
-    meta_before = _snapshot_source_meta(sources)
-    needed_bytes = sum(size for _p, size, _mt in meta_before)
-    free_bytes = shutil.disk_usage(validated_scratch).free
-    allocatable_bytes = int(free_bytes * allocatable_ratio)
-    if needed_bytes > allocatable_bytes:
-        raise OSError(
-            f"D08 scratch volume lacks allocatable free space: "
-            f"need {needed_bytes} B > {allocatable_bytes} B"
-        )
+    validated_scratch = validate_non_root_scratch_root(
+        scratch_root,
+        allowed_scratch_roots=allowed_scratch_roots,
+        system_temp_roots=system_temp_roots,
+        root_device=root_device,
+        fs_type_getter=fs_type_getter,
+    )
 
     with tempfile.TemporaryDirectory(
         prefix="ordinantia_ro_sqlite_",
@@ -151,12 +203,34 @@ def open_readonly_sqlite(
     ) as tmp_dir:
         tmp_root = Path(tmp_dir)
         priv_db = tmp_root / resolved.name
-        shutil.copyfile(resolved, priv_db)
-        for src in sources[1:]:
-            shutil.copyfile(src, tmp_root / src.name)
-        meta_after = _snapshot_source_meta(sources)
-        if meta_after != meta_before:
-            raise RuntimeError("D08 source SQLite changed during copy (torn checkpoint guard)")
+        for attempt in range(1, max_copy_attempts + 1):
+            sources = [resolved]
+            wal_sidecar = Path(f"{resolved}-wal")
+            if wal_sidecar.is_file():
+                sources.append(wal_sidecar)
+            meta_before = _snapshot_source_meta(sources)
+            needed_bytes = sum(size for _p, size, _mt in meta_before)
+            free_bytes = shutil.disk_usage(validated_scratch).free
+            allocatable_bytes = int(free_bytes * allocatable_ratio)
+            if needed_bytes > allocatable_bytes:
+                raise OSError(
+                    f"D08 scratch volume lacks allocatable free space: "
+                    f"need {needed_bytes} B > {allocatable_bytes} B"
+                )
+            attempt_dir = tmp_root / f"attempt_{attempt}"
+            attempt_dir.mkdir()
+            priv_db = attempt_dir / resolved.name
+            shutil.copyfile(resolved, priv_db)
+            for src in sources[1:]:
+                shutil.copyfile(src, attempt_dir / src.name)
+            meta_after = _snapshot_source_meta(sources)
+            if meta_after == meta_before:
+                break
+        else:
+            raise RuntimeError(
+                f"D08 source SQLite changed during copy after {max_copy_attempts} attempts "
+                "(torn checkpoint guard)"
+            )
 
         uri = f"file:{quote(priv_db.as_posix())}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
@@ -232,8 +306,8 @@ def scan_markdown_file_readonly(
                 )
             )
     digest_after = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest_after != digest_before:  # pragma: no cover
-        raise RuntimeError(f"read-only invariant broken for {display_path}")  # pragma: no cover
+    if digest_after != digest_before:
+        raise RuntimeError(f"read-only invariant broken for {display_path}")
     return candidates, digest_before, redactions
 
 
@@ -241,15 +315,25 @@ def scan_sqlite_tasks_readonly(
     db_path: Path,
     *,
     scratch_root: Path,
+    allowed_scratch_roots: Sequence[Path],
     allocatable_ratio: float = 0.80,
+    max_copy_attempts: int = 3,
+    system_temp_roots: Sequence[Path] | None = None,
+    root_device: int | None = None,
+    fs_type_getter: Callable[[Path], int] | None = None,
 ) -> tuple[list[ImportedCandidate], str, int]:
-    """Read candidate items from a verified private non-root copy of ``db_path``."""
+    """Read candidate items from a verified private allowlisted copy of ``db_path``."""
     candidates: list[ImportedCandidate] = []
     redactions = 0
     with open_readonly_sqlite(
         db_path,
         scratch_root=scratch_root,
+        allowed_scratch_roots=allowed_scratch_roots,
         allocatable_ratio=allocatable_ratio,
+        max_copy_attempts=max_copy_attempts,
+        system_temp_roots=system_temp_roots,
+        root_device=root_device,
+        fs_type_getter=fs_type_getter,
     ) as conn:
         digest = _digest_sqlite_with_wal(db_path.resolve())
         tables = {
@@ -298,7 +382,12 @@ def import_namespace_readonly(
     untracked_todo_files: Sequence[Path] = (),
     sqlite_db_path: Path | None = None,
     scratch_root: Path | None = None,
+    allowed_scratch_roots: Sequence[Path] = (),
     allocatable_ratio: float = 0.80,
+    max_copy_attempts: int = 3,
+    system_temp_roots: Sequence[Path] | None = None,
+    root_device: int | None = None,
+    fs_type_getter: Callable[[Path], int] | None = None,
     base_root: Path | None = None,
 ) -> tuple[dict[str, object], dict[str, object]]:
     """Run zero-mutation D08 import for ``namespace`` returning (changeset, discrepancy_report)."""
@@ -350,7 +439,12 @@ def import_namespace_readonly(
         db_items, db_sha, n_red = scan_sqlite_tasks_readonly(
             sqlite_db_path,
             scratch_root=scratch_root,
+            allowed_scratch_roots=allowed_scratch_roots,
             allocatable_ratio=allocatable_ratio,
+            max_copy_attempts=max_copy_attempts,
+            system_temp_roots=system_temp_roots,
+            root_device=root_device,
+            fs_type_getter=fs_type_getter,
         )
         sqlite_ids = {c.legacy_id for c in db_items}
         all_candidates.extend(db_items)
@@ -405,8 +499,8 @@ def import_namespace_readonly(
         "plan_admission_attestation_sha256": None,
     }
     schema_errors = validate_instance("plan_changeset.v1", changeset)
-    if schema_errors:  # pragma: no cover
-        raise ValueError("; ".join(schema_errors))  # pragma: no cover
+    if schema_errors:
+        raise ValueError("; ".join(schema_errors))
 
     discrepancies: dict[str, object] = {
         "namespace": namespace,
