@@ -1,0 +1,29 @@
+\* SPDX-License-Identifier: AGPL-3.0-or-later
+\* Commercial license available
+\* © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+\* © Code 2020–2026 Miroslav Šotek. All rights reserved.
+\* ORCID: 0009-0009-3560-0851
+\* Contact: www.anulum.li | protoscience@anulum.li
+\* ORDINANTIA — TLC model-checker configuration for UWGExecution.tla
+SPECIFICATION Spec
+
+CONSTANTS
+  Items = {"NS1-1", "NS2-1"}
+  Seats = {"seat-a", "seat-b"}
+  Vendors = {"vendor-a", "vendor-b"}
+  SeatVendor <- DefaultSeatVendor
+  LanderSeats = {"seat-a"}
+  MaxTotalEpochs = 3
+  MaxWalEntries = 2
+
+INVARIANT AtMostOneExecLease
+INVARIANT NoDoneWithoutCompleteReceipt
+INVARIANT NoLostOrDuplicateTransitionAcrossCrash
+INVARIANT PendingWalOnlineApplyEnabled
+INVARIANT OfflineNeverGrantsLease
+INVARIANT AcyclicBlockingGraphAndTerminatingPriorityInheritance
+INVARIANT FencingTokenMonotonicity
+INVARIANT AllSegmentCrossVendorSeparation
+INVARIANT LeaseCapabilitySeparation
+
+PROPERTY NoActiveLeaseTakeover

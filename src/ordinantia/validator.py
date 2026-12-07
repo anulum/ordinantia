@@ -1,0 +1,674 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — offline UWG v0.4 validator (VAL-01..VAL-33) and CPM-Submodular-WSJF engine
+"""Enforce all 33 blocking UWG v0.4 validation rules offline and explain CPM-Submodular-WSJF."""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Final, cast
+
+from ordinantia.condition_dsl import ConditionExpression
+from ordinantia.jcs import jcs_sha256
+from ordinantia.registries import (
+    load_namespaces,
+    load_owners,
+    load_repositories,
+    validate_namespace_hook_safety,
+)
+
+_REF_RE = re.compile(r"^(item|repo|commit|seat|transcript|record|artifact):[^\s]+$")
+_UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")
+_INTERNAL_ID_RE = re.compile(r"\b([A-Z]{2,8})-[1-9][0-9]*\b(?!\.)")
+_NON_ITEM_PREFIXES: Final[frozenset[str]] = frozenset(
+    {
+        "AGPL",
+        "GPL",
+        "LGPL",
+        "BSD",
+        "MPL",
+        "EPL",
+        "EUPL",
+        "OFL",
+        "CC",
+        "ISO",
+        "IEC",
+        "IEEE",
+        "NIST",
+        "RFC",
+        "CVE",
+        "CWE",
+        "SHA",
+        "UTF",
+        "SPDX",
+        "DO",
+        "ED",
+        "ML",
+        "EU",
+        "SP",
+        "SLSA",
+        "FIPS",
+        "ASME",
+        "PCI",
+        "SOC",
+        "OSPS",
+    }
+)
+
+
+def _has_internal_work_item_id(text: str) -> bool:
+    """Return True iff ``text`` contains an internal ``<NS>-<N>`` work-item identifier."""
+    return any(m.group(1) not in _NON_ITEM_PREFIXES for m in _INTERNAL_ID_RE.finditer(text))
+
+
+_SECRET_RE = re.compile(
+    r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|BEGIN\s+PRIVATE\s+KEY)"
+)
+_PII_RE = re.compile(
+    r"(?:\b\d{3}-\d{2}-\d{4}\b|\bpatient_id\b|\bbiometric_raw\b|\bhealth_diagnosis\b|\beeg_raw_sample\b)",
+    re.IGNORECASE,
+)
+_FORBIDDEN_VOCAB: Final[tuple[str, ...]] = (
+    "synergy",
+    "delve",
+    "tapestry",
+    "game-changer",
+    "revolutionary",
+)
+_VENDOR_LEAK_RE = re.compile(
+    r"\b(?:anthropic|openai|google|claude-opus|claude-sonnet|gpt-4|gpt-5|gemini-\d)\b",
+    re.IGNORECASE,
+)
+_ZERO_FAULT_ENDS: Final[frozenset[str]] = frozenset({"preempted", "quota_yield", "host_reaped"})
+_VALID_EVIDENCE_KINDS: Final[frozenset[str]] = frozenset(
+    {"measured_command", "file_line_sha256", "live_service_probe", "advisory_feed"}
+)
+_SINGLE_USE_ONLY_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"site_deploy", "indexnow", "dns_tls_geoip", "account_change", "spending"}
+)
+_PUBLIC_SURFACES: Final[frozenset[str]] = frozenset(
+    {
+        "README.md",
+        "COMPLIANCE.md",
+        "PRACTICES.md",
+        "AGENTS.md",
+        "CHANGELOG.md",
+        "CITATION.cff",
+        ".zenodo.json",
+        "codemeta.json",
+        "docs/llms.txt",
+        "release_notes",
+        "zenodo_record",
+        "github_profile",
+        "web_surface",
+        "media_surface",
+    }
+)
+_BAND_ORDER: Final[tuple[str, ...]] = ("P0", "P1", "P2", "P3", "P4")
+_SEV_COD: Final[dict[str, float]] = {
+    "S0": 100.0,
+    "S1": 60.0,
+    "S2": 30.0,
+    "S3": 12.0,
+    "S4": 4.0,
+}
+_SEV_BAND: Final[dict[str, str]] = {"S0": "P0", "S1": "P1", "S2": "P2", "S3": "P3", "S4": "P4"}
+
+
+@dataclass(frozen=True)
+class ValidationFinding:
+    """One blocking violation reported by the offline UWG validator."""
+
+    rule: str
+    subject: str
+    detail: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialise the finding to a JSON-friendly dictionary."""
+        return {"rule": self.rule, "subject": self.subject, "detail": self.detail}
+
+
+def _parse_utc(value: object) -> datetime | None:
+    """Parse a strict calendar-valid RFC 3339 UTC timestamp ending in ``Z``."""
+    if not isinstance(value, str) or _UTC_RE.fullmatch(value) is None:
+        return None
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        return None
+
+
+def _is_valid_transcript_ref(entry: object) -> bool:
+    """Return True iff ``entry`` is a typed ``{provider, session_id, model_id}`` ref."""
+    if not isinstance(entry, dict):
+        return False
+    return all(
+        isinstance(entry.get(k), str) and len(str(entry.get(k))) >= 2
+        for k in ("provider", "session_id", "model_id")
+    )
+
+
+def _check_val01_acyclic(items: list[dict[str, object]], out: list[ValidationFinding]) -> None:
+    """VAL-01: Blocking edges are acyclic (constrains_only & remediates excluded)."""
+    adj: dict[str, list[str]] = {}
+    for item in items:
+        src = str(item.get("id", ""))
+        for edge in cast(list[dict[str, object]], item.get("edges", [])):
+            if edge.get("kind") in {"constrains_only", "remediates"}:
+                continue
+            adj.setdefault(src, []).append(str(edge.get("target", "")))
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def dfs(node: str) -> bool:
+        visiting.add(node)
+        for nxt in adj.get(node, ()):
+            if nxt in visiting or (nxt not in visited and dfs(nxt)):
+                return True
+        visiting.remove(node)
+        visited.add(node)
+        return False
+
+    for node in sorted(adj):
+        if node not in visited and dfs(node):
+            out.append(ValidationFinding("VAL-01", node, "blocking edge cycle detected"))
+            return
+
+
+def _check_val02_ids_refs(
+    bundle: dict[str, object],
+    items: list[dict[str, object]],
+    known_ns: set[str],
+    out: list[ValidationFinding],
+) -> set[str]:
+    """VAL-02: Global ID/alias uniqueness, reference grammar and namespace hook safety."""
+    for ns in cast(list[str], bundle.get("candidate_namespaces", [])):
+        for err in validate_namespace_hook_safety(ns):
+            out.append(ValidationFinding("VAL-02", ns, err))
+    seen: set[str] = set()
+    for item in items:
+        item_id = str(item.get("id", ""))
+        if item_id in seen:
+            out.append(ValidationFinding("VAL-02", item_id, "duplicate work item ID"))
+        seen.add(item_id)
+        for alias in cast(list[str], item.get("legacy_ids", [])):
+            if alias in seen:
+                out.append(ValidationFinding("VAL-02", alias, "duplicate legacy alias"))
+            seen.add(alias)
+        ns_code = str(item.get("owner_group", ""))
+        if known_ns and ns_code not in known_ns:
+            out.append(ValidationFinding("VAL-02", item_id, f"unknown namespace {ns_code!r}"))
+        for ref in cast(list[str], item.get("references", [])):
+            if _REF_RE.fullmatch(ref) is None:
+                out.append(ValidationFinding("VAL-02", item_id, f"malformed reference {ref!r}"))
+    return seen
+
+
+def _check_item_rules(
+    item: dict[str, object],
+    items_by_id: dict[str, dict[str, object]],
+    permits_by_id: dict[str, dict[str, object]],
+    frozen_digests: dict[str, str],
+    out: list[ValidationFinding],
+) -> None:
+    """Enforce item-scoped rules VAL-03..VAL-18, VAL-20, VAL-24..28, VAL-31..33."""
+    item_id = str(item.get("id", ""))
+    kind = str(item.get("kind", "task"))
+    state = str(item.get("state", "draft"))
+    claimable = bool(item.get("claimable", False))
+    gates = cast(list[dict[str, object]], item.get("acceptance", []))
+
+    # VAL-03: Claimable items have >=1 executable gate; containers not claimable
+    if kind == "container" and claimable:
+        out.append(ValidationFinding("VAL-03", item_id, "container item must not be claimable"))
+    if claimable and not gates:
+        out.append(ValidationFinding("VAL-03", item_id, "claimable item lacks acceptance gate"))
+    # Evaluate any attached RIGOR v1.1 condition fail-closed
+    gate_ctx = cast(dict[str, object], item.get("gate_context", {}))
+    for gate in gates:
+        raw_cond = gate.get("condition")
+        if raw_cond is not None:
+            try:
+                expr = ConditionExpression.from_dict(raw_cond)
+                if state == "done" and not expr.evaluate(gate_ctx):
+                    out.append(ValidationFinding("VAL-03", item_id, "acceptance condition false"))
+            except ValueError as exc:
+                out.append(ValidationFinding("VAL-03", item_id, f"fail-closed condition: {exc}"))
+
+    # VAL-04 & VAL-16: All-segment cross-vendor & cross-seat separation
+    segments = cast(list[dict[str, object]], item.get("segments", []))
+    reviews = cast(list[dict[str, object]], item.get("reviews", []))
+    active_seats: set[str] = set()
+    active_vendors: set[str] = set()
+    for seg in segments:
+        if seg.get("clean_rewrite") is True:
+            active_seats.clear()
+            active_vendors.clear()
+        active_seats.add(str(seg.get("seat", "")))
+        active_vendors.add(str(seg.get("vendor", "")))
+    cross_vendor = bool(item.get("cross_vendor", True))
+    for rev in reviews:
+        r_seat = str(rev.get("seat", ""))
+        r_vendor = str(rev.get("vendor", ""))
+        if r_seat in active_seats:
+            out.append(ValidationFinding("VAL-16", item_id, "executor/reviewer seat separation"))
+        if cross_vendor and r_vendor in active_vendors:
+            out.append(ValidationFinding("VAL-04", item_id, "all-segment cross-vendor separation"))
+
+    # VAL-05: security_non_openai enforced on claim and review
+    if item.get("lane_policy") == "security_non_openai":
+        for actor in (*segments, *reviews):
+            if str(actor.get("vendor", "")).lower() in {"openai", "codex"}:
+                out.append(
+                    ValidationFinding("VAL-05", item_id, "OpenAI vendor forbidden on security lane")
+                )
+
+    # VAL-06: blind_replay strict chronological order commit < reveal < verify
+    for rev in reviews:
+        if rev.get("blind_commit_sha256"):
+            t_c = _parse_utc(rev.get("blind_committed_at_utc"))
+            t_r = _parse_utc(rev.get("revealed_at_utc"))
+            t_v = _parse_utc(rev.get("verified_at_utc"))
+            if t_c is None or t_r is None or t_v is None or not (t_c < t_r < t_v):
+                out.append(
+                    ValidationFinding(
+                        "VAL-06", item_id, "blind_replay requires commit<reveal<verify"
+                    )
+                )
+
+    # VAL-07: definition_sha256 immutability vs verified_definition_sha256
+    def_sha = item.get("definition_sha256")
+    ver_sha = item.get("verified_definition_sha256")
+    if ver_sha is not None and def_sha != ver_sha:
+        out.append(ValidationFinding("VAL-07", item_id, "normative edit invalidated verification"))
+
+    # VAL-08: code item done only via landed, tree equality, base ancestry or stand-in base
+    receipt = cast(dict[str, object] | None, item.get("receipt"))
+    if state == "done" and kind in {"task", "code", "release"}:
+        if not item.get("was_landed", False):
+            out.append(ValidationFinding("VAL-08", item_id, "code item done without landed state"))
+        work_rows = cast(list[dict[str, object]], item.get("work_landings", []))
+        if any(
+            row.get("landed_tree") != row.get("approved_tree")
+            or (
+                not row.get("base_is_ancestor", False)
+                and not (
+                    row.get("stand_in_base_tree") == row.get("canonical_base_tree")
+                    and row.get("stand_in_base_tree") is not None
+                )
+            )
+            for row in work_rows
+        ):
+            out.append(ValidationFinding("VAL-08", item_id, "tree or base ancestry mismatch"))
+        if len(work_rows) > 1 and not all(row.get("landed") is True for row in work_rows):
+            out.append(
+                ValidationFinding("VAL-08", item_id, "multi-repo landing not all-or-nothing")
+            )
+
+    # VAL-09: release/deployment/external publishing needs valid OWNER permit
+    action_kind = str(item.get("publish_action_kind", ""))
+    if kind in {"release", "deployment"} or action_kind:
+        pid = str(item.get("permit_id", ""))
+        permit = permits_by_id.get(pid)
+        if permit is None:
+            out.append(ValidationFinding("VAL-09", item_id, "missing OWNER permit"))
+        elif action_kind in _SINGLE_USE_ONLY_ACTIONS and permit.get("mode") != "single_use":
+            out.append(
+                ValidationFinding("VAL-09", item_id, f"{action_kind} requires single_use permit")
+            )
+
+    # VAL-10: verified_qualified does not satisfy verified_exact without cited qualification
+    if item.get("required_disposition") == "verified_exact":
+        for rev in reviews:
+            if rev.get("disposition") == "verified_qualified" and not rev.get("qualification"):
+                out.append(
+                    ValidationFinding("VAL-10", item_id, "verified_qualified lacks qualification")
+                )
+
+    # VAL-11: attempt cap counts ONLY unclean lease_expired; zero-fault yields exempt; 0 B scratch
+    unclean = sum(
+        1
+        for seg in segments
+        if seg.get("ended_by") == "lease_expired" and seg.get("ended_by") not in _ZERO_FAULT_ENDS
+    )
+    if unclean > int(cast(int, item.get("max_unclean_attempts", 3))):
+        out.append(
+            ValidationFinding("VAL-11", item_id, "unclean lease_expired attempt cap exceeded")
+        )
+    if int(cast(int, item.get("scratch_reaped_bytes_remaining", 0))) != 0:
+        out.append(ValidationFinding("VAL-11", item_id, "scratch directory not reaped to 0 B"))
+
+    # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
+    if kind != "container":
+        required_keys = ["owner_group", "class", "estimate_hours", "intake"]
+        if kind != "review":
+            required_keys.append("severity")
+        for req_k in required_keys:
+            if item.get(req_k) is None:
+                out.append(ValidationFinding("VAL-13", item_id, f"missing required field {req_k}"))
+    if kind == "request" and (not item.get("consumer_namespace") or not item.get("due_utc")):
+        out.append(ValidationFinding("VAL-13", item_id, "request requires consumer and due date"))
+
+    # VAL-14: file integrity digest matches computed canonical JCS digest
+    rec_digest = item.get("recorded_file_sha256")
+    comp_digest = item.get("computed_file_sha256")
+    if rec_digest is not None and rec_digest != comp_digest:
+        out.append(ValidationFinding("VAL-14", item_id, "hand-edit digest mismatch"))
+
+    # VAL-15 & VAL-17: complete receipt on done (typed segment + review transcripts, UTC timestamps)
+    if state == "done":
+        if not isinstance(receipt, dict):
+            out.append(ValidationFinding("VAL-15", item_id, "done item missing completion receipt"))
+        else:
+            r_segs = cast(list[dict[str, object]], receipt.get("segments", []))
+            r_revs = cast(list[dict[str, object]], receipt.get("reviews", []))
+            if not r_segs or any(
+                not cast(list[object], s.get("transcripts", []))
+                or not all(
+                    _is_valid_transcript_ref(t) for t in cast(list[object], s["transcripts"])
+                )
+                or not s.get("host")
+                for s in r_segs
+            ):
+                out.append(
+                    ValidationFinding(
+                        "VAL-15", item_id, "receipt segments missing typed transcripts/host"
+                    )
+                )
+            if any(
+                not cast(list[object], r.get("transcripts", []))
+                or not all(
+                    _is_valid_transcript_ref(t) for t in cast(list[object], r["transcripts"])
+                )
+                for r in r_revs
+            ):
+                out.append(
+                    ValidationFinding(
+                        "VAL-15", item_id, "receipt reviews missing typed transcripts (E1)"
+                    )
+                )
+            if receipt.get("trailers_match_receipt") is False:
+                out.append(
+                    ValidationFinding("VAL-15", item_id, "commit trailers differ from receipt")
+                )
+            if item.get("published_externally") is True:
+                pubs = receipt.get("publications")
+                if (
+                    not isinstance(pubs, list)
+                    or not pubs
+                    or any(
+                        not isinstance(p, dict) or not p.get("kind") or not p.get("locator")
+                        for p in pubs
+                    )
+                ):
+                    out.append(
+                        ValidationFinding(
+                            "VAL-15",
+                            item_id,
+                            "published item receipt missing valid publications[] entries (SDAE B2)",
+                        )
+                    )
+
+    for ts_field in ("created_at_utc", "due_utc"):
+        if item.get(ts_field) is not None and _parse_utc(item.get(ts_field)) is None:
+            out.append(ValidationFinding("VAL-17", item_id, f"invalid UTC timestamp in {ts_field}"))
+
+    # VAL-18: executable 100% rule (container closes only when all children/obligations done)
+    if kind == "container" and state == "done":
+        children = cast(list[str], item.get("children", []))
+        obligations = cast(list[str], item.get("obligations", []))
+        for child_id in (*children, *obligations):
+            child = items_by_id.get(child_id)
+            if child is None or child.get("state") != "done":
+                out.append(
+                    ValidationFinding("VAL-18", item_id, f"container closed before {child_id} done")
+                )
+
+    # VAL-20: origin must be intake record or registered-template changeset
+    origin = str(item.get("origin_kind", "intake"))
+    if origin not in {"intake", "changeset"}:
+        out.append(ValidationFinding("VAL-20", item_id, f"unapproved origin {origin!r}"))
+
+    # VAL-24..28: external deliverable rules
+    if kind == "deliverable":
+        if not item.get("conformance_evidence"):
+            out.append(
+                ValidationFinding("VAL-24", item_id, "deliverable missing conformance_evidence")
+            )
+        if not item.get("partner_profile"):
+            out.append(ValidationFinding("VAL-25", item_id, "deliverable missing partner_profile"))
+        if state == "done" and item.get("receiver_acceptance") not in {"accepted", "acknowledged"}:
+            out.append(
+                ValidationFinding("VAL-26", item_id, "deliverable missing receiver acceptance")
+            )
+        if not item.get("data_classification") or not item.get("export_control_cleared"):
+            out.append(
+                ValidationFinding(
+                    "VAL-27", item_id, "deliverable missing classification/export gate"
+                )
+            )
+        if item.get("has_defect_change") and not item.get("change_notice_sent"):
+            out.append(
+                ValidationFinding("VAL-28", item_id, "deliverable defect lacks change notice")
+            )
+
+    # VAL-31: zero personal, biometric or health/PHI data in UWG records
+    serialised = str(item)
+    if _PII_RE.search(serialised):
+        out.append(ValidationFinding("VAL-31", item_id, "personal/biometric/PHI data detected"))
+
+    # VAL-32: lease capabilities (land & publish reserved to designated lander/manager)
+    lease_cap = str(item.get("lease_capability", "build"))
+    if lease_cap in {"land", "publish"} and not item.get("actor_is_designated_lander", False):
+        out.append(
+            ValidationFinding(
+                "VAL-32", item_id, f"capability {lease_cap!r} requires designated lander"
+            )
+        )
+
+    # VAL-33: pinned-artefact & frozen-contract immutability
+    for path, sha in cast(dict[str, str], item.get("modified_frozen_paths", {})).items():
+        if path in frozen_digests and frozen_digests[path] != sha:
+            out.append(
+                ValidationFinding(
+                    "VAL-33", item_id, f"frozen artefact {path!r} mutated without waiver"
+                )
+            )
+
+
+def explain_priority(
+    item_id: str,
+    items: list[dict[str, object]],
+    *,
+    lambda_fan: float = 0.15,
+) -> dict[str, object]:
+    """Compute and explain CPM-Submodular-WSJF score and non-dilutive inherited band."""
+    by_id = {str(i["id"]): i for i in items}
+    if item_id not in by_id:
+        raise ValueError(f"unknown work item: {item_id}")
+
+    consumers: dict[str, list[str]] = {k: [] for k in by_id}
+    for it in items:
+        cid = str(it["id"])
+        for edge in cast(list[dict[str, object]], it.get("edges", [])):
+            if edge.get("kind") == "blocked_by":
+                target = str(edge.get("target", ""))
+                if target in consumers:
+                    consumers[target].append(cid)
+
+    memo_cod: dict[str, float] = {}
+    memo_band: dict[str, int] = {}
+
+    def own_cod(uid: str) -> float:
+        sev = str(by_id[uid].get("severity", "S2"))
+        return _SEV_COD.get(sev, 30.0) * float(cast(float, by_id[uid].get("strategic_weight", 1.0)))
+
+    def own_band_idx(uid: str) -> int:
+        sev = str(by_id[uid].get("severity", "S2"))
+        return _BAND_ORDER.index(_SEV_BAND.get(sev, "P2"))
+
+    def compute(uid: str) -> tuple[float, int, float]:
+        if uid in memo_cod:
+            return memo_cod[uid], memo_band[uid], 0.0
+        direct = consumers.get(uid, [])
+        max_cod = own_cod(uid)
+        min_band = own_band_idx(uid)
+        direct_sum = 0.0
+        for child in direct:
+            c_cod, c_band, _ = compute(child)
+            max_cod = max(max_cod, c_cod)
+            min_band = min(min_band, c_band)
+            direct_sum += c_cod
+        fan_bonus = lambda_fan * math.log1p(direct_sum)
+        eff = max_cod + fan_bonus
+        memo_cod[uid] = eff
+        memo_band[uid] = min_band
+        return eff, min_band, fan_bonus
+
+    eff_cod, band_idx, fan_bonus = compute(item_id)
+    est = max(0.25, float(cast(float, by_id[item_id].get("estimate_hours", 1.0))))
+    return {
+        "item_id": item_id,
+        "own_cod": round(own_cod(item_id), 4),
+        "effective_cod": round(eff_cod, 4),
+        "fan_out_bonus": round(fan_bonus, 4),
+        "inherited_band": _BAND_ORDER[band_idx],
+        "wsjf_score": round(eff_cod / est, 4),
+    }
+
+
+def validate_work_bundle(
+    bundle: dict[str, object],
+    *,
+    registry_dir: Path | None = None,
+) -> tuple[ValidationFinding, ...]:
+    """Run all 33 blocking UWG v0.4 validation rules (VAL-01..VAL-33) offline."""
+    findings: list[ValidationFinding] = []
+    known_ns: set[str] = set()
+    owners_map: dict[str, object] = {}
+    if registry_dir is not None:
+        ns_doc = load_namespaces(registry_dir)
+        known_ns = {
+            str(e["code"]) for e in cast(list[dict[str, object]], ns_doc.get("namespaces", []))
+        }
+        load_repositories(registry_dir)
+        owners_map = cast(dict[str, object], load_owners(registry_dir).get("namespaces", {}))
+
+    items = cast(list[dict[str, object]], bundle.get("items", []))
+    items_by_id = {str(i.get("id", "")): i for i in items}
+    permits_by_id = {
+        str(p.get("permit_id", "")): p
+        for p in cast(list[dict[str, object]], bundle.get("permits", []))
+    }
+    frozen_digests = cast(dict[str, str], bundle.get("frozen_artefacts", {}))
+
+    _check_val01_acyclic(items, findings)
+    _check_val02_ids_refs(bundle, items, known_ns, findings)
+    for item in items:
+        _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, findings)
+
+    # VAL-12: Forbidden vocabulary / vendor disclosure + unbroken JCS event hash chain
+    for item in items:
+        text = f"{item.get('title', '')} {item.get('outcome', '')}".lower()
+        for bad_word in _FORBIDDEN_VOCAB:
+            if bad_word in text:
+                findings.append(
+                    ValidationFinding("VAL-12", str(item.get("id")), f"forbidden term {bad_word!r}")
+                )
+    prev_sha: str | None = None
+    prev_seq = 0
+    for ev in cast(list[dict[str, object]], bundle.get("events", [])):
+        seq = int(cast(int, ev.get("uwgseq", 0)))
+        if seq <= prev_seq:
+            findings.append(ValidationFinding("VAL-12", str(ev.get("id")), "non-monotonic uwgseq"))
+        if prev_sha is not None and ev.get("prevsha256") != prev_sha:
+            findings.append(
+                ValidationFinding("VAL-12", str(ev.get("id")), "broken event hash chain")
+            )
+        prev_seq = seq
+        prev_sha = jcs_sha256(ev)
+
+    # VAL-19: No orphan commits on post-cut-over main (unless exempted bot/break-glass)
+    for commit in cast(list[dict[str, object]], bundle.get("main_commits", [])):
+        if (
+            commit.get("cutover_active")
+            and not commit.get("work_item_trailer")
+            and not commit.get("owner_break_glass")
+        ):
+            findings.append(
+                ValidationFinding("VAL-19", str(commit.get("sha")), "orphan commit on main")
+            )
+
+    # VAL-21: Priority pins require reason and valid UTC expiry
+    for pin in cast(list[dict[str, object]], bundle.get("priority_pins", [])):
+        if not pin.get("reason") or _parse_utc(pin.get("expires_at_utc")) is None:
+            findings.append(
+                ValidationFinding("VAL-21", str(pin.get("item_id")), "pin missing reason/expiry")
+            )
+
+    # VAL-22: Change-set publication approvals + optimistic concurrency + RIGOR admission
+    for cs in cast(list[dict[str, object]], bundle.get("changesets", [])):
+        cs_id = str(cs.get("changeset_id", ""))
+        approvals = set(cast(list[str], cs.get("approvals", [])))
+        pending = set(cast(list[str], cs.get("pending_namespaces", [])))
+        for ns in cast(list[str], cs.get("namespaces", [])):
+            if ns not in approvals and ns not in pending:
+                findings.append(
+                    ValidationFinding("VAL-22", cs_id, f"namespace {ns!r} lacks approval or stub")
+                )
+            if owners_map and ns in owners_map and ns in approvals and not cs.get("approver_role"):
+                findings.append(ValidationFinding("VAL-22", cs_id, "missing approver_role"))
+        if cs.get("base_definition_mismatch") is True:
+            findings.append(ValidationFinding("VAL-22", cs_id, "optimistic concurrency mismatch"))
+        if not cs.get("plan_admission_attestation_sha256"):
+            findings.append(ValidationFinding("VAL-22", cs_id, "missing PlanAdmissionAttestation"))
+
+    # VAL-23 & VAL-29: Epistemic Level A/B evidence on SARIF intake + secret redactor
+    for res in cast(list[dict[str, object]], bundle.get("sarif_intake", [])):
+        rid = str(res.get("ruleId", "sarif"))
+        if res.get("evidence_kind") not in _VALID_EVIDENCE_KINDS or not res.get("evidence_ref"):
+            findings.append(
+                ValidationFinding("VAL-23", rid, "SARIF intake lacks Level A/B evidence")
+            )
+        if _SECRET_RE.search(str(res.get("message", ""))):
+            findings.append(
+                ValidationFinding("VAL-29", rid, "unredacted secret/token in external intake")
+            )
+
+    # VAL-30: Public-surface overclaim guard (R41 test evidence, internal IDs, vendor leaks)
+    for pub in cast(list[dict[str, object]], bundle.get("public_surfaces", [])):
+        surface = str(pub.get("surface", ""))
+        content = str(pub.get("content", ""))
+        is_public = pub.get("is_public", True) is not False and (
+            surface in _PUBLIC_SURFACES or bool(surface)
+        )
+        if is_public and _has_internal_work_item_id(content):
+            findings.append(
+                ValidationFinding(
+                    "VAL-30", surface, "internal work-item ID leaked on public surface"
+                )
+            )
+        if is_public and _VENDOR_LEAK_RE.search(content):
+            findings.append(
+                ValidationFinding("VAL-30", surface, "vendor/model name leaked on public surface")
+            )
+        for claim in cast(list[dict[str, object]], pub.get("claims", [])):
+            status = str(claim.get("status", ""))
+            if status in {"implements", "conformance-tested", "certified"} and not claim.get(
+                "has_test_evidence"
+            ):
+                findings.append(
+                    ValidationFinding(
+                        "VAL-30", surface, f"status {status!r} lacks R41 test evidence"
+                    )
+                )
+
+    return tuple(findings)

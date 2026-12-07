@@ -14,9 +14,12 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO, cast
 
 from ordinantia import __version__
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ordinantia.model_check import DisabledGuard
 
 
 def _offline_status(root: Path) -> tuple[int, dict[str, object]]:
@@ -34,13 +37,27 @@ def _offline_status(root: Path) -> tuple[int, dict[str, object]]:
     return (0 if exists else 2), payload
 
 
-def _offline_validate(root: Path) -> tuple[int, dict[str, object]]:
-    """Run offline structural checks on a local work directory."""
+def _offline_validate(
+    root: Path,
+    *,
+    bundle_path: Path | None = None,
+    registry_dir: Path | None = None,
+) -> tuple[int, dict[str, object]]:
+    """Run offline structural and VAL-01..VAL-33 checks on a root or work bundle."""
     resolved = root.resolve()
     exists = resolved.is_dir()
     issues: list[dict[str, str]] = []
     if not exists:
         issues.append({"rule": "VAL-00", "detail": "root directory does not exist"})
+    if bundle_path is not None:
+        from ordinantia.validator import validate_work_bundle
+
+        raw = json.loads(bundle_path.read_text(encoding="utf-8"))
+        findings = validate_work_bundle(
+            cast(dict[str, object], raw),
+            registry_dir=registry_dir,
+        )
+        issues.extend(f.to_dict() for f in findings)
     payload: dict[str, object] = {
         "command": "validate",
         "mode": "offline",
@@ -53,6 +70,46 @@ def _offline_validate(root: Path) -> tuple[int, dict[str, object]]:
     return (0 if not issues else 2), payload
 
 
+def _offline_why(item_id: str, bundle_path: Path) -> tuple[int, dict[str, object]]:
+    """Explain CPM-Submodular-WSJF band and score for ``item_id`` from ``bundle_path``."""
+    from ordinantia.validator import explain_priority
+
+    raw = cast(dict[str, object], json.loads(bundle_path.read_text(encoding="utf-8")))
+    items = cast(list[dict[str, object]], raw.get("items", []))
+    explanation = explain_priority(item_id, items)
+    payload: dict[str, object] = {
+        "command": "why",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "ok",
+        "explanation": explanation,
+    }
+    return 0, payload
+
+
+def _offline_model_check(disabled_guard: DisabledGuard) -> tuple[int, dict[str, object]]:
+    """Run the 1:1 Python exhaustive BFS mirror of ``UWGExecution.tla``."""
+    from ordinantia.model_check import run_model_check
+
+    res = run_model_check(disabled_guard=disabled_guard)
+    payload: dict[str, object] = {
+        "command": "model-check",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "verification_engine": res.verification_engine,
+        "tlc_status": res.tlc_status,
+        "disabled_guard": res.disabled_guard,
+        "status": "pass" if res.violated_invariant is None else "violated",
+        "states_explored": res.states_explored,
+        "transitions_explored": res.transitions_explored,
+        "violated_invariant": res.violated_invariant,
+        "counterexample": list(res.counterexample),
+    }
+    return (0 if res.violated_invariant is None else 2), payload
+
+
 def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
     """Write structured JSON or concise plain text to ``stream``."""
     if as_json:
@@ -62,12 +119,18 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 
 def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
-    """Execute one parsed ``status`` or ``validate`` subcommand."""
+    """Execute one parsed ``status``, ``validate``, ``why`` or ``model-check`` subcommand."""
     subcmd = getattr(args, "work_command", None)
     if subcmd == "status":
         code, payload = _offline_status(Path(args.root))
     elif subcmd == "validate":
-        code, payload = _offline_validate(Path(args.root))
+        bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
+        reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
+        code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
+    elif subcmd == "why":
+        code, payload = _offline_why(str(args.item_id), Path(args.bundle))
+    elif subcmd == "model-check":
+        code, payload = _offline_model_check(cast("DisabledGuard", args.disable_guard))
     else:
         return 4
     _emit(payload, as_json=bool(args.json), stream=stream)
@@ -75,21 +138,32 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
 
 
 def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
-    """Attach ``status`` and ``validate`` subcommands to ``parser``."""
+    """Attach ``status``, ``validate``, ``why`` and ``model-check`` subcommands."""
     sub = parser.add_subparsers(dest="work_command")
-    for name, help_text in (
-        ("status", "Inspect local work-graph state offline."),
-        ("validate", "Validate local work-graph definitions offline."),
-    ):
-        cmd = sub.add_parser(name, help=help_text)
-        cmd.add_argument(
-            "--offline",
-            action="store_true",
-            default=True,
-            help="Run without contacting a live hub (default in Phase 1).",
-        )
-        cmd.add_argument("--root", default=".", help="Work directory or repository root.")
-        cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    status_cmd = sub.add_parser("status", help="Inspect local work-graph state offline.")
+    status_cmd.add_argument("--offline", action="store_true", default=True)
+    status_cmd.add_argument("--root", default=".", help="Work directory or repository root.")
+    status_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    val_cmd = sub.add_parser("validate", help="Validate local work-graph definitions offline.")
+    val_cmd.add_argument("--offline", action="store_true", default=True)
+    val_cmd.add_argument("--root", default=".", help="Work directory or repository root.")
+    val_cmd.add_argument("--bundle", default=None, help="JSON work bundle to check (VAL-01..33).")
+    val_cmd.add_argument("--registry-dir", default=None, help="Runtime registry directory.")
+    val_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    why_cmd = sub.add_parser("why", help="Explain CPM-Submodular-WSJF band and score.")
+    why_cmd.add_argument("item_id", help="Work-item identifier.")
+    why_cmd.add_argument("--bundle", required=True, help="JSON work bundle path.")
+    why_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    mc_cmd = sub.add_parser(
+        "model-check",
+        help="Run exhaustive 1:1 Python BFS mirror of UWGExecution.tla.",
+    )
+    mc_cmd.add_argument("--disable-guard", default="none", help="Optional guard to disable.")
+    mc_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
 def add_synapse_parsers(

@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from ordinantia import __version__
@@ -58,3 +61,26 @@ def test_synapse_work_plugin_entry_point_without_synapse_import(tmp_path: Path) 
     parsed = parent.parse_args(["work", "status", "--offline", "--root", str(tmp_path)])
     assert parsed.command == "work"
     assert parsed.func(parsed) == 0
+
+
+def test_cli_import_stays_lightweight_with_zero_heavy_modules() -> None:
+    """Importing ``ordinantia.cli`` loads zero heavy dependencies (D01 r2 startup budget)."""
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env = {**os.environ, "PYTHONPATH": src_dir}
+    code = (
+        "import json, sys; before = set(sys.modules); import ordinantia.cli; "
+        "added = sorted(set(sys.modules) - before); "
+        "heavy = [m for m in ('jsonschema', 'cryptography', 'ordinantia.validator', "
+        "'ordinantia.registries') if m in sys.modules]; "
+        "print(json.dumps({'added': len(added), 'heavy': heavy}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    info = json.loads(proc.stdout)
+    assert info["heavy"] == []
+    assert info["added"] < 35
