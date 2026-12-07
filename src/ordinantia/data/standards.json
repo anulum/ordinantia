@@ -1,0 +1,2931 @@
+{
+  "catalog_version": "1.0.0",
+  "registry": "standards",
+  "schema_version": "1.0",
+  "standards": [
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 8785",
+      "evidence": {
+        "contract_id": "ev-rfc-8785-jcs",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.040"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-8785-jcs"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-8785-jcs"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "rfc-8785-jcs",
+      "target_level": "baseline",
+      "title": "RFC 8785 JSON Canonicalization Scheme (JCS)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "CNCF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.0.2",
+      "evidence": {
+        "contract_id": "ev-cloudevents-1.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cloudevents-1.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cloudevents-1.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "cloudevents-1.0",
+      "target_level": "baseline",
+      "title": "CNCF CloudEvents v1.0 Envelope",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "supply-chain",
+      "body": "CNCF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "v1.0",
+      "evidence": {
+        "contract_id": "ev-in-toto-statement-v1-dsse",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-in-toto-statement-v1-dsse"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-in-toto-statement-v1-dsse"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "in-toto-statement-v1-dsse",
+      "target_level": "production",
+      "title": "in-toto Statement v1 in DSSE v1.0 Envelope",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "body": "OASIS",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2.1.0",
+      "evidence": {
+        "contract_id": "ev-oasis-sarif-2.1.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-oasis-sarif-2.1.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-oasis-sarif-2.1.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "oasis-sarif-2.1.0",
+      "target_level": "baseline",
+      "title": "OASIS SARIF 2.1.0 Static Analysis Results Interchange Format",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "IETF-JSON-Schema",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2020-12",
+      "evidence": {
+        "contract_id": "ev-json-schema-2020-12",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.060"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-json-schema-2020-12"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-json-schema-2020-12"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "json-schema-2020-12",
+      "target_level": "baseline",
+      "title": "JSON Schema Draft 2020-12",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 6902",
+      "evidence": {
+        "contract_id": "ev-rfc-6902-json-patch",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.060"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-6902-json-patch"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-6902-json-patch"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "rfc-6902-json-patch",
+      "target_level": "baseline",
+      "title": "RFC 6902 JSON Patch",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "architecture-and-wiring",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 9562",
+      "evidence": {
+        "contract_id": "ev-rfc-9562-uuidv7",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.040"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-9562-uuidv7"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-9562-uuidv7"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "rfc-9562-uuidv7",
+      "target_level": "baseline",
+      "title": "RFC 9562 UUIDv7 Time-Ordered Identifiers",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 8126",
+      "evidence": {
+        "contract_id": "ev-rfc-8126-registries",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-8126-registries"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-8126-registries"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "rfc-8126-registries",
+      "target_level": "baseline",
+      "title": "RFC 8126 Guidelines for Writing an IANA Considerations Section",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "reliability-and-concurrency",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 9162",
+      "evidence": {
+        "contract_id": "ev-rfc-9162-merkle",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-9162-merkle"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-9162-merkle"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "rfc-9162-merkle",
+      "target_level": "production",
+      "title": "RFC 9162 Certificate Transparency v2 Merkle Hash Trees",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "FSFE/Linux-Foundation",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "3.3",
+      "evidence": {
+        "contract_id": "ev-reuse-3.3-spdx",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-reuse-3.3-spdx"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-reuse-3.3-spdx"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "reuse-3.3-spdx",
+      "target_level": "baseline",
+      "title": "FSFE REUSE Specification 3.3 and SPDX 2.3/3.0 Expressions",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "Conventional-Commits",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.0.0",
+      "evidence": {
+        "contract_id": "ev-conventional-commits-1.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-conventional-commits-1.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-conventional-commits-1.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "conventional-commits-1.0",
+      "target_level": "baseline",
+      "title": "Conventional Commits 1.0.0",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "Python-PEPs",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "PEP 561",
+      "evidence": {
+        "contract_id": "ev-pep-561-typed-packages",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.060"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-pep-561-typed-packages"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-pep-561-typed-packages"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "pep-561-typed-packages",
+      "target_level": "baseline",
+      "title": "PEP 561 Distributing and Packaging Type Information",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "EditorConfig",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "0.17",
+      "evidence": {
+        "contract_id": "ev-editorconfig",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-editorconfig"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-editorconfig"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "editorconfig",
+      "target_level": "baseline",
+      "title": "EditorConfig Portable Formatting Specification",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "AnswerAI-Community",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "v1",
+      "evidence": {
+        "contract_id": "ev-llms-txt",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.240"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-llms-txt"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-llms-txt"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "llms-txt",
+      "target_level": "baseline",
+      "title": "llms.txt Documentation Index Convention",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "ISO",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2025",
+      "evidence": {
+        "contract_id": "ev-iso-26324-doi",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-iso-26324-doi"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-iso-26324-doi"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "iso-26324-doi",
+      "target_level": "baseline",
+      "title": "ISO 26324 Digital Object Identifier System",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "ISO",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-iso-3166-4217-639",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-iso-3166-4217-639"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-iso-3166-4217-639"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "iso-3166-4217-639",
+      "target_level": "baseline",
+      "title": "ISO 3166 / ISO 4217 / ISO 639 Country, Currency and Language Codes",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "scientific-numerical-correctness",
+      "body": "CODATA/NIST",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2022",
+      "evidence": {
+        "contract_id": "ev-codata-2022",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "17.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-codata-2022"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-codata-2022"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "codata-2022",
+      "target_level": "production",
+      "title": "CODATA 2022 Internationally Recommended Physical Constants",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "IETF",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 8446 / BCP 195",
+      "evidence": {
+        "contract_id": "ev-tls-1.3-bcp-195",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-tls-1.3-bcp-195"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-tls-1.3-bcp-195"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "tls-1.3-bcp-195",
+      "target_level": "production",
+      "title": "RFC 8446 TLS 1.3 and IETF BCP 195 Transport Security",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "Creative-Commons/ODC",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "4.0",
+      "evidence": {
+        "contract_id": "ev-cc-by-4.0-cc0-odbl",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cc-by-4.0-cc0-odbl"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cc-by-4.0-cc0-odbl"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "cc-by-4.0-cc0-odbl",
+      "target_level": "baseline",
+      "title": "CC-BY-4.0, CC0-1.0 and ODbL Licences for Non-Code Data and Papers",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "packaging-deployment-iac",
+      "body": "OCI",
+      "class": "NOW",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.1",
+      "evidence": {
+        "contract_id": "ev-oci-1.1-referrers",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.210"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-now-core",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-oci-1.1-referrers"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-oci-1.1-referrers"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "oci-1.1-referrers",
+      "target_level": "production",
+      "title": "OCI Image and Distribution Spec 1.1 Referrers API",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "NIST",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.1",
+      "evidence": {
+        "contract_id": "ev-nist-ssdf-sp-800-218",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-nist-ssdf-sp-800-218"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-nist-ssdf-sp-800-218"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "nist-ssdf-sp-800-218",
+      "target_level": "enterprise",
+      "title": "NIST SP 800-218 Secure Software Development Framework (SSDF)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "OpenSSF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-openssf-best-practices",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-openssf-best-practices"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-openssf-best-practices"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "openssf-best-practices",
+      "target_level": "enterprise",
+      "title": "OpenSSF Best Practices Badge Criteria",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "supply-chain",
+      "body": "OpenSSF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.0",
+      "evidence": {
+        "contract_id": "ev-slsa-v1.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-slsa-v1.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-slsa-v1.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "slsa-v1.0",
+      "target_level": "enterprise",
+      "title": "SLSA v1.0 Supply-Chain Levels for Software Artifacts",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "supply-chain",
+      "body": "OWASP/ECMA",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.6",
+      "evidence": {
+        "contract_id": "ev-cyclonedx-1.6-purl-cle",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cyclonedx-1.6-purl-cle"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cyclonedx-1.6-purl-cle"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "cyclonedx-1.6-purl-cle",
+      "target_level": "enterprise",
+      "title": "ECMA-424 CycloneDX 1.6 SBOM, PURL and Common Lifecycle Enumeration (CLE)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "FIRST/CISA",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "4.0",
+      "evidence": {
+        "contract_id": "ev-cvss-v4-ssvc-epss",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cvss-v4-ssvc-epss"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cvss-v4-ssvc-epss"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "cvss-v4-ssvc-epss",
+      "target_level": "production",
+      "title": "FIRST CVSS v4.0, CISA SSVC and FIRST EPSS Vulnerability Prioritisation",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "data-and-privacy",
+      "body": "FIRST",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2.0",
+      "evidence": {
+        "contract_id": "ev-first-tlp-2.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-first-tlp-2.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-first-tlp-2.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "first-tlp-2.0",
+      "target_level": "production",
+      "title": "FIRST Traffic Light Protocol (TLP) 2.0",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "supply-chain",
+      "body": "OpenSSF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.6",
+      "evidence": {
+        "contract_id": "ev-osv-schema",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-osv-schema"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-osv-schema"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "osv-schema",
+      "target_level": "production",
+      "title": "Open Source Vulnerability (OSV) Schema",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "OpenSSF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2.0",
+      "evidence": {
+        "contract_id": "ev-security-insights-2.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-security-insights-2.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-security-insights-2.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "security-insights-2.0",
+      "target_level": "baseline",
+      "title": "OpenSSF Security Insights YAML Specification",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "CodeMeta/CFF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "3.0/1.2",
+      "evidence": {
+        "contract_id": "ev-codemeta-citation-cff",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-codemeta-citation-cff"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-codemeta-citation-cff"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "codemeta-citation-cff",
+      "target_level": "baseline",
+      "title": "CodeMeta 3.0 and CITATION.cff 1.2 Software Citation Metadata",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "NIST",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.1.2",
+      "evidence": {
+        "contract_id": "ev-nist-oscal-1.1.2",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-nist-oscal-1.1.2"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-nist-oscal-1.1.2"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "nist-oscal-1.1.2",
+      "target_level": "enterprise",
+      "title": "NIST Open Security Controls Assessment Language (OSCAL) 1.1.2",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "NIST",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "FIPS 204",
+      "evidence": {
+        "contract_id": "ev-nist-fips-204-ml-dsa",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-nist-fips-204-ml-dsa"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-nist-fips-204-ml-dsa"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "nist-fips-204-ml-dsa",
+      "target_level": "enterprise",
+      "title": "NIST FIPS 204 Module-Lattice-Based Digital Signature Standard (ML-DSA)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "IETF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 8032",
+      "evidence": {
+        "contract_id": "ev-rfc-8032-ed25519",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-rfc-8032-ed25519"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-rfc-8032-ed25519"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "rfc-8032-ed25519",
+      "target_level": "production",
+      "title": "RFC 8032 Edwards-Curve Digital Signature Algorithm (Ed25519)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "TCG/OASIS",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2.0/3.1",
+      "evidence": {
+        "contract_id": "ev-tpm-2.0-pkcs11",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-tpm-2.0-pkcs11"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-tpm-2.0-pkcs11"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "tpm-2.0-pkcs11",
+      "target_level": "enterprise",
+      "title": "TCG TPM 2.0 and OASIS PKCS#11 Hardware Key Custody",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "operations-and-observability",
+      "body": "CNCF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.3",
+      "evidence": {
+        "contract_id": "ev-opentelemetry-otlp",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-opentelemetry-otlp"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-opentelemetry-otlp"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "opentelemetry-otlp",
+      "target_level": "production",
+      "title": "OpenTelemetry Protocol (OTLP) Observability Specification",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "ISO/IEC",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-iso-29110-9001-33001",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "03.120",
+        "35.080"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-iso-29110-9001-33001"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-iso-29110-9001-33001"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "iso-29110-9001-33001",
+      "target_level": "enterprise",
+      "title": "ISO/IEC 29110 Entry Profile, ISO 9001 and ISO/IEC 33001 Playbook Yardsticks",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "COPE/ALLEA/NISO",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-cope-allea-credit",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cope-allea-credit"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cope-allea-credit"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "cope-allea-credit",
+      "target_level": "enterprise",
+      "title": "COPE AI Authorship Policy, ALLEA Research Integrity and CRediT Taxonomy",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "supply-chain",
+      "body": "HuggingFace/OpenSSF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "0.4",
+      "evidence": {
+        "contract_id": "ev-safetensors-signed-models",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-safetensors-signed-models"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-safetensors-signed-models"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "safetensors-signed-models",
+      "target_level": "production",
+      "title": "Safetensors Format and Signed Model Weights (Zero Pickle in Releases)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "OWASP",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2025",
+      "evidence": {
+        "contract_id": "ev-owasp-asvs-masvs-agentic",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-owasp-asvs-masvs-agentic"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-owasp-asvs-masvs-agentic"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "owasp-asvs-masvs-agentic",
+      "target_level": "enterprise",
+      "title": "OWASP ASVS, MASVS, LLM08:2025 and Agentic Memory-Poisoning Controls",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "Anthropic/LF/IETF",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-mcp-a2a-jsonrpc-ws",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-mcp-a2a-jsonrpc-ws"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-mcp-a2a-jsonrpc-ws"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "mcp-a2a-jsonrpc-ws",
+      "target_level": "production",
+      "title": "Model Context Protocol (MCP), Agent2Agent (A2A), JSON-RPC 2.0 and RFC 6455 WebSockets",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "scientific-numerical-correctness",
+      "body": "CEN/CENELEC",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "2025",
+      "evidence": {
+        "contract_id": "ev-cen-clc-tr-18202-2025",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-cen-clc-tr-18202-2025"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-cen-clc-tr-18202-2025"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "quantum-computing",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "cen-clc-tr-18202-2025",
+      "target_level": "enterprise",
+      "title": "CEN/CLC/TR 18202:2025 Quantum Computing Standardisation",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "W3C/ISO/IETF",
+      "class": "ADOPT",
+      "condition": {
+        "children": [],
+        "expression_digest": "2ee88de8aefbd7c4d48d3bead456a5c6c9283ba1ef7cbb76d88d7c82046a9c71",
+        "op": "eq",
+        "ref": "repo.kind",
+        "schema_version": "1.1",
+        "value": "website"
+      },
+      "default_applicable": false,
+      "edition_or_version": "2.2",
+      "evidence": {
+        "contract_id": "ev-wcag-2.2-aa-pdfua-warc",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.240"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-wcag-2.2-aa-pdfua-warc"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-wcag-2.2-aa-pdfua-warc"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "web-publishing",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "wcag-2.2-aa-pdfua-warc",
+      "target_level": "production",
+      "title": "W3C WCAG 2.2 AA, ISO 14289 PDF/UA, ISO 28500 WARC, MTA-STS/TLS-RPT and RFC 8594/9745",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "operations-and-observability",
+      "body": "OCFL",
+      "class": "ADOPT",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.1",
+      "evidence": {
+        "contract_id": "ev-ocfl-1.1",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "01.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-adopt-engineering",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-ocfl-1.1"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-ocfl-1.1"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "ocfl-1.1",
+      "target_level": "enterprise",
+      "title": "Oxford Common File Layout (OCFL) 1.1 Long-Term Archival Storage",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "application-security",
+      "body": "EU",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "2024/2847",
+      "evidence": {
+        "contract_id": "ev-eu-cra-2024-2847",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-eu-cra-2024-2847"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-eu-cra-2024-2847"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "eu-cra-2024-2847",
+      "target_level": "enterprise",
+      "title": "EU Cyber Resilience Act (EU) 2024/2847 and ENISA Single Reporting",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "EU",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "2024/2853",
+      "evidence": {
+        "contract_id": "ev-eu-pld-2024-2853",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "03.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-eu-pld-2024-2853"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-eu-pld-2024-2853"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "eu-pld-2024-2853",
+      "target_level": "enterprise",
+      "title": "EU Product Liability Directive (EU) 2024/2853",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "data-and-privacy",
+      "body": "EU",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "2024/1689",
+      "evidence": {
+        "contract_id": "ev-eu-ai-act-2024-1689",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-eu-ai-act-2024-1689"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-eu-ai-act-2024-1689"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "eu-ai-act-2024-1689",
+      "target_level": "enterprise",
+      "title": "EU Artificial Intelligence Act (EU) 2024/1689 (Art. 25(4), Art. 50, Annex III)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "data-and-privacy",
+      "body": "EU/CH",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "2016/679",
+      "evidence": {
+        "contract_id": "ev-gdpr-nfadp-art9-art17-art85",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.030"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-gdpr-nfadp-art9-art17-art85"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-gdpr-nfadp-art9-art17-art85"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "gdpr-nfadp-art9-art17-art85",
+      "target_level": "enterprise",
+      "title": "EU GDPR (2016/679) and Swiss nFADP (Art. 9, Art. 17 Deep Erasure, Art. 28, Art. 85)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "data-and-privacy",
+      "body": "CH/CEN",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-swiss-or-gebuev-en16931",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "03.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-swiss-or-gebuev-en16931"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-swiss-or-gebuev-en16931"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "corporate-records",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "swiss-or-gebuev-en16931",
+      "target_level": "enterprise",
+      "title": "Swiss OR Art. 957-963, GeBueV 10-Year Retention, EN 16931 and Swiss QR-Bill",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "body": "ISO/EU",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "2021",
+      "evidence": {
+        "contract_id": "ev-iso-37002-eu-2019-1937",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "03.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-iso-37002-eu-2019-1937"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-iso-37002-eu-2019-1937"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "corporate-records",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "iso-37002-eu-2019-1937",
+      "target_level": "enterprise",
+      "title": "ISO 37002 Whistleblowing Management and EU Directive 2019/1937 (Employer Threshold)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "reliability-and-concurrency",
+      "body": "ITU/CENELEC/IEC",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "5b57992a8d4de30a74db4c64032d3c5cba104ff06c00cb0e6e4459b0b9c7d2dc",
+        "op": "eq",
+        "ref": "repo.domain",
+        "schema_version": "1.1",
+        "value": "audio-wellness"
+      },
+      "default_applicable": false,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-itu-h870-en50332-iec62471",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "13.140"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-itu-h870-en50332-iec62471"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-itu-h870-en50332-iec62471"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "audio-wellness",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "itu-h870-en50332-iec62471",
+      "target_level": "industrial-safety",
+      "title": "ITU-T H.870 Safe Listening, EN 50332 Sound Pressure and IEC 62471/IEEE 1789 Output Safety",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "scientific-numerical-correctness",
+      "body": "IEC/IAEA/ASME/ISO",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "ce6f96e2a53ca5a0a01027ea9ffe5ac6292f0cb4a862300b77da1db84e4b25a2",
+        "op": "eq",
+        "ref": "repo.domain",
+        "schema_version": "1.1",
+        "value": "nuclear-engineering"
+      },
+      "default_applicable": false,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-nuclear-ic-iec61513-iaea-asme",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "27.120"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-nuclear-ic-iec61513-iaea-asme"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-nuclear-ic-iec61513-iaea-asme"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "nuclear-engineering",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "nuclear-ic-iec61513-iaea-asme",
+      "target_level": "industrial-safety",
+      "title": "Nuclear I&C IEC 61513/60880/62138/62645, IEC 61511/61882, IAEA SSG-2, NRC RG 1.203, ASME NQA-1, ISO 19443, US 10 CFR 810",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "scientific-numerical-correctness",
+      "body": "CSEWG/NEA",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "ce6f96e2a53ca5a0a01027ea9ffe5ac6292f0cb4a862300b77da1db84e4b25a2",
+        "op": "eq",
+        "ref": "repo.domain",
+        "schema_version": "1.1",
+        "value": "nuclear-engineering"
+      },
+      "default_applicable": false,
+      "edition_or_version": "ENDF-6",
+      "evidence": {
+        "contract_id": "ev-endf-6",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "27.120"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-endf-6"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-endf-6"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "nuclear-engineering",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "endf-6",
+      "target_level": "industrial-safety",
+      "title": "Evaluated Nuclear Data File Format (ENDF-6)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "body": "EU/CH/BIS/IEEE",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-export-control-eu2021-821-bis4d906",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "03.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-export-control-eu2021-821-bis4d906"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-export-control-eu2021-821-bis4d906"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "standard_id": "export-control-eu2021-821-bis4d906",
+      "target_level": "enterprise",
+      "title": "Dual-Use Export Control (EU) 2021/821, CH GKV, BIS 4D906, IEEE 1735 IP Protection",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "body": "RTCA/EUROCAE",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "DO-330",
+      "evidence": {
+        "contract_id": "ev-do-330-tool-qualification",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "49.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-do-330-tool-qualification"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-do-330-tool-qualification"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "standard_id": "do-330-tool-qualification",
+      "target_level": "industrial-safety",
+      "title": "RTCA DO-330 / EUROCAE ED-215 Software Tool Qualification Traceability",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "reliability-and-concurrency",
+      "body": "JEDEC/IPC/SEMI/INCF",
+      "class": "WHEN",
+      "condition": {
+        "children": [],
+        "expression_digest": "79c88dfac58d96405378292b222353a4877b6bed0bff9974fc1f033f810a85be",
+        "op": "eq",
+        "ref": "repo.deployable_and_sellable",
+        "schema_version": "1.1",
+        "value": true
+      },
+      "default_applicable": false,
+      "edition_or_version": "current",
+      "evidence": {
+        "contract_id": "ev-neuromorphic-rtl-jedec-ipc-semi-incf",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "31.200"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-domain-regulatory",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-neuromorphic-rtl-jedec-ipc-semi-incf"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-neuromorphic-rtl-jedec-ipc-semi-incf"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "neuromorphic-hardware",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "standard_id": "neuromorphic-rtl-jedec-ipc-semi-incf",
+      "target_level": "industrial-safety",
+      "title": "Neuromorphic Hardware RTL/DFT/JEDEC/IPC/EMC/SEMI/TUF and INCF ICS-Mapped Controls",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "CNCF/Google",
+      "class": "WATCH",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "1.0",
+      "evidence": {
+        "contract_id": "ev-google-cel",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.060"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-watch-horizon",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-google-cel"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-google-cel"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P4",
+      "standard_id": "google-cel",
+      "target_level": "baseline",
+      "title": "Google Common Expression Language (CEL)",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "Linux-Foundation",
+      "class": "WATCH",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "3.0.0",
+      "evidence": {
+        "contract_id": "ev-asyncapi-3.0",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.100"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-watch-horizon",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-asyncapi-3.0"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-asyncapi-3.0"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "asyncapi-3.0",
+      "target_level": "enterprise",
+      "title": "AsyncAPI 3.0 Event-Driven Pub/Sub Federation Contracts",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "performance-and-reproducibility",
+      "body": "IEEE",
+      "class": "WATCH",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "P7131-draft",
+      "evidence": {
+        "contract_id": "ev-ieee-p7131",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.020"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-watch-horizon",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-ieee-p7131"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-ieee-p7131"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "quantum-computing",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "ieee-p7131",
+      "target_level": "production",
+      "title": "IEEE P7131 Quantum Computing Performance Benchmarking",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "architecture-and-wiring",
+      "body": "IRTF",
+      "class": "WATCH",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "RFC 9340",
+      "evidence": {
+        "contract_id": "ev-irtf-rfc-9340",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "35.110"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-watch-horizon",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-irtf-rfc-9340"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-irtf-rfc-9340"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "quantum-computing",
+      "semver": "1.0.0",
+      "severity": "P4",
+      "standard_id": "irtf-rfc-9340",
+      "target_level": "production",
+      "title": "IRTF RFC 9340 Architectural Principles for a Quantum Internet",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "body": "ISO",
+      "class": "WATCH",
+      "condition": null,
+      "default_applicable": true,
+      "edition_or_version": "AP242",
+      "evidence": {
+        "contract_id": "ev-iso-10303-242-step-ap242",
+        "evidence_types": [
+          "gate-result",
+          "test-suite-log"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "ordinantia-scanner",
+          "rigor-gate"
+        ]
+      },
+      "ics_codes": [
+        "25.040"
+      ],
+      "mode": "require",
+      "pack_id": "uwg-watch-horizon",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-iso-10303-242-step-ap242"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-iso-10303-242-step-ap242"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "nuclear-engineering",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "standard_id": "iso-10303-242-step-ap242",
+      "target_level": "production",
+      "title": "ISO 10303-242 STEP AP242 Managed Model-Based 3D Engineering",
+      "upstream_source_verified": false,
+      "version_confirmation_needed": true
+    }
+  ]
+}
