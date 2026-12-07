@@ -1,0 +1,148 @@
+{
+  "dsse_envelope": {
+    "payload": "e30=",
+    "payloadType": "application/vnd.in-toto+json",
+    "signatures": [
+      {
+        "algorithm": "ed25519",
+        "keyid": "ed25519-k1",
+        "sig": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "algorithm": "ml-dsa-65",
+        "keyid": "mldsa65-k1",
+        "sig": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "schema_version": "completion_receipt.v1",
+  "statement": {
+    "_type": "https://in-toto.io/Statement/v1",
+    "predicate": {
+      "artifacts": [
+        {
+          "name": "ordinantia-0.1.0.whl",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "conformance_evidence": [
+        {
+          "executable_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "report_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tool": "pytest",
+          "version": "9.0.0"
+        }
+      ],
+      "delivery": null,
+      "event_chain_head": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "gates": [
+        {
+          "gate_id": "g-schema",
+          "status": "pass"
+        }
+      ],
+      "item_id": "AGENTIC-42",
+      "landing": {
+        "landed_at_utc": "2026-12-07T02:09:00Z",
+        "lander_seat": "seat-lander",
+        "landing_permission_record": null,
+        "remote_sync_status": "local_only",
+        "scratch_reaped_bytes_remaining": 0,
+        "transcripts": [
+          {
+            "model_id": "model-alpha-v1",
+            "provider": "google",
+            "session_id": "sess-lander-0003"
+          }
+        ]
+      },
+      "publications": [
+        {
+          "attestation": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "files": [
+            {
+              "name": "ordinantia-0.1.0.whl",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "identifier": "ordinantia",
+          "independent_build_record": "record:build@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "kind": "registry_package",
+          "tag_object": "2222222222222222222222222222222222222222",
+          "verified_at_utc": "2026-12-07T02:10:00Z",
+          "verified_by_seat": "seat-beta",
+          "version": "0.1.0"
+        }
+      ],
+      "reviews": [
+        {
+          "blind_commit_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "blind_committed_at_utc": "2026-12-07T02:06:00Z",
+          "disposition": "verified_exact",
+          "diversity_status": "cross_vendor",
+          "qualification": null,
+          "revealed_at_utc": "2026-12-07T02:07:00Z",
+          "review_record_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "seat": "seat-beta",
+          "transcripts": [
+            {
+              "model_id": "model-beta-v1",
+              "provider": "anthropic",
+              "session_id": "sess-beta-0002"
+            }
+          ],
+          "vendor": "vendor-b",
+          "verified_at_utc": "2026-12-07T02:08:00Z"
+        }
+      ],
+      "segments": [
+        {
+          "ended_at_utc": "2026-12-07T02:05:00Z",
+          "ended_by": "submitted",
+          "host": "node-compute-01",
+          "measured_resources": {
+            "wall_seconds": 300
+          },
+          "seat": "seat-alpha",
+          "started_at_utc": "2026-12-07T02:00:00Z",
+          "transcripts": [
+            {
+              "model_id": "model-alpha-v1",
+              "provider": "google",
+              "session_id": "sess-alpha-0001",
+              "transcript_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "vendor": "vendor-a"
+        }
+      ],
+      "work": [
+        {
+          "base": "1111111111111111111111111111111111111111",
+          "base_tree": "1111111111111111111111111111111111111111",
+          "canonical_base": "1111111111111111111111111111111111111111",
+          "commit": "2222222222222222222222222222222222222222",
+          "commit_signature": {
+            "format": "ssh",
+            "github_verified": true
+          },
+          "repository": "ordinantia",
+          "trailers": [
+            "Work-Item: AGENTIC-42",
+            "Seat: seat-alpha"
+          ],
+          "tree": "3333333333333333333333333333333333333333"
+        }
+      ]
+    },
+    "predicateType": "https://anulum.li/schemas/ordinantia/completion_receipt/v1",
+    "subject": [
+      {
+        "digest": {
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "name": "ordinantia"
+      }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "action_kind": "release",
+  "channels": [
+    "github_release",
+    "zenodo"
+  ],
+  "decision_record_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "expires_at_utc": "2026-12-31T23:59:59Z",
+  "issued_at_utc": "2026-12-07T01:00:00Z",
+  "mode": "unlimited",
+  "namespace": "REACTOR",
+  "permit_id": "permit-release-001",
+  "repositories": [
+    "scpn-fusion-core"
+  ],
+  "schema_version": "permit.v1",
+  "version_rule": "^0\\.1\\.0$"
+}

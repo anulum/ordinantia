@@ -1,0 +1,463 @@
+{
+  "$defs": {
+    "condition": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/$defs/condition"
+          },
+          "type": "array"
+        },
+        "expression_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "exists",
+            "eq",
+            "ne",
+            "lt",
+            "lte",
+            "gt",
+            "gte",
+            "contains",
+            "one-of",
+            "all",
+            "any",
+            "not"
+          ]
+        },
+        "ref": {
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1.1"
+        },
+        "value": {}
+      },
+      "required": [
+        "schema_version",
+        "op",
+        "ref",
+        "value",
+        "children",
+        "expression_digest"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://anulum.li/schemas/ordinantia/work_item.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "acceptance": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "condition": {
+            "$ref": "#/$defs/condition"
+          },
+          "gate_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "command",
+              "ci_replay",
+              "delta",
+              "simulation",
+              "release_gate",
+              "ci_exact_head",
+              "post_release_verification",
+              "live_probe",
+              "hosted_settings",
+              "condition"
+            ]
+          },
+          "required_verification": {
+            "enum": [
+              "verified_exact",
+              "verified_qualified"
+            ]
+          },
+          "spec": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "gate_id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "claimable": {
+      "type": "boolean"
+    },
+    "class": {
+      "enum": [
+        "regulatory_clock",
+        "security_advisory",
+        "defect",
+        "feature",
+        "ratchet",
+        "release",
+        "deployment",
+        "research",
+        "incident",
+        "governance"
+      ]
+    },
+    "config_baseline": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "data_classification": {
+      "enum": [
+        "public",
+        "ecosystem_internal",
+        "commercial_restricted",
+        "partner_nda",
+        null
+      ]
+    },
+    "definition_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "due": {
+      "additionalProperties": false,
+      "properties": {
+        "at_utc": {
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+          "type": "string"
+        },
+        "hard": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "at_utc",
+        "hard"
+      ],
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "edges": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "depends_on",
+              "blocks",
+              "needs_artifact",
+              "constrains_only",
+              "remediates"
+            ]
+          },
+          "min_disposition": {
+            "enum": [
+              "done",
+              "verified_interface",
+              "landed"
+            ]
+          },
+          "target": {
+            "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "effective_profile_lock_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "export_control": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "external_interface": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fulfils": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}-[1-9][0-9]*/ob-[0-9]{2}$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "id": {
+      "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
+      "type": "string"
+    },
+    "intake": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_level": {
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "record_ref": {
+          "minLength": 3,
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "sarif",
+            "proposals",
+            "advisory",
+            "ratchet",
+            "incident",
+            "owner_order",
+            "owner_chat",
+            "request",
+            "migration",
+            "changeset"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "evidence_level",
+        "record_ref"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "enum": [
+        "code",
+        "research",
+        "audit_remediation",
+        "release",
+        "deployment",
+        "deliverable",
+        "incident",
+        "programme",
+        "container",
+        "decision",
+        "triage",
+        "chore"
+      ]
+    },
+    "lane": {
+      "pattern": "^[A-Z0-9][A-Z0-9_-]{1,23}$",
+      "type": "string"
+    },
+    "lane_policy": {
+      "enum": [
+        "standard",
+        "security_non_openai"
+      ]
+    },
+    "legacy_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "obligations": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}-[1-9][0-9]*/ob-[0-9]{2}$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "minLength": 3,
+      "type": "string"
+    },
+    "owner_group": {
+      "pattern": "^[A-Z]{2,8}$",
+      "type": "string"
+    },
+    "parent": {
+      "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "participants": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "partner_profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "permanence": {
+      "enum": [
+        "reversible",
+        "irreversible_public"
+      ]
+    },
+    "repositories": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "requires": {
+      "additionalProperties": false,
+      "properties": {
+        "estimate_hours": {
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "features": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "isolation": {
+          "enum": [
+            "shared",
+            "quiet_benchmark",
+            "exclusive_host"
+          ]
+        },
+        "model_class": {
+          "type": "string"
+        },
+        "policy_tags": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "resource_class": {
+          "enum": [
+            "light",
+            "standard",
+            "compute",
+            "gpu"
+          ]
+        },
+        "shared_locks": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "resource_class",
+        "isolation",
+        "estimate_hours"
+      ],
+      "type": "object"
+    },
+    "research_disposition": {
+      "enum": [
+        "concluded_positive",
+        "concluded_negative_result",
+        "pivoted",
+        null
+      ]
+    },
+    "schema_version": {
+      "const": "work_item.v1"
+    },
+    "severity": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        null
+      ]
+    },
+    "shards": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}-[1-9][0-9]*(/[A-Za-z0-9._-]+)?$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "standing_envelope": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "target_kind": {
+      "enum": [
+        "code_repo",
+        "local_site_deploy",
+        "physical_experiment_or_ate",
+        "external_deliverable",
+        "governance_record"
+      ]
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 3,
+      "type": "string"
+    },
+    "write_scope": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "kind",
+    "target_kind",
+    "claimable",
+    "title",
+    "outcome",
+    "owner_group",
+    "lane",
+    "class",
+    "permanence",
+    "lane_policy",
+    "repositories",
+    "acceptance",
+    "edges",
+    "requires",
+    "intake",
+    "definition_sha256"
+  ],
+  "title": "UWG Work Item v1",
+  "type": "object"
+}

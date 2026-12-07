@@ -1,0 +1,17 @@
+{
+  "effective_profile_lock_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "generated_at_utc": "2026-12-07T02:00:00Z",
+  "release_version": "0.1.0",
+  "repository": "ordinantia",
+  "schema_version": "conformance_predicate.v1",
+  "standards": [
+    {
+      "evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "public_ci_run_url": "https://github.com/anulum/ordinantia/actions/runs/1",
+      "standard_id": "RFC-8785",
+      "status": "implements",
+      "target_stage": null,
+      "title": "JSON Canonicalization Scheme (JCS)"
+    }
+  ]
+}

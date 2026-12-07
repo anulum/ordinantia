@@ -1,0 +1,11 @@
+{
+  "consumer_namespace": "SDAE",
+  "created_at_utc": "2026-12-07T02:00:00Z",
+  "due_utc": "2026-12-12T00:00:00Z",
+  "id": "draft-019a2f00-1111-7222-8333-444455556666",
+  "min_disposition": "done",
+  "requested_outcome": "Update published benchmark overview page after release.",
+  "schema_version": "request.v1",
+  "status": "pending",
+  "target_namespace": "WEBMSTR"
+}

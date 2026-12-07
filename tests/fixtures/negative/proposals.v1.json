@@ -1,0 +1,13 @@
+{
+  "created_at_utc": "2026-12-07T02:00:00Z",
+  "evidence_level": "A",
+  "falsification_gate": "Reject if 95% confidence interval crosses baseline.",
+  "hypothesis": "Stratified sampling reduces variance without bias.",
+  "owner_group": "SDAE",
+  "proposal_id": "prop-2026-001",
+  "related_repositories": [
+    "congruentia-benchmark"
+  ],
+  "schema_version": "proposals.v999",
+  "title": "Benchmark calibration under bounded memory"
+}

@@ -1,0 +1,87 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/node_heartbeat.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "features": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "node_id": {
+      "pattern": "^node-[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "observed_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "policy_tags": {
+      "items": {
+        "enum": [
+          "compute_batch_allowed",
+          "interactive_desktop",
+          "short_sock_tmpdir",
+          "quiet_benchmark_capable"
+        ]
+      },
+      "type": "array"
+    },
+    "psi_memory_some_avg10": {
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "ram_free_ratio": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "schema_version": {
+      "const": "node_heartbeat.v1"
+    },
+    "scratch_pools": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "free_ratio": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "number"
+          },
+          "fsid_hash": {
+            "pattern": "^[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "uwg_store_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fsid_hash",
+          "free_ratio",
+          "uwg_store_bytes"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "node_id",
+    "observed_at_utc",
+    "ram_free_ratio",
+    "psi_memory_some_avg10",
+    "scratch_pools",
+    "features",
+    "policy_tags"
+  ],
+  "title": "UWG Dynamic Node Heartbeat v1",
+  "type": "object"
+}

@@ -1,0 +1,133 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/plan_changeset.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "approvals": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_at_utc": {
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+            "type": "string"
+          },
+          "approver_seat": {
+            "minLength": 4,
+            "type": "string"
+          },
+          "namespace": {
+            "pattern": "^[A-Z]{2,8}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "approver_seat",
+          "approved_at_utc"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "base_definitions": {
+      "additionalProperties": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "changeset_id": {
+      "pattern": "^cs-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "effective_profile_lock_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "namespaces": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}$",
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "patches": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "enum": [
+              "test",
+              "add",
+              "replace",
+              "remove"
+            ]
+          },
+          "path": {
+            "pattern": "^/",
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "op",
+          "path"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "pending_requests": {
+      "items": {
+        "pattern": "^[A-Z]{2,8}$",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "plan_admission_attestation_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "const": "plan_changeset.v1"
+    },
+    "template_id": {
+      "enum": [
+        "audit_remediation",
+        "feature_programme",
+        "publication_wave",
+        "quality_ratchet",
+        "incident",
+        "migration",
+        "owner_chat",
+        "site_release",
+        "clean_desk_purge"
+      ]
+    },
+    "template_version": {
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "changeset_id",
+    "template_id",
+    "template_version",
+    "effective_profile_lock_sha256",
+    "namespaces",
+    "base_definitions",
+    "patches",
+    "approvals",
+    "pending_requests"
+  ],
+  "title": "UWG Plan Change Set v1 (RFC 6902)",
+  "type": "object"
+}

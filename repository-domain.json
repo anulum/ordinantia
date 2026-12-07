@@ -1,6 +1,8 @@
 {
   "capabilities": [
-    "ordinantia.cli.offline_entry_point"
+    "ordinantia.cli.offline_entry_point",
+    "ordinantia.schemas.draft202012",
+    "ordinantia.condition_dsl.v1_1"
   ],
   "claims": [],
   "domain_runtime_dependencies": [],
@@ -21,7 +23,19 @@
     "ordinantia.permit.v1"
   ],
   "public_remote": "https://github.com/anulum/ordinantia",
-  "qualified_owned_schema_ids": [],
+  "qualified_owned_schema_ids": [
+    "ordinantia.work_item.v1",
+    "ordinantia.event.v1",
+    "ordinantia.completion_receipt.v1",
+    "ordinantia.checkpoint.v1",
+    "ordinantia.request.v1",
+    "ordinantia.plan_changeset.v1",
+    "ordinantia.sarif_uwg.v1",
+    "ordinantia.proposals.v1",
+    "ordinantia.node_heartbeat.v1",
+    "ordinantia.conformance_predicate.v1",
+    "ordinantia.permit.v1"
+  ],
   "repository_name": "ORDINANTIA",
   "validation_profile": {
     "id": "gotm.enterprise-repository-tier0.local-scaffold",

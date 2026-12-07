@@ -1,0 +1,59 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/proposals.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "created_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "evidence_level": {
+      "enum": [
+        "A",
+        "B"
+      ]
+    },
+    "falsification_gate": {
+      "minLength": 5,
+      "type": "string"
+    },
+    "hypothesis": {
+      "minLength": 5,
+      "type": "string"
+    },
+    "owner_group": {
+      "pattern": "^[A-Z]{2,8}$",
+      "type": "string"
+    },
+    "proposal_id": {
+      "minLength": 4,
+      "type": "string"
+    },
+    "related_repositories": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "proposals.v1"
+    },
+    "title": {
+      "minLength": 3,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "owner_group",
+    "title",
+    "hypothesis",
+    "falsification_gate",
+    "evidence_level",
+    "created_at_utc"
+  ],
+  "title": "UWG Research Proposals Intake v1",
+  "type": "object"
+}

@@ -1,0 +1,31 @@
+{
+  "runs": [
+    {
+      "results": [
+        {
+          "kind": "review",
+          "logicalLocations": [
+            {
+              "kind": "repository",
+              "name": "ordinantia"
+            }
+          ],
+          "message": {
+            "text": "Candidate finding awaiting triage."
+          },
+          "ruleId": "AUD-001",
+          "severity": null,
+          "suppressions": []
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "static-auditor",
+          "version": "1.0.0"
+        }
+      }
+    }
+  ],
+  "schema_profile": "sarif_uwg.v1",
+  "version": "2.1.0"
+}

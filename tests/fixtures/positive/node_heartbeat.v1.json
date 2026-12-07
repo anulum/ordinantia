@@ -1,0 +1,22 @@
+{
+  "features": [
+    "pool:bulk-scratch",
+    "python3.12"
+  ],
+  "node_id": "node-0123456789abcdef",
+  "observed_at_utc": "2026-12-07T02:00:00Z",
+  "policy_tags": [
+    "compute_batch_allowed",
+    "quiet_benchmark_capable"
+  ],
+  "psi_memory_some_avg10": 1.2,
+  "ram_free_ratio": 0.62,
+  "schema_version": "node_heartbeat.v1",
+  "scratch_pools": [
+    {
+      "free_ratio": 0.45,
+      "fsid_hash": "fedcba9876543210",
+      "uwg_store_bytes": 1048576
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "data": {
+    "item": "AGENTIC-42",
+    "seat": "seat-alpha"
+  },
+  "datacontenttype": "application/json",
+  "epoch": 1,
+  "id": "evt-019a2f00-1111-7222-8333-444455556666",
+  "jcs_sha256": "5b5eab0f72858da02c6615ad8e7e9e7436eefdf4f8990283d6852f4dd227e10e",
+  "prev_event_sha256": null,
+  "schema_version": "event.v1",
+  "seq": 1,
+  "source": "urn:anulum:uwg:hub",
+  "specversion": "1.0",
+  "subject": "AGENTIC-42",
+  "time": "2026-13-45T99:99:99Z",
+  "type": "li.anulum.uwg.item.claimed"
+}

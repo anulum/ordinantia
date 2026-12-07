@@ -1,0 +1,68 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/request.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "consumer_namespace": {
+      "pattern": "^[A-Z]{2,8}$",
+      "type": "string"
+    },
+    "created_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "due_utc": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
+      "type": "string"
+    },
+    "min_disposition": {
+      "enum": [
+        "done",
+        "verified_interface",
+        "landed"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "requested_outcome": {
+      "minLength": 5,
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "request.v1"
+    },
+    "status": {
+      "enum": [
+        "pending",
+        "accepted",
+        "refused",
+        "countered"
+      ]
+    },
+    "target_namespace": {
+      "pattern": "^[A-Z]{2,8}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "consumer_namespace",
+    "target_namespace",
+    "created_at_utc",
+    "requested_outcome",
+    "min_disposition",
+    "status"
+  ],
+  "title": "UWG Cross-Namespace Request v1",
+  "type": "object"
+}

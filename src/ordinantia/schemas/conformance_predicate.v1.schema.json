@@ -1,0 +1,88 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/conformance_predicate.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "effective_profile_lock_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "generated_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "release_version": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "repository": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "conformance_predicate.v1"
+    },
+    "standards": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_ci_run_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "standard_id": {
+            "minLength": 2,
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "certified",
+              "conformance-tested",
+              "implements",
+              "aligned",
+              "planned"
+            ]
+          },
+          "target_stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "standard_id",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "repository",
+    "release_version",
+    "effective_profile_lock_sha256",
+    "generated_at_utc",
+    "standards"
+  ],
+  "title": "UWG Public Release Conformance Predicate v1",
+  "type": "object"
+}

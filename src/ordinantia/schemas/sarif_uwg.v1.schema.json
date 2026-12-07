@@ -1,0 +1,190 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/sarif_uwg.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "runs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "results": {
+            "items": {
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "kind": {
+                        "const": "review"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "severity": {
+                        "type": "null"
+                      }
+                    }
+                  }
+                }
+              ],
+              "anyOf": [
+                {
+                  "required": [
+                    "fingerprints"
+                  ]
+                },
+                {
+                  "required": [
+                    "partialFingerprints"
+                  ]
+                }
+              ],
+              "properties": {
+                "fingerprints": {
+                  "additionalProperties": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "minProperties": 1,
+                  "type": "object"
+                },
+                "kind": {
+                  "enum": [
+                    "fail",
+                    "review",
+                    "pass",
+                    "open",
+                    "informational",
+                    "notApplicable"
+                  ]
+                },
+                "logicalLocations": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "service",
+                          "repository",
+                          "branch",
+                          "package",
+                          "obligation",
+                          "architecture",
+                          "webPage"
+                        ]
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "message": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                "partialFingerprints": {
+                  "additionalProperties": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "minProperties": 1,
+                  "type": "object"
+                },
+                "ruleId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "severity": {
+                  "enum": [
+                    "P0",
+                    "P1",
+                    "P2",
+                    "P3",
+                    "P4",
+                    null
+                  ]
+                },
+                "suppressions": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "ruleId",
+                "kind",
+                "message",
+                "logicalLocations"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tool": {
+            "properties": {
+              "driver": {
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "driver"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "tool",
+          "results"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema_profile": {
+      "const": "sarif_uwg.v1"
+    },
+    "version": {
+      "const": "2.1.0"
+    }
+  },
+  "required": [
+    "version",
+    "schema_profile",
+    "runs"
+  ],
+  "title": "SARIF-UWG Intake Profile v1",
+  "type": "object"
+}

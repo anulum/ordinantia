@@ -1,0 +1,93 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/permit.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "action_kind": {
+      "enum": [
+        "release",
+        "deployment",
+        "site_deploy",
+        "indexnow",
+        "dns_tls_geoip",
+        "account_or_spend",
+        "remote_creation"
+      ]
+    },
+    "channels": {
+      "items": {
+        "enum": [
+          "github_release",
+          "pypi",
+          "zenodo",
+          "crates_io",
+          "local_rsync",
+          "github_pages",
+          "indexnow",
+          "dns_tls"
+        ]
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "decision_record_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "expires_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "issued_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "single_use",
+        "standing_scoped"
+      ]
+    },
+    "namespace": {
+      "pattern": "^[A-Z]{2,8}$",
+      "type": "string"
+    },
+    "permit_id": {
+      "pattern": "^permit-[a-z0-9-]{8,64}$",
+      "type": "string"
+    },
+    "repositories": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "permit.v1"
+    },
+    "version_rule": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "permit_id",
+    "mode",
+    "namespace",
+    "repositories",
+    "action_kind",
+    "channels",
+    "decision_record_sha256",
+    "issued_at_utc",
+    "expires_at_utc"
+  ],
+  "title": "UWG Owner Authority Permit v1",
+  "type": "object"
+}

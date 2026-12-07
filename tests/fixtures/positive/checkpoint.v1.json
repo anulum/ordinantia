@@ -1,0 +1,12 @@
+{
+  "ended_by": "host_reaped",
+  "item_id": "AGENTIC-42",
+  "lease_ref": "AGENTIC-42@e1.a1",
+  "patch_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "recorded_at_utc": "2026-12-07T02:03:00Z",
+  "resume_notes": "Clean host reap checkpoint.",
+  "schema_version": "checkpoint.v1",
+  "scratch_reaped_bytes_remaining": 0,
+  "seat": "seat-alpha",
+  "tree_sha1": "3333333333333333333333333333333333333333"
+}

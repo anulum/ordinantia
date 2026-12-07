@@ -1,0 +1,99 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/checkpoint.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "ended_by": {
+      "enum": [
+        "checkpoint",
+        "quota_yield",
+        "preempted",
+        "host_reaped"
+      ]
+    },
+    "item_id": {
+      "pattern": "^[A-Z]{2,8}-[1-9][0-9]*(/[A-Za-z0-9._-]+)?$",
+      "type": "string"
+    },
+    "lease_ref": {
+      "pattern": "^[A-Z]{2,8}-[1-9][0-9]*@e[1-9][0-9]*\\.a[1-9][0-9]*$",
+      "type": "string"
+    },
+    "patch_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recorded_at_utc": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "resume_notes": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "checkpoint.v1"
+    },
+    "scratch_reaped_bytes_remaining": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "seat": {
+      "minLength": 4,
+      "type": "string"
+    },
+    "transcripts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "model_id": {
+            "minLength": 2,
+            "type": "string"
+          },
+          "provider": {
+            "minLength": 2,
+            "type": "string"
+          },
+          "session_id": {
+            "minLength": 4,
+            "type": "string"
+          },
+          "transcript_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "session_id",
+          "model_id"
+        ],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "tree_sha1": {
+      "pattern": "^[0-9a-f]{40}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "item_id",
+    "lease_ref",
+    "seat",
+    "recorded_at_utc",
+    "ended_by",
+    "tree_sha1",
+    "scratch_reaped_bytes_remaining"
+  ],
+  "title": "UWG Execution Checkpoint v1",
+  "type": "object"
+}

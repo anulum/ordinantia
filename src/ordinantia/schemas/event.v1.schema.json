@@ -1,0 +1,76 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/event.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "data": {
+      "type": "object"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "epoch": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "id": {
+      "minLength": 8,
+      "type": "string"
+    },
+    "jcs_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "prev_event_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "const": "event.v1"
+    },
+    "seq": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "source": {
+      "minLength": 3,
+      "type": "string"
+    },
+    "specversion": {
+      "const": "1.0"
+    },
+    "subject": {
+      "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
+      "type": "string"
+    },
+    "time": {
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "type": "string"
+    },
+    "type": {
+      "pattern": "^li\\.anulum\\.uwg\\.[a-z0-9._-]+$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "specversion",
+    "schema_version",
+    "id",
+    "source",
+    "type",
+    "time",
+    "subject",
+    "datacontenttype",
+    "epoch",
+    "seq",
+    "prev_event_sha256",
+    "jcs_sha256",
+    "data"
+  ],
+  "title": "UWG CloudEvents JCS Event v1",
+  "type": "object"
+}

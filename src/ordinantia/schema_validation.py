@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — JSON Schema Draft 2020-12 loader and validator
+"""Load and validate all eleven UWG v0.4 JSON Schema Draft 2020-12 contracts."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+SCHEMA_NAMES = (
+    "work_item.v1",
+    "event.v1",
+    "completion_receipt.v1",
+    "checkpoint.v1",
+    "request.v1",
+    "plan_changeset.v1",
+    "sarif_uwg.v1",
+    "proposals.v1",
+    "node_heartbeat.v1",
+    "conformance_predicate.v1",
+    "permit.v1",
+)
+_SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
+_UTC_RFC3339_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")
+
+_UTC_FORMAT_CHECKER = FormatChecker()
+
+
+def _check_rfc3339_utc(value: object) -> bool:
+    """Enforce calendar-valid RFC 3339 UTC timestamps ending in ``Z``."""
+    if not isinstance(value, str):
+        return True
+    if _UTC_RFC3339_RE.fullmatch(value) is None:
+        raise ValueError("must be an RFC 3339 UTC timestamp ending in Z")
+    datetime.fromisoformat(value[:-1] + "+00:00")
+    return True
+
+
+_UTC_FORMAT_CHECKER.checks("date-time", raises=ValueError)(_check_rfc3339_utc)
+
+
+def load_schema(name: str) -> dict[str, object]:
+    """Load one named UWG JSON Schema 2020-12 document and verify meta-schema validity."""
+    if name not in SCHEMA_NAMES:
+        raise ValueError(f"unknown schema name: {name}")
+    path = _SCHEMA_DIR / f"{name}.schema.json"
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return dict(schema)
+
+
+def validate_instance(name: str, instance: object) -> tuple[str, ...]:
+    """Return every Draft 2020-12 validation error for ``instance`` against schema ``name``."""
+    validator = Draft202012Validator(load_schema(name), format_checker=_UTC_FORMAT_CHECKER)
+    errors = sorted(
+        validator.iter_errors(instance), key=lambda err: (list(err.absolute_path), err.message)
+    )
+    return tuple(
+        f"{'/'.join(str(p) for p in err.absolute_path) or '$'}: {err.message}" for err in errors
+    )
