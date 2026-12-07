@@ -110,6 +110,46 @@ def _offline_model_check(disabled_guard: DisabledGuard) -> tuple[int, dict[str, 
     return (0 if res.violated_invariant is None else 2), payload
 
 
+def _offline_import_scan(
+    namespace: str,
+    *,
+    planning_files: Sequence[str],
+    untracked_files: Sequence[str],
+    sqlite_db: str | None,
+    scratch_root: str | None,
+) -> tuple[int, dict[str, object]]:
+    """Run a zero-mutation D08 read-only import scan for ``namespace``."""
+    from ordinantia.importers import import_namespace_readonly
+
+    try:
+        changeset, report = import_namespace_readonly(
+            namespace,
+            planning_files=[Path(p) for p in planning_files],
+            untracked_todo_files=[Path(p) for p in untracked_files],
+            sqlite_db_path=Path(sqlite_db) if sqlite_db else None,
+            scratch_root=Path(scratch_root) if scratch_root else None,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        return 2, {
+            "command": "import-scan",
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "refused",
+            "error": str(exc),
+        }
+    payload: dict[str, object] = {
+        "command": "import-scan",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "ok",
+        "changeset": changeset,
+        "discrepancy_report": report,
+    }
+    return 0, payload
+
+
 def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
     """Write structured JSON or concise plain text to ``stream``."""
     if as_json:
@@ -131,6 +171,14 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _offline_why(str(args.item_id), Path(args.bundle))
     elif subcmd == "model-check":
         code, payload = _offline_model_check(cast("DisabledGuard", args.disable_guard))
+    elif subcmd == "import-scan":
+        code, payload = _offline_import_scan(
+            str(args.namespace),
+            planning_files=list(args.planning_file or ()),
+            untracked_files=list(args.untracked_todo or ()),
+            sqlite_db=args.sqlite_db,
+            scratch_root=args.scratch_root,
+        )
     else:
         return 4
     _emit(payload, as_json=bool(args.json), stream=stream)
@@ -164,6 +212,18 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     mc_cmd.add_argument("--disable-guard", default="none", help="Optional guard to disable.")
     mc_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    imp_cmd = sub.add_parser("import-scan", help="Run read-only D08 import and discrepancy scan.")
+    imp_cmd.add_argument("--namespace", required=True, help="Target UWG namespace code.")
+    imp_cmd.add_argument("--planning-file", action="append", default=[], help="Planning Markdown.")
+    imp_cmd.add_argument("--untracked-todo", action="append", default=[], help="Untracked TODO.")
+    imp_cmd.add_argument("--sqlite-db", default=None, help="Optional SQLite DB (read-only).")
+    imp_cmd.add_argument(
+        "--scratch-root",
+        default=None,
+        help="Explicit non-root scratch directory required when --sqlite-db is set.",
+    )
+    imp_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
 def add_synapse_parsers(
