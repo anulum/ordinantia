@@ -1,0 +1,82 @@
+{
+  "registry": "repositories",
+  "repositories": [
+    {
+      "access_tier": "internal_standard",
+      "applicability": {
+        "applicability_status": "not_applicable",
+        "data_categories": [
+          "none"
+        ]
+      },
+      "deployable_and_sellable": false,
+      "display_name": "ALPHA-CORE",
+      "has_git": true,
+      "hybrid_licensing_reserved": true,
+      "kind": "code_repo",
+      "licence_baseline": "AGPL-3.0-or-later",
+      "monorepo_relpath": "examples/alpha-core",
+      "outward_formats": [
+        "json",
+        "markdown"
+      ],
+      "owner_group": "ALPHA",
+      "remote": "https://example.invalid/org/alpha-core.git",
+      "repo_key": "alpha-core",
+      "untracked_todo_paths": []
+    },
+    {
+      "access_tier": "internal_standard",
+      "applicability": {
+        "applicability_status": "not_applicable",
+        "data_categories": [
+          "none"
+        ]
+      },
+      "deployable_and_sellable": false,
+      "display_name": "ALPHA-SITE",
+      "has_git": false,
+      "hybrid_licensing_reserved": true,
+      "kind": "website",
+      "licence_baseline": "AGPL-3.0-or-later",
+      "monorepo_relpath": "examples/alpha-site",
+      "outward_formats": [
+        "html",
+        "css"
+      ],
+      "owner_group": "ALPHA",
+      "remote": null,
+      "repo_key": "alpha-site",
+      "untracked_todo_paths": []
+    },
+    {
+      "access_tier": "internal_standard",
+      "applicability": {
+        "applicability_status": "pending_manager_signoff",
+        "data_categories": [
+          "none"
+        ]
+      },
+      "deployable_and_sellable": false,
+      "display_name": "BETA-ENGINE",
+      "has_git": true,
+      "hybrid_licensing_reserved": true,
+      "kind": "code_repo",
+      "licence_baseline": "AGPL-3.0-or-later",
+      "monorepo_relpath": "examples/beta-engine",
+      "outward_formats": [
+        "json"
+      ],
+      "owner_group": "BETA",
+      "remote": null,
+      "repo_key": "beta-engine",
+      "untracked_todo_paths": [
+        {
+          "path": "docs/internal/TODO.md",
+          "tracked": false
+        }
+      ]
+    }
+  ],
+  "schema_version": "1.0"
+}

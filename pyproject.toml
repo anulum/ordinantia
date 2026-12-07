@@ -53,9 +53,9 @@ where = ["src"]
 ordinantia = [
     "py.typed",
     "schemas/*.json",
-    "data/registries/*.json",
-    "data/registries/lanes/*.json",
-    "data/registries/OWNERS",
+    "examples/synthetic_registries/*.json",
+    "examples/synthetic_registries/lanes/*.json",
+    "examples/synthetic_registries/OWNERS",
 ]
 
 [tool.towncrier]

@@ -1,0 +1,22 @@
+{
+  "algorithm": "CPM-Submodular-WSJF",
+  "band_order": [
+    "P0",
+    "P1",
+    "P2",
+    "P3",
+    "P4"
+  ],
+  "cross_namespace_weight_owner": "ALPHA",
+  "lambda_fan": 0.15,
+  "registry": "priority_policy",
+  "rho_tail": 0.75,
+  "schema_version": "1.0",
+  "severity_cod_weights": {
+    "S0": 100.0,
+    "S1": 60.0,
+    "S2": 30.0,
+    "S3": 12.0,
+    "S4": 4.0
+  }
+}

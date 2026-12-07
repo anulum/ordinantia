@@ -1,0 +1,39 @@
+{
+  "namespaces": [
+    {
+      "access_tier": "internal_standard",
+      "accountable_role": "ALPHA/manager",
+      "approver_roles": [
+        "ALPHA/manager",
+        "OWNER"
+      ],
+      "code": "ALPHA",
+      "cutover_active": false,
+      "lanes": [
+        "CORE",
+        "SEC"
+      ],
+      "owning_group": "EXAMPLE-ALPHA",
+      "rfc8126_policy": "specification_required"
+    },
+    {
+      "access_tier": "internal_standard",
+      "accountable_role": "BETA/manager",
+      "approver_roles": [
+        "BETA/manager",
+        "OWNER"
+      ],
+      "code": "BETA",
+      "cutover_active": false,
+      "lanes": [
+        "ENGINE",
+        "DOCS"
+      ],
+      "owning_group": "EXAMPLE-BETA",
+      "rfc8126_policy": "specification_required"
+    }
+  ],
+  "registry": "namespaces",
+  "rfc8126_default_policy": "specification_required",
+  "schema_version": "1.0"
+}

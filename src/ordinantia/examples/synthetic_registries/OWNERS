@@ -1,0 +1,30 @@
+{
+  "namespaces": {
+    "ALPHA": {
+      "approvers": [
+        "ALPHA/manager",
+        "OWNER"
+      ],
+      "designated_landers": [
+        "ALPHA/manager"
+      ],
+      "reviewers": [
+        "cross-vendor-reviewer"
+      ]
+    },
+    "BETA": {
+      "approvers": [
+        "BETA/manager",
+        "OWNER"
+      ],
+      "designated_landers": [
+        "BETA/manager"
+      ],
+      "reviewers": [
+        "cross-vendor-reviewer"
+      ]
+    }
+  },
+  "registry": "OWNERS",
+  "schema_version": "1.0"
+}

@@ -1,0 +1,13 @@
+{
+  "allocatable_ratio": 0.85,
+  "autopilot_p95_safety_multiplier": 1.15,
+  "declarative_policy_tags": [
+    "compute_batch_allowed",
+    "interactive_desktop"
+  ],
+  "hardware_constants_prohibited": true,
+  "registry": "resource_policy",
+  "schema_version": "1.0",
+  "scratch_reap_target_bytes": 0,
+  "soft_reserve_ratio": 0.15
+}

@@ -1,0 +1,14 @@
+{
+  "lanes": [
+    {
+      "code": "ENGINE",
+      "lane_policy": "standard"
+    },
+    {
+      "code": "DOCS",
+      "lane_policy": "standard"
+    }
+  ],
+  "namespace": "BETA",
+  "schema_version": "1.0"
+}

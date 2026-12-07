@@ -1,0 +1,160 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/registry_repository.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "access_tier": {
+      "enum": [
+        "internal_standard",
+        "commercial_restricted",
+        "owner_restricted"
+      ]
+    },
+    "applicability": {
+      "additionalProperties": true,
+      "properties": {
+        "applicability_status": {
+          "enum": [
+            "pending_manager_signoff",
+            "signed_off",
+            "not_applicable"
+          ]
+        },
+        "data_categories": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "applicability_status",
+        "data_categories"
+      ],
+      "type": "object"
+    },
+    "consumers": {
+      "items": {
+        "minLength": 2,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "default_lane": {
+      "minLength": 2,
+      "type": "string"
+    },
+    "deployable_and_sellable": {
+      "type": "boolean"
+    },
+    "deployable_and_sellable_citations": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "display_name": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "exclusive_seat_constraint": {
+      "minLength": 2,
+      "type": "string"
+    },
+    "has_git": {
+      "type": "boolean"
+    },
+    "hybrid_licence_owner_decision_ref": {
+      "minLength": 4,
+      "type": "string"
+    },
+    "hybrid_licensing_reserved": {
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "code_repo",
+        "website",
+        "workspace_dir"
+      ]
+    },
+    "licence_baseline": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "monorepo_relpath": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "outward_formats": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "owner_group": {
+      "pattern": "^[A-Z][A-Z0-9]{1,7}$",
+      "type": "string"
+    },
+    "owner_resolution_needed": {
+      "type": "boolean"
+    },
+    "remote": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "pattern": "^(https://|git@|ssh://|file://).+",
+          "type": "string"
+        }
+      ]
+    },
+    "repo_key": {
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+      "type": "string"
+    },
+    "untracked_todo_paths": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tracked": {
+            "const": false
+          }
+        },
+        "required": [
+          "path",
+          "tracked"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "repo_key",
+    "display_name",
+    "owner_group",
+    "monorepo_relpath",
+    "kind",
+    "has_git",
+    "remote",
+    "access_tier",
+    "deployable_and_sellable",
+    "licence_baseline",
+    "hybrid_licensing_reserved",
+    "untracked_todo_paths",
+    "outward_formats",
+    "applicability"
+  ],
+  "title": "UWG Repository Registry Row v1",
+  "type": "object"
+}

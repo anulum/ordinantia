@@ -1,0 +1,10 @@
+{
+  "labels": [
+    {
+      "description": "Synthetic example label",
+      "name": "example"
+    }
+  ],
+  "registry": "labels",
+  "schema_version": "1.0"
+}

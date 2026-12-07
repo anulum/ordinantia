@@ -1,0 +1,11 @@
+{
+  "classes": [
+    {
+      "code": "feature",
+      "default_band": "P2",
+      "fair_share_ratio": 0.5
+    }
+  ],
+  "registry": "classes",
+  "schema_version": "1.0"
+}

@@ -1,0 +1,14 @@
+{
+  "lanes": [
+    {
+      "code": "CORE",
+      "lane_policy": "standard"
+    },
+    {
+      "code": "SEC",
+      "lane_policy": "security_non_openai"
+    }
+  ],
+  "namespace": "ALPHA",
+  "schema_version": "1.0"
+}

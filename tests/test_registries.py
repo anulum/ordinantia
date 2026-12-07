@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — tests for UWG registry validation, confidentiality guard and role-based OWNERS
+"""Verify synthetic registries, runtime resolution, confidentiality guard and VAL-02/13/22."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import tomllib
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from ordinantia.registries import (
+    SYNTHETIC_REGISTRY_DIR,
+    load_lanes,
+    load_namespaces,
+    load_owners,
+    load_policy_registries,
+    load_repositories,
+    resolve_registry_dir,
+    validate_namespace_hook_safety,
+    validate_registries,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_VENDOR_SEAT_RE = re.compile(r"\b(?:claude|gemini|codex|grok|kimi)-[0-9a-f]{4,}\b", re.IGNORECASE)
+
+
+def test_synthetic_registry_passes_all_invariants() -> None:
+    """The packaged synthetic example registry validates cleanly with zero real fleet data."""
+    assert validate_registries(SYNTHETIC_REGISTRY_DIR) == ()
+    ns_doc = load_namespaces(SYNTHETIC_REGISTRY_DIR)
+    namespaces = cast(list[dict[str, object]], ns_doc["namespaces"])
+    codes = {str(item["code"]) for item in namespaces}
+    assert codes == {"ALPHA", "BETA"}
+    for code in codes:
+        assert load_lanes(code, SYNTHETIC_REGISTRY_DIR)["namespace"] == code
+    repos = cast(list[dict[str, object]], load_repositories(SYNTHETIC_REGISTRY_DIR)["repositories"])
+    assert len(repos) == 3
+    policies = load_policy_registries(SYNTHETIC_REGISTRY_DIR)
+    assert policies["resource_policy"]["hardware_constants_prohibited"] is True
+    owners = load_owners(SYNTHETIC_REGISTRY_DIR)
+    assert set(cast(dict[str, object], owners["namespaces"])) == codes
+
+
+def test_resolve_registry_dir_uses_explicit_or_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Runtime registry resolution requires an explicit path or ORDINANTIA_REGISTRY_DIR."""
+    assert resolve_registry_dir(tmp_path) == tmp_path
+    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(tmp_path))
+    assert resolve_registry_dir() == tmp_path
+    monkeypatch.delenv("ORDINANTIA_REGISTRY_DIR", raising=False)
+    with pytest.raises(ValueError, match="No registry directory configured"):
+        resolve_registry_dir()
+
+
+def test_package_data_never_ships_live_fleet_or_vendor_seats() -> None:
+    """Packaged wheel/sdist data must never contain live fleet repos, legal dockets or seat IDs."""
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pkg_globs = cast(list[str], pyproject["tool"]["setuptools"]["package-data"]["ordinantia"])
+    pkg_root = REPO_ROOT / "src" / "ordinantia"
+    packaged_files: list[Path] = []
+    for pattern in pkg_globs:
+        packaged_files.extend(sorted(pkg_root.glob(pattern)))
+    assert packaged_files
+
+    # Build real-fleet sentinel tokens dynamically so this test stays vendor/fleet-neutral
+    forbidden_sentinels = (
+        "sc-" + "neurocore",
+        "parazit-" + "sk",
+        "fluctara-" + "app",
+        "anulum-" + "correspondence",
+        "director-ai-" + "cloud",
+        "synapse-channel-" + "fleet",
+        "congruentia-" + "benchmark",
+        "scpn-" + "control",
+        "pur_" + "biometric",
+        "r21_" + "docket",
+        "commercial_" + "restricted",
+    )
+    for path in packaged_files:
+        if not path.is_file() or path.name.endswith(".schema.json"):
+            continue
+        text = path.read_text(encoding="utf-8").lower()
+        for token in forbidden_sentinels:
+            assert token not in text, f"live fleet token {token!r} leaked into {path}"
+        assert _VENDOR_SEAT_RE.search(text) is None, f"vendor seat ID leaked into {path}"
+
+
+def test_namespace_hook_safety_rejects_refused_and_malformed_codes() -> None:
+    """VAL-02 refuses hook-breaking codes (RIGOR, REM, WEBM), acronyms and bad syntax."""
+    for bad in ("RIGOR", "REM", "WEBM", "FEAT", "FIX", "API", "RFC", "CVE"):
+        assert any("VAL-02" in e for e in validate_namespace_hook_safety(bad))
+    for malformed in ("", "lower", "TOO_LONG_CODE", "1BAD", "A"):
+        assert any("must match" in e for e in validate_namespace_hook_safety(malformed))
+
+
+def test_validate_registries_catches_every_negative_condition(tmp_path: Path) -> None:
+    """Every registry guard (VAL-02, VAL-13, VAL-22, R1, R8, remote schema) fails closed."""
+    bad_dir = tmp_path / "bad_json"
+    bad_dir.mkdir()
+    (bad_dir / "namespaces.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        load_namespaces(bad_dir)
+
+    empty_ns = tmp_path / "empty_ns"
+    empty_ns.mkdir()
+    (empty_ns / "namespaces.json").write_text('{"namespaces": []}', encoding="utf-8")
+    assert any("non-empty namespaces" in e for e in validate_registries(empty_ns))
+
+    seat_ns = tmp_path / "seat_ns"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, seat_ns)
+    ns_raw = json.loads((seat_ns / "namespaces.json").read_text(encoding="utf-8"))
+    ns_raw["namespaces"][0]["accountable_role"] = "claude" + "-deadbeef"
+    (seat_ns / "namespaces.json").write_text(json.dumps(ns_raw), encoding="utf-8")
+    assert any("R1: namespaces.json" in e for e in validate_registries(seat_ns))
+
+    copy_dir = tmp_path / "mutated"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, copy_dir)
+
+    ns_path = copy_dir / "namespaces.json"
+    ns_doc = json.loads(ns_path.read_text(encoding="utf-8"))
+    ns_doc["namespaces"].extend(
+        [
+            {"bad": True},
+            {"code": "ALPHA", "accountable_role": ""},
+            {"code": "GAMMA", "accountable_role": "GAMMA/manager"},
+        ]
+    )
+    ns_path.write_text(json.dumps(ns_doc), encoding="utf-8")
+    beta_lane = copy_dir / "lanes" / "BETA.json"
+    beta_doc = json.loads(beta_lane.read_text(encoding="utf-8"))
+    beta_doc["namespace"] = "WRONG"
+    beta_lane.write_text(json.dumps(beta_doc), encoding="utf-8")
+
+    repo_path = copy_dir / "repositories.json"
+    repo_doc = json.loads(repo_path.read_text(encoding="utf-8"))
+    bad_row = dict(repo_doc["repositories"][0])
+    bad_row["owner_group"] = "UNKNOWN"
+    bad_row["has_git"] = False
+    bad_row["remote"] = "https://example.invalid/not-a-git-dir.git"
+    bad_remote = dict(repo_doc["repositories"][1])
+    bad_remote["repo_key"] = "bad-remote-row"
+    bad_remote["remote"] = "local_unpushed"
+    repo_doc["repositories"].extend(["not-an-object", {"repo_key": ""}, bad_row, bad_remote])
+    repo_path.write_text(json.dumps(repo_doc), encoding="utf-8")
+
+    rp_path = copy_dir / "resource_policy.json"
+    rp_doc = json.loads(rp_path.read_text(encoding="utf-8"))
+    rp_doc["leaked_host"] = "localhost"
+    rp_path.write_text(json.dumps(rp_doc), encoding="utf-8")
+
+    owners_path = copy_dir / "OWNERS"
+    owners_doc = json.loads(owners_path.read_text(encoding="utf-8"))
+    owners_doc["namespaces"]["BETA"]["approvers"] = ["gemini" + "-1234abcd"]
+    del owners_doc["namespaces"]["ALPHA"]
+    owners_path.write_text(json.dumps(owners_doc), encoding="utf-8")
+
+    errs = validate_registries(copy_dir)
+    assert any("missing string code" in e for e in errs)
+    assert any("duplicate namespace code 'ALPHA'" in e for e in errs)
+    assert any("role-based accountable_role" in e for e in errs)
+    assert any("missing lanes file for namespace 'GAMMA'" in e for e in errs)
+    assert any("lanes/BETA.json namespace mismatch" in e for e in errs)
+    assert any("must be an object" in e for e in errs)
+    assert any("duplicate repo_key 'alpha-core'" in e for e in errs)
+    assert any("unknown namespace 'UNKNOWN'" in e for e in errs)
+    assert any("without .git must have remote=null" in e for e in errs)
+    assert any("local_unpushed" in e for e in errs)
+    assert any("R8: resource_policy.json contains forbidden host/path token" in e for e in errs)
+    assert any("R1: OWNERS must use role identifiers" in e for e in errs)
+    assert any("OWNERS missing approvers for namespace 'ALPHA'" in e for e in errs)
+
+    copy2 = tmp_path / "mutated2"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, copy2)
+    (copy2 / "repositories.json").write_text('{"repositories": []}', encoding="utf-8")
+    assert any("non-empty repositories" in e for e in validate_registries(copy2))
+
+    copy3 = tmp_path / "mutated3"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, copy3)
+    (copy3 / "OWNERS").write_text('{"namespaces": []}', encoding="utf-8")
+    assert any("OWNERS must define a namespaces mapping" in e for e in validate_registries(copy3))
