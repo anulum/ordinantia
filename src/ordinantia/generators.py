@@ -4,7 +4,7 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — deterministic public-surface generators and conformance attestations (D09 r3)
+# ORDINANTIA — deterministic public-surface generators and conformance attestations (D09 r4)
 """Generate COMPLIANCE.md, PRACTICES.md, README Standards (P10), AGENTS.md, DSSE & OD-5."""
 
 from __future__ import annotations
@@ -19,6 +19,27 @@ from pathlib import Path
 from typing import Final, cast
 
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.publication_gate import (
+    APPROVED_DEVELOPMENT_STATEMENT as APPROVED_DEVELOPMENT_STATEMENT,
+)
+from ordinantia.publication_gate import (
+    APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT as APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT,
+)
+from ordinantia.publication_gate import (
+    INTERNAL_PREVIEW_MARKER as INTERNAL_PREVIEW_MARKER,
+)
+from ordinantia.publication_gate import (
+    INTERNAL_PREVIEW_NOTICE as INTERNAL_PREVIEW_NOTICE,
+)
+from ordinantia.publication_gate import (
+    PublicationGateError as PublicationGateError,
+)
+from ordinantia.publication_gate import (
+    check_publication_completeness as check_publication_completeness,
+)
+from ordinantia.publication_gate import (
+    enforce_publication_gate as enforce_publication_gate,
+)
 from ordinantia.scanner import FRAMEWORK_STANDARD_IDS, OPENSSF_BADGE_LEVELS
 from ordinantia.schema_validation import validate_instance
 from ordinantia.standard_packs import (
@@ -338,11 +359,14 @@ def generate_compliance_md(
     sealed_decision_dates: Mapping[str, str] | None = None,
     reuse_toml_text: str | None = None,
     existing_text: str | None = None,
+    internal_preview: bool = False,
 ) -> str:
     """Generate deterministic ``COMPLIANCE.md`` bound to ``EffectiveProfileLock``."""
     repo_name = str(profile["repository"])
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    if not internal_preview:
+        enforce_publication_gate(profile)
 
     _summary_lic, lic_lines = _format_licensing_lines(
         profile,
@@ -374,10 +398,16 @@ def generate_compliance_md(
 
     lines = [
         _format_lock_comment(lock_sha),
-        f"# Compliance — {repo_name}",
-        "",
-        f"- **EffectiveProfileLock:** `sha256:{lock_sha}`",
     ]
+    if internal_preview:
+        lines.extend([INTERNAL_PREVIEW_MARKER, "", INTERNAL_PREVIEW_NOTICE, ""])
+    lines.extend(
+        [
+            f"# Compliance — {repo_name}",
+            "",
+            f"- **EffectiveProfileLock:** `sha256:{lock_sha}`",
+        ]
+    )
     if replaced_marker:
         lines.append("- **Regeneration Note:** Replaced pending-regeneration hand-written marker.")
     lines.extend(
@@ -430,27 +460,40 @@ def generate_compliance_md(
     return "\n".join(lines)
 
 
-def generate_practices_md(profile: dict[str, object]) -> str:
+def generate_practices_md(
+    profile: dict[str, object],
+    *,
+    internal_preview: bool = False,
+) -> str:
     """Generate deterministic ``PRACTICES.md`` mapped to OpenSSF Best Practices and NIST SSDF."""
+    if not internal_preview:
+        enforce_publication_gate(profile)
     repo_name = str(profile["repository"])
     lock_sha = compute_effective_profile_lock(profile)
-    lines = [
-        _format_lock_comment(lock_sha),
-        f"# Engineering Practices — {repo_name}",
-        "",
-        f"- **EffectiveProfileLock:** `sha256:{lock_sha}`",
-        "",
-        "## OpenSSF Best Practices and NIST SP 800-218 (SSDF v1.1) Mapping",
-        "",
-        "| Practice | OpenSSF Best Practices | NIST SSDF v1.1 |",
-        "|---|---|---|",
-        "| Deterministic static analysis and strict typing | `static_analysis` | `PW.7`, `PW.8` |",
-        "| Unit and branch coverage gates | `test`, `test_continuous_integration` | `PW.8` |",
-        "| Pinned read-only CI workflows | `build_repeatable` | `PO.3`, `PS.1` |",
-        "| REUSE 3.3 per-file licensing and SBOM export | `license_location` | `PS.3`, `RV.1` |",
-        "| Independent cross-seat review and signed receipts | `change_control` | `PW.7`, `PS.2` |",
-        "",
-    ]
+    lines = [_format_lock_comment(lock_sha)]
+    if internal_preview:
+        lines.extend([INTERNAL_PREVIEW_MARKER, "", INTERNAL_PREVIEW_NOTICE, ""])
+    lines.extend(
+        [
+            f"# Engineering Practices — {repo_name}",
+            "",
+            f"- **EffectiveProfileLock:** `sha256:{lock_sha}`",
+            "",
+            "## OpenSSF Best Practices and NIST SP 800-218 (SSDF v1.1) Mapping",
+            "",
+            "| Practice | OpenSSF Best Practices | NIST SSDF v1.1 |",
+            "|---|---|---|",
+            "| Deterministic static analysis and strict typing "
+            "| `static_analysis` | `PW.7`, `PW.8` |",
+            "| Unit and branch coverage gates | `test`, `test_continuous_integration` | `PW.8` |",
+            "| Pinned read-only CI workflows | `build_repeatable` | `PO.3`, `PS.1` |",
+            "| REUSE 3.3 per-file licensing and SBOM export "
+            "| `license_location` | `PS.3`, `RV.1` |",
+            "| Independent cross-seat review and signed receipts "
+            "| `change_control` | `PW.7`, `PS.2` |",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -468,8 +511,15 @@ def _extract_badge_lines(block_text: str) -> list[str]:
     return preserved
 
 
-def render_readme_standards_section(readme_text: str, profile: dict[str, object]) -> str:
+def render_readme_standards_section(
+    readme_text: str,
+    profile: dict[str, object],
+    *,
+    internal_preview: bool = False,
+) -> str:
     """Render ``<!-- standards:start -->...<!-- standards:end -->`` obeying Checker r8 P10."""
+    if not internal_preview:
+        enforce_publication_gate(profile)
     l0_hits = _find_comment_markers(readme_text, "logo-block:start")
     l1_hits = _find_comment_markers(readme_text, "logo-block:end")
     if len(l0_hits) != 1 or len(l1_hits) != 1 or l0_hits[0].end() > l1_hits[0].start():
@@ -526,8 +576,10 @@ def render_readme_standards_section(readme_text: str, profile: dict[str, object]
         "## Standards",
         "",
         _format_lock_comment(lock_sha),
-        "",
     ]
+    if internal_preview:
+        block_lines.append(INTERNAL_PREVIEW_MARKER)
+    block_lines.append("")
     if preserved_badges:
         block_lines.extend(preserved_badges)
         block_lines.append("")
@@ -545,20 +597,28 @@ def render_readme_standards_section(readme_text: str, profile: dict[str, object]
     return prefix + "\n".join(block_lines) + suffix
 
 
-def generate_public_agents_md(profile: dict[str, object]) -> str:
+def generate_public_agents_md(
+    profile: dict[str, object],
+    *,
+    internal_preview: bool = False,
+) -> str:
     """Generate clean public ``AGENTS.md`` (R31) with zero internal paths or vendor names."""
     repo_name = str(profile["repository"])
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    if not internal_preview:
+        enforce_publication_gate(profile)
     lock_sha = compute_effective_profile_lock(profile)
     ai_statement = build_inhouse_ai_statement(
         standards,
         plural=False,
         production_k2_release_attested=bool(profile.get("production_k2_release_attested", False)),
     )
-    return "\n".join(
+    lines = [_format_lock_comment(lock_sha)]
+    if internal_preview:
+        lines.extend([INTERNAL_PREVIEW_MARKER, "", INTERNAL_PREVIEW_NOTICE, ""])
+    lines.extend(
         [
-            _format_lock_comment(lock_sha),
             f"# Public Agent Engineering Guide — {repo_name}",
             "",
             f"- **EffectiveProfileLock:** `sha256:{lock_sha}`",
@@ -575,6 +635,7 @@ def generate_public_agents_md(profile: dict[str, object]) -> str:
             "",
         ]
     )
+    return "\n".join(lines)
 
 
 def generate_conformance_attestation(
@@ -582,10 +643,13 @@ def generate_conformance_attestation(
     *,
     signer: PackSigner,
     generated_at_utc: str,
+    internal_preview: bool = False,
 ) -> dict[str, object]:
     """Generate a schema-valid in-toto Statement v1 + DSSE conformance attestation."""
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    if not internal_preview:
+        enforce_publication_gate(profile)
     lock_sha = compute_effective_profile_lock(profile)
     predicate: dict[str, object] = {
         "schema_version": "conformance_predicate.v1",
@@ -623,7 +687,7 @@ def generate_conformance_attestation(
     payload_bytes = canonicalise_jcs(statement).encode("utf-8")
     payload_digest = hashlib.sha256(payload_bytes).hexdigest()
     sig_hex = signer.sign_pack_payload_digest(payload_digest)
-    return {
+    envelope: dict[str, object] = {
         "payloadType": DSSE_PAYLOAD_TYPE_IN_TOTO,
         "payload": base64.b64encode(payload_bytes).decode("ascii"),
         "signatures": [
@@ -635,16 +699,27 @@ def generate_conformance_attestation(
             }
         ],
     }
+    if internal_preview:
+        envelope["internal_preview"] = True
+    return envelope
 
 
-def generate_discoverability_metadata(profile: dict[str, object]) -> dict[str, object]:
+def generate_discoverability_metadata(
+    profile: dict[str, object],
+    *,
+    internal_preview: bool = False,
+) -> dict[str, object]:
     """Generate deterministic repository topics, keywords and schema.org JSON-LD (R37)."""
+    if not internal_preview:
+        enforce_publication_gate(profile)
     repo_name = str(profile["repository"])
     raw_topics = cast(list[str], profile.get("topics", []))
     topics = sorted({t.strip().lower() for t in raw_topics if t.strip()})
     licence = str(profile.get("licence", BASELINE_LICENCE))
     return {
         "repository": repo_name,
+        "internal_preview": internal_preview,
+        "publishable": not internal_preview,
         "topics": topics,
         "json_ld": {
             "@context": "https://schema.org",
@@ -664,8 +739,11 @@ def generate_ecosystem_profile_aggregate(
     sealed_decision_dates: Mapping[str, str] | None = None,
     provenance_root_label: str | None = None,
     provenance_root_sha256: str | None = None,
+    internal_preview: bool = False,
 ) -> dict[str, object]:
-    """Build the ecosystem followed-practices aggregate obeying E1–E3 (R45)."""
+    """Build the ecosystem followed-practices aggregate obeying E1–E3 and D09 r4 (R45)."""
+    if not internal_preview and not profiles:
+        raise PublicationGateError(("profiles list must not be empty for public aggregate",))
     status_counts: dict[str, int] = {s: 0 for s in sorted(_VALID_STATUSES)}
     rows: list[dict[str, object]] = []
     all_standards: list[dict[str, object]] = []
@@ -676,6 +754,8 @@ def generate_ecosystem_profile_aggregate(
     for prof in sorted(profiles, key=lambda p: str(p["repository"])):
         standards = cast(list[dict[str, object]], prof["standards"])
         _validate_standards_rows(standards)
+        if not internal_preview:
+            enforce_publication_gate(prof)
         all_standards.extend(standards)
         all_attested = all_attested and bool(prof.get("production_k2_release_attested", False))
         summary_lic, _lic_lines = _format_licensing_lines(
@@ -732,13 +812,18 @@ def generate_ecosystem_profile_aggregate(
         sec_lines.append("")
         per_repo_sections.append("\n".join(sec_lines))
 
-    md_lines = [
-        "# Ecosystem Standards & Practices Aggregate",
-        "",
-        f"- **Repositories Covered:** `{len(rows)}`",
-        f"- **Status Distribution:** `{json.dumps(status_counts, sort_keys=True)}`",
-        f"- **Distinct Per-Standard Evidence Digests:** `{len(distinct_evidence_digests)}`",
-    ]
+    md_lines: list[str] = []
+    if internal_preview:
+        md_lines.extend([INTERNAL_PREVIEW_MARKER, "", INTERNAL_PREVIEW_NOTICE, ""])
+    md_lines.extend(
+        [
+            "# Ecosystem Standards & Practices Aggregate",
+            "",
+            f"- **Repositories Covered:** `{len(rows)}`",
+            f"- **Status Distribution:** `{json.dumps(status_counts, sort_keys=True)}`",
+            f"- **Distinct Per-Standard Evidence Digests:** `{len(distinct_evidence_digests)}`",
+        ]
+    )
     if provenance_root_sha256:
         root_lbl = provenance_root_label or "Checker r8b TSV"
         md_lines.append(f"- **Provenance Root ({root_lbl}):** `sha256:{provenance_root_sha256}`")
@@ -795,6 +880,8 @@ def generate_ecosystem_profile_aggregate(
         ]
     )
     return {
+        "internal_preview": internal_preview,
+        "publishable": not internal_preview,
         "repositories": rows,
         "status_counts": status_counts,
         "distinct_evidence_digest_count": len(distinct_evidence_digests),

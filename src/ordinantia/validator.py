@@ -706,6 +706,14 @@ def validate_work_bundle(
             findings.append(
                 ValidationFinding("VAL-30", surface, "vendor/model name leaked on public surface")
             )
+        if is_public and "uwg-internal-preview: do-not-publish" in content:
+            findings.append(
+                ValidationFinding(
+                    "VAL-30",
+                    surface,
+                    "internal preview surface cannot be published publicly",
+                )
+            )
         expected_lock = pub.get("expected_lock_sha256")
         if is_public and isinstance(expected_lock, str) and expected_lock:
             m_lock = _LOCK_HEADER_RE.search(content)

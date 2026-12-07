@@ -4,8 +4,8 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — tests for D09 r3 59-standard scanner, E1–E3 enforcement, P10 README & OD-5 aggregate
-"""Verify D09 r3 scanner, E1–E3 rules, Checker r8 P10 README round-trip, badges & R2 citations."""
+# ORDINANTIA — tests for D09 r4 59-standard scanner, publication gate, E1–E3, P10 README & OD-5
+"""Verify D09 r4 scanner, publication gate, E1–E3 rules, P10 README round-trip & R2 citations."""
 
 from __future__ import annotations
 
@@ -23,11 +23,17 @@ import pytest
 from ordinantia.cli import main
 from ordinantia.dry_run import EphemeralSigningKey
 from ordinantia.generators import (
+    APPROVED_DEVELOPMENT_STATEMENT,
+    APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT,
     BASELINE_LICENCE_STATEMENT,
     DSSE_PAYLOAD_TYPE_IN_TOTO,
     HYBRID_RESERVATION_SENTENCE,
+    INTERNAL_PREVIEW_MARKER,
+    INTERNAL_PREVIEW_NOTICE,
     PENDING_REGENERATION_MARKER,
+    PublicationGateError,
     build_inhouse_ai_statement,
+    check_publication_completeness,
     compute_effective_profile_lock,
     generate_compliance_md,
     generate_conformance_attestation,
@@ -405,13 +411,16 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     flat_dec.write_text("# Flat\n", encoding="utf-8")
     assert len(sealed_owner_decision_dates(flat_coord)) == 1
 
-    # 1. Baseline COMPLIANCE.md (per-standard E1 evidence cells + E2 framework aligned note)
+    # 1. Baseline COMPLIANCE.md internal preview (per-standard E1 cells + E2 aligned note)
     base_prof = _sample_profile(deployable=False)
     comp_base = generate_compliance_md(
         base_prof,
         existing_text=f"{PENDING_REGENERATION_MARKER}\n# Old hand-written\n",
+        internal_preview=True,
     )
     assert PENDING_REGENERATION_MARKER not in comp_base
+    assert INTERNAL_PREVIEW_MARKER in comp_base
+    assert INTERNAL_PREVIEW_NOTICE in comp_base
     assert "Replaced pending-regeneration hand-written marker." in comp_base
     assert BASELINE_LICENCE_STATEMENT in comp_base
     assert "not yet applicable" in comp_base
@@ -476,7 +485,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
             },
         ],
     }
-    comp_rich = generate_compliance_md(rich_prof)
+    comp_rich = generate_compliance_md(rich_prof, internal_preview=True)
     assert "https://example.org/runs/1" in comp_rich
     assert "badge `passing`" in comp_rich
     assert f"mapping `sha256:{_SHA_MAP[:16]}…`" in comp_rich
@@ -493,6 +502,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         apache_prof,
         coord_root=coord,
         reuse_toml_text=reuse_txt,
+        internal_preview=True,
     )
     assert "AGPL-3.0-or-later (baseline)" not in comp_apache
     assert (
@@ -510,6 +520,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
                 hybrid_ref=f"Decision record: sha256:{dateless_sha}",
             ),
             sealed_decision_digests=frozenset({dateless_sha}),
+            internal_preview=True,
         )
 
     r21_prof = _sample_profile(
@@ -521,6 +532,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         r21_prof,
         sealed_decision_dates={dec_sha: "2026-12-07"},
         reuse_toml_text="# no spdx lines\n",
+        internal_preview=True,
     )
     assert (
         "CRA manufacturer role determined, by decision of the rights holder (2026-12-07). "
@@ -561,11 +573,13 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     assert stmt_k2.startswith("These repositories are developed")
     assert "cryptographically signed release attestations" in stmt_k2
 
-    # 4. PRACTICES.md and public AGENTS.md
-    prac = generate_practices_md(base_prof)
-    agents = generate_public_agents_md(base_prof)
+    # 4. PRACTICES.md and public AGENTS.md internal previews
+    prac = generate_practices_md(base_prof, internal_preview=True)
+    agents = generate_public_agents_md(base_prof, internal_preview=True)
     lock_sha = compute_effective_profile_lock(base_prof)
     assert f"effective_profile_lock=sha256:{lock_sha}" in prac
+    assert INTERNAL_PREVIEW_MARKER in prac
+    assert INTERNAL_PREVIEW_MARKER in agents
     assert "NIST SP 800-218" in prac
     assert "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS" in agents
     assert "cryptographically signed release attestations" not in agents
@@ -587,8 +601,9 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         "Reserved.\n"
     )
     assert _checker_r8_readme_end_order(p10_ready)
-    rendered = render_readme_standards_section(p10_ready, base_prof)
+    rendered = render_readme_standards_section(p10_ready, base_prof, internal_preview=True)
     assert _checker_r8_readme_end_order(rendered)
+    assert INTERNAL_PREVIEW_MARKER in rendered
     assert "bestpractices.dev/projects/1/badge" in rendered
     assert rendered.count("<!-- standards:start -->") == 1
     assert rendered.count("<!-- standards:end -->") == 1
@@ -602,7 +617,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         "## Text and data mining reservation\n\n"
         "Reserved.\n"
     )
-    first_out = render_readme_standards_section(first_readme, base_prof)
+    first_out = render_readme_standards_section(first_readme, base_prof, internal_preview=True)
     assert _checker_r8_readme_end_order(first_out)
 
     for bad_readme in (
@@ -616,16 +631,18 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         "<!-- logo-block:start -->\nlogo\n<!-- logo-block:end -->\n\n## TDM Reservation\n",
     ):
         with pytest.raises(ValueError, match="OD-1/R35/P10"):
-            render_readme_standards_section(bad_readme, base_prof)
+            render_readme_standards_section(bad_readme, base_prof, internal_preview=True)
 
-    # 6. Conformance attestation (DSSE + in-toto Statement v1 + schema-valid predicate)
+    # 6. Conformance attestation internal preview (DSSE + in-toto Statement v1 + schema-valid)
     signer = EphemeralSigningKey.generate_ephemeral("ephemeral-d09-test")
     dsse = generate_conformance_attestation(
         base_prof,
         signer=signer,
         generated_at_utc="2026-12-07T04:00:00Z",
+        internal_preview=True,
     )
     assert dsse["payloadType"] == DSSE_PAYLOAD_TYPE_IN_TOTO
+    assert dsse["internal_preview"] is True
     decoded = json.loads(base64.b64decode(cast(str, dsse["payload"])).decode("utf-8"))
     assert validate_instance("conformance_predicate.v1", decoded["predicate"]) == ()
     with pytest.raises(ValueError):
@@ -633,6 +650,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
             base_prof,
             signer=signer,
             generated_at_utc="not-a-timestamp",
+            internal_preview=True,
         )
 
     # 7. Validation failures: invalid status, R41 missing evidence, E1 omnibus reuse,
@@ -675,18 +693,24 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
         ],
     ):
         with pytest.raises(ValueError):
-            generate_compliance_md({**base_prof, "standards": bad_rows})
+            generate_compliance_md({**base_prof, "standards": bad_rows}, internal_preview=True)
 
-    # 8. Discoverability (R37) and OD-5 Ecosystem Profile Aggregate (E1–E3 + R2)
-    disc = generate_discoverability_metadata(base_prof)
+    # 8. Discoverability (R37) and OD-5 Ecosystem Profile Aggregate internal previews (E1–E3 + R2)
+    disc = generate_discoverability_metadata(base_prof, internal_preview=True)
     assert disc["topics"] == ["python", "verification"]
+    assert disc["internal_preview"] is True
+    assert disc["publishable"] is False
     agg = generate_ecosystem_profile_aggregate(
         [base_prof, apache_prof],
         coord_root=coord,
         provenance_root_label="Checker r8b flagships TSV",
         provenance_root_sha256=_SHA_CHK,
+        internal_preview=True,
     )
     md_agg = str(agg["markdown"])
+    assert agg["internal_preview"] is True
+    assert agg["publishable"] is False
+    assert INTERNAL_PREVIEW_MARKER in md_agg
     assert len(cast(list[object], agg["repositories"])) == 2
     assert f"Provenance Root (Checker r8b flagships TSV):** `sha256:{_SHA_CHK}`" in md_agg
     assert "Applicability and EffectiveProfileLock Methodology" in md_agg
@@ -696,15 +720,30 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     assert "These repositories are developed" in md_agg
     assert "cryptographically signed release attestations" not in md_agg
     # Aggregate without provenance_root_sha256 omits Provenance Root bullet cleanly
-    agg_no_root = generate_ecosystem_profile_aggregate([base_prof])
+    agg_no_root = generate_ecosystem_profile_aggregate([base_prof], internal_preview=True)
     assert "Provenance Root" not in str(agg_no_root["markdown"])
 
-    # 9. VAL-30 lock digest & badge overclaim guard
+    # 9. VAL-30 rejects internal preview on public_surfaces, checks lock digest & badge overclaim
+    preview_pub_findings = validate_work_bundle(
+        {
+            "public_surfaces": [
+                {
+                    "surface": "COMPLIANCE.md",
+                    "content": comp_base,
+                    "expected_lock_sha256": lock_sha,
+                }
+            ]
+        }
+    )
+    assert any(
+        "internal preview surface cannot be published publicly" in f.detail
+        for f in preview_pub_findings
+    )
     clean_pub: dict[str, object] = {
         "public_surfaces": [
             {
                 "surface": "COMPLIANCE.md",
-                "content": comp_base
+                "content": comp_base.replace(INTERNAL_PREVIEW_MARKER, "")
                 + "\n![REUSE](https://api.reuse.software/badge/github.com/org/repo)\n"
                 + "![Build](https://example.org/plain-build.svg)\n",
                 "expected_lock_sha256": lock_sha,
@@ -712,7 +751,7 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
             {
                 "surface": "draft_note.md",
                 "is_public": False,
-                "content": "ALPHA-9 internal draft note",
+                "content": f"{INTERNAL_PREVIEW_MARKER}\nALPHA-9 internal draft note",
             },
         ]
     }
@@ -732,9 +771,31 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     assert any("EffectiveProfileLock mismatch" in d for d in details)
     assert any("self-asserted standard conformance badge" in d for d in details)
 
-    # 10. CLI generate-surfaces subcommand
+    # 10. CLI generate-surfaces refuses incomplete profile by default and emits internal preview
     prof_file = tmp_path / "profile.json"
     prof_file.write_text(json.dumps(base_prof), encoding="utf-8")
+    blocked_dir = tmp_path / "blocked_public"
+    out_blocked = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-surfaces",
+                "--profile",
+                str(prof_file),
+                "--output-dir",
+                str(blocked_dir),
+                "--json",
+            ],
+            stdout=out_blocked,
+        )
+        == 2
+    )
+    blocked_doc = json.loads(out_blocked.getvalue())
+    assert blocked_doc["status"] == "refused"
+    assert blocked_doc["gate"] == "publication_completeness"
+    assert blocked_doc["reasons"]
+    assert not blocked_dir.exists()
+
     out_dir = tmp_path / "generated"
     out_gen = io.StringIO()
     assert (
@@ -745,14 +806,309 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
                 str(prof_file),
                 "--output-dir",
                 str(out_dir),
+                "--internal-preview",
                 "--json",
             ],
             stdout=out_gen,
         )
         == 0
     )
-    assert json.loads(out_gen.getvalue())["effective_profile_lock_sha256"] == lock_sha
-    assert (out_dir / "COMPLIANCE.md").is_file()
-    assert (out_dir / "PRACTICES.md").is_file()
-    assert (out_dir / "AGENTS.md").is_file()
-    assert (out_dir / "discoverability.json").is_file()
+    gen_doc = json.loads(out_gen.getvalue())
+    assert gen_doc["effective_profile_lock_sha256"] == lock_sha
+    assert gen_doc["publication_mode"] == "internal_preview"
+    assert INTERNAL_PREVIEW_MARKER in (out_dir / "COMPLIANCE.md").read_text(encoding="utf-8")
+    assert INTERNAL_PREVIEW_MARKER in (out_dir / "PRACTICES.md").read_text(encoding="utf-8")
+    assert INTERNAL_PREVIEW_MARKER in (out_dir / "AGENTS.md").read_text(encoding="utf-8")
+    assert (
+        json.loads((out_dir / "discoverability.json").read_text(encoding="utf-8"))["publishable"]
+        is False
+    )
+
+
+def _complete_profile(
+    *,
+    repository: str = "omega-complete",
+    deployable: bool = False,
+    reg_text: str | None = None,
+    reg_sha: str | None = None,
+) -> dict[str, object]:
+    prof: dict[str, object] = {
+        "repository": repository,
+        "release_version": "1.0.0",
+        "licence": "AGPL-3.0-or-later",
+        "scope_domains": ["general"],
+        "deployable_and_sellable": deployable,
+        "production_k2_release_attested": False,
+        "pending_signoff_count": 0,
+        "na_applicability_signed_off": True,
+        "owner_cells_settled": True,
+        "checker_row_statuses": {
+            "C01": "y",
+            "F01": "y",
+            "F04": "y",
+            "F07": "y",
+            "F09": "y",
+            "F38": "y",
+            "P03": "y",
+            "R25": "n/a",
+        },
+        "topics": ["verification"],
+        "repository_url": f"https://example.org/{repository}",
+        "standards": [
+            {
+                "standard_id": "reuse-3.3-spdx",
+                "title": "FSFE REUSE Specification 3.3 and SPDX 2.3/3.0 Expressions",
+                "edition_or_version": "3.3",
+                "status": "conformance-tested",
+                "checker_rows": ["F38"],
+                "evidence_artifacts": [{"path": "reuse lint report", "sha256": _SHA_TOOL}],
+                "evidence_sha256": _SHA_TOOL,
+            },
+            {
+                "standard_id": "pep-561-typed-packages",
+                "title": "PEP 561 Distributing and Packaging Type Information",
+                "edition_or_version": "PEP 561",
+                "status": "implements",
+                "checker_rows": ["C01", "F04"],
+                "evidence_artifacts": [{"path": "pyproject.toml", "sha256": _SHA_ART_1}],
+                "evidence_sha256": _SHA_ART_1,
+            },
+            {
+                "standard_id": "openssf-best-practices",
+                "title": "OpenSSF Best Practices Badge Criteria",
+                "edition_or_version": "current",
+                "status": "certified",
+                "checker_rows": ["F01", "P03"],
+                "evidence_artifacts": [{"path": "docs/openssf.json", "sha256": _SHA_ART_2}],
+                "evidence_sha256": _SHA_ART_2,
+                "practice_mapping_sha256": _SHA_MAP,
+                "achieved_badge_level": "passing",
+            },
+        ],
+    }
+    if reg_text is not None:
+        prof["regulatory_determination_text"] = reg_text
+    if reg_sha is not None:
+        prof["regulatory_determination_sha256"] = reg_sha
+    return prof
+
+
+def test_d09_r4_publication_completeness_gate_and_approved_statement(tmp_path: Path) -> None:
+    """Public emission refuses every incomplete vector and succeeds only on complete profiles."""
+    complete = _complete_profile()
+    assert check_publication_completeness(complete) == ()
+    # Complete profile with all 'y' rows (no 'n/a') passes without na_applicability_signed_off
+    complete_all_y = {k: v for k, v in complete.items() if k != "na_applicability_signed_off"}
+    complete_all_y["checker_row_statuses"] = {"F01": "y", "F38": "y"}
+    assert check_publication_completeness(complete_all_y) == ()
+
+    without_na_signoff = {k: v for k, v in complete.items() if k != "na_applicability_signed_off"}
+    without_pending = {k: v for k, v in complete.items() if k != "pending_signoff_count"}
+    without_owner_settled = {k: v for k, v in complete.items() if k != "owner_cells_settled"}
+
+    # Every incompleteness vector must be refused by check_publication_completeness
+    incomplete_cases: list[tuple[dict[str, object], str]] = [
+        ({**complete, "checker_row_statuses": {}}, "missing or empty checker_row_statuses"),
+        (
+            {**complete, "checker_row_statuses": {"F01": "y", "F08": "gap"}},
+            "practice row 'F08' is not complete",
+        ),
+        (
+            {**complete, "checker_row_statuses": {"F01": "y", "R02": "owner"}},
+            "practice row 'R02' is not complete",
+        ),
+        (
+            {**complete, "checker_row_statuses": {"F01": "y", "F19": "planned"}},
+            "practice row 'F19' is not complete",
+        ),
+        (without_na_signoff, "na_applicability_signed_off must be true"),
+        (
+            {**complete, "na_applicability_signed_off": None},
+            "na_applicability_signed_off must be true",
+        ),
+        (
+            {
+                **complete,
+                "checker_row_statuses": {"F01": "y", "R25": "n/a"},
+                "na_applicability_signed_off": False,
+            },
+            "na_applicability_signed_off must be true",
+        ),
+        (without_pending, "pending_signoff_count must be present and 0"),
+        (
+            {**complete, "pending_signoff_count": None},
+            "pending_signoff_count must be present and 0",
+        ),
+        ({**complete, "pending_signoff_count": 1}, "pending_signoff_count must be present and 0"),
+        (
+            {**complete, "pending_signoff_count": True},
+            "pending_signoff_count must be present and 0",
+        ),
+        (
+            {**complete, "pending_applicability_signoff": [{"standard_id": "x"}]},
+            "pending_signoff_count must be present and 0",
+        ),
+        (without_owner_settled, "owner_cells_settled must be true"),
+        ({**complete, "owner_cells_settled": None}, "owner_cells_settled must be true"),
+        ({**complete, "owner_cells_settled": False}, "owner_cells_settled must be true"),
+        ({**complete, "unsettled_owner_cells": ["R02"]}, "unsettled owner-only cells"),
+        (
+            {**complete, "deployable_and_sellable": True},
+            "pending regulatory determination",
+        ),
+        (
+            {**complete, "blocking_findings": [{"rule": "R42"}]},
+            "blocking_findings or triage_items",
+        ),
+        (
+            {**complete, "triage_items": [{"rule": "R41-TRIAGE"}]},
+            "blocking_findings or triage_items",
+        ),
+        ({**complete, "standards": []}, "standards list must not be empty"),
+        ({**complete, "standards": ["not-a-mapping"]}, "standards[0] must be a mapping"),
+        (
+            {
+                **complete,
+                "standards": [
+                    {
+                        "standard_id": "iso-29110-9001-33001",
+                        "title": "ISO 29110",
+                        "status": "planned",
+                        "applicability_signed_off": True,
+                    }
+                ],
+            },
+            "has status 'planned'",
+        ),
+        (
+            {
+                **complete,
+                "standards": [
+                    {
+                        "standard_id": "codemeta-citation-cff",
+                        "title": "CodeMeta",
+                        "status": "aligned",
+                    }
+                ],
+            },
+            "is only 'aligned'",
+        ),
+        (
+            {
+                **complete,
+                "standards": [
+                    {
+                        "standard_id": "editorconfig",
+                        "title": "EditorConfig",
+                        "status": "gap",
+                    }
+                ],
+            },
+            "has incomplete status 'gap'",
+        ),
+    ]
+    for bad_prof, expected_msg in incomplete_cases:
+        reasons = check_publication_completeness(bad_prof)
+        assert any(expected_msg in r for r in reasons), f"expected {expected_msg!r} in {reasons!r}"
+
+    # Every public generator refuses an incomplete profile by default (internal_preview=False)
+    incomplete = {**complete, "checker_row_statuses": {"F01": "y", "F08": "gap"}}
+    signer = EphemeralSigningKey.generate_ephemeral("ephemeral-d09-r4-test")
+    p10_readme = (
+        "# Omega\n\n"
+        "<!-- logo-block:start -->\n"
+        '<p align="center"><img src="logo.svg" alt="Logo"></p>\n'
+        "<!-- logo-block:end -->\n\n"
+        "## Text and data mining reservation\n\n"
+        "Reserved.\n"
+    )
+    with pytest.raises(PublicationGateError):
+        generate_compliance_md(incomplete)
+    with pytest.raises(PublicationGateError):
+        generate_practices_md(incomplete)
+    with pytest.raises(PublicationGateError):
+        render_readme_standards_section(p10_readme, incomplete)
+    with pytest.raises(PublicationGateError):
+        generate_public_agents_md(incomplete)
+    with pytest.raises(PublicationGateError):
+        generate_conformance_attestation(
+            incomplete, signer=signer, generated_at_utc="2026-12-07T23:00:00Z"
+        )
+    with pytest.raises(PublicationGateError):
+        generate_discoverability_metadata(incomplete)
+    with pytest.raises(PublicationGateError):
+        generate_ecosystem_profile_aggregate([incomplete])
+    with pytest.raises(PublicationGateError, match="profiles list must not be empty"):
+        generate_ecosystem_profile_aggregate([])
+
+    # Complete repository succeeds in default public mode (zero preview markers, exact statement)
+    dec_sha = _SHA_EVID
+    complete_dep = _complete_profile(
+        repository="omega-deployable",
+        deployable=True,
+        reg_text="CRA manufacturer role determined",
+        reg_sha=dec_sha,
+    )
+    comp = generate_compliance_md(complete_dep, sealed_decision_dates={dec_sha: "2026-12-07"})
+    prac = generate_practices_md(complete)
+    agents = generate_public_agents_md(complete)
+    readme_out = render_readme_standards_section(p10_readme, complete)
+    dsse = generate_conformance_attestation(
+        complete, signer=signer, generated_at_utc="2026-12-07T23:00:00Z"
+    )
+    disc = generate_discoverability_metadata(complete)
+    agg = generate_ecosystem_profile_aggregate([complete])
+
+    for text in (comp, prac, agents, readme_out, str(agg["markdown"])):
+        assert INTERNAL_PREVIEW_MARKER not in text
+    assert APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT in comp
+    assert APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT in agents
+    assert APPROVED_DEVELOPMENT_STATEMENT in str(agg["markdown"])
+    assert _checker_r8_readme_end_order(readme_out)
+    assert "internal_preview" not in dsse
+    assert disc["internal_preview"] is False
+    assert disc["publishable"] is True
+    assert agg["internal_preview"] is False
+    assert agg["publishable"] is True
+    assert (
+        validate_work_bundle(
+            {
+                "public_surfaces": [
+                    {
+                        "surface": "COMPLIANCE.md",
+                        "content": comp,
+                        "expected_lock_sha256": compute_effective_profile_lock(complete_dep),
+                    }
+                ]
+            }
+        )
+        == ()
+    )
+
+    # CLI generate-surfaces succeeds in default public mode for a complete repository
+    prof_file = tmp_path / "complete_profile.json"
+    prof_file.write_text(json.dumps(complete), encoding="utf-8")
+    pub_dir = tmp_path / "public_out"
+    out_pub = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-surfaces",
+                "--profile",
+                str(prof_file),
+                "--output-dir",
+                str(pub_dir),
+                "--json",
+            ],
+            stdout=out_pub,
+        )
+        == 0
+    )
+    pub_doc = json.loads(out_pub.getvalue())
+    assert pub_doc["status"] == "ok"
+    assert pub_doc["publication_mode"] == "public"
+    assert INTERNAL_PREVIEW_MARKER not in (pub_dir / "COMPLIANCE.md").read_text(encoding="utf-8")
+    assert (
+        json.loads((pub_dir / "discoverability.json").read_text(encoding="utf-8"))["publishable"]
+        is True
+    )

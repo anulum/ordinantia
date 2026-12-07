@@ -173,10 +173,14 @@ def _offline_scan_evidence(repo_root: Path) -> tuple[int, dict[str, object]]:
 
 
 def _offline_generate_surfaces(
-    profile_path: Path, output_dir: Path
+    profile_path: Path,
+    output_dir: Path,
+    *,
+    internal_preview: bool = False,
 ) -> tuple[int, dict[str, object]]:
     """Generate deterministic COMPLIANCE.md, PRACTICES.md and public AGENTS.md from a profile."""
     from ordinantia.generators import (
+        PublicationGateError,
         compute_effective_profile_lock,
         generate_compliance_md,
         generate_discoverability_metadata,
@@ -185,11 +189,25 @@ def _offline_generate_surfaces(
     )
 
     profile = cast(dict[str, object], json.loads(profile_path.read_text(encoding="utf-8")))
+    try:
+        compliance_md = generate_compliance_md(profile, internal_preview=internal_preview)
+        practices_md = generate_practices_md(profile, internal_preview=internal_preview)
+        agents_md = generate_public_agents_md(profile, internal_preview=internal_preview)
+        disc = generate_discoverability_metadata(profile, internal_preview=internal_preview)
+    except PublicationGateError as exc:
+        return 2, {
+            "command": "generate-surfaces",
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "refused",
+            "gate": "publication_completeness",
+            "reasons": list(exc.reasons),
+        }
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "COMPLIANCE.md").write_text(generate_compliance_md(profile), encoding="utf-8")
-    (output_dir / "PRACTICES.md").write_text(generate_practices_md(profile), encoding="utf-8")
-    (output_dir / "AGENTS.md").write_text(generate_public_agents_md(profile), encoding="utf-8")
-    disc = generate_discoverability_metadata(profile)
+    (output_dir / "COMPLIANCE.md").write_text(compliance_md, encoding="utf-8")
+    (output_dir / "PRACTICES.md").write_text(practices_md, encoding="utf-8")
+    (output_dir / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     (output_dir / "discoverability.json").write_text(
         json.dumps(disc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -199,6 +217,7 @@ def _offline_generate_surfaces(
         "package": "ordinantia",
         "version": __version__,
         "status": "ok",
+        "publication_mode": "internal_preview" if internal_preview else "public",
         "effective_profile_lock_sha256": compute_effective_profile_lock(profile),
         "output_dir": str(output_dir.resolve()),
     }
@@ -238,7 +257,11 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     elif subcmd == "scan-evidence":
         code, payload = _offline_scan_evidence(Path(args.root))
     elif subcmd == "generate-surfaces":
-        code, payload = _offline_generate_surfaces(Path(args.profile), Path(args.output_dir))
+        code, payload = _offline_generate_surfaces(
+            Path(args.profile),
+            Path(args.output_dir),
+            internal_preview=bool(args.internal_preview),
+        )
     else:
         return 4
     _emit(payload, as_json=bool(args.json), stream=stream)
@@ -301,6 +324,12 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     gen_cmd = sub.add_parser("generate-surfaces", help="Generate COMPLIANCE/PRACTICES/AGENTS.")
     gen_cmd.add_argument("--profile", required=True, help="JSON repository profile path.")
     gen_cmd.add_argument("--output-dir", required=True, help="Target directory for generated docs.")
+    gen_cmd.add_argument(
+        "--internal-preview",
+        action="store_true",
+        default=False,
+        help="Emit marked internal preview outputs for an incomplete repository.",
+    )
     gen_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
