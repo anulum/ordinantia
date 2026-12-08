@@ -78,6 +78,16 @@ IMAGE_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tiff", ".tif", ".bmp", ".avif"}
 )
 XML_ASSET_SUFFIXES = frozenset({".xmp", ".svg"})
+_UTF_NON8_BOMS: Final[tuple[bytes, ...]] = (
+    b"\xff\xfe\x00\x00",
+    b"\x00\x00\xfe\xff",
+    b"\xff\xfe",
+    b"\xfe\xff",
+)
+_XML_ENCODING_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\ufeff?\s*<\?xml\b[^>]*?\bencoding\s*=\s*[\"']([^\"']+)[\"']",
+    re.IGNORECASE,
+)
 _MAX_DECOMPRESSED_META: Final[int] = 4 * 1024 * 1024
 _PNG_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"IDAT", b"fdAT"})
 _WEBP_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"VP8 ", b"VP8L", b"ALPH"})
@@ -424,20 +434,47 @@ def _extract_webp_metadata(data: bytes) -> bytes:
 
 
 def _extract_xml_asset_metadata_bytes(path: Path) -> bytes:
-    """Return validated XML asset bytes for .xmp/.svg, failing closed on bad XML or leaks."""
+    """Return validated UTF-8 raw + ElementTree-decoded XML bytes for .xmp/.svg assets."""
     raw = path.read_bytes()
-    upper = raw.upper()
-    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+    if raw.startswith(_UTF_NON8_BOMS):
         return _FAIL_CLOSED_SENTINEL
     try:
-        ET.fromstring(raw)
+        text = raw.decode("utf-8", "strict")
+    except UnicodeDecodeError:
+        return _FAIL_CLOSED_SENTINEL
+    enc_match = _XML_ENCODING_RE.match(text)
+    if enc_match is not None and enc_match.group(1).strip().lower() != "utf-8":
+        return _FAIL_CLOSED_SENTINEL
+    upper = text.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return _FAIL_CLOSED_SENTINEL
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    try:
+        root_elem = ET.fromstring(text, parser=parser)
     except ET.ParseError:
         return _FAIL_CLOSED_SENTINEL
-    if FORBIDDEN_XML_AI_RE.search(raw) or (
-        path.suffix.lower() == ".xmp" and FORBIDDEN_XMP_RE.search(raw)
+    parts: list[str] = []
+    has_xmp_source = False
+    for elem in root_elem.iter():
+        if isinstance(elem.tag, str):
+            parts.append(elem.tag)
+            if elem.tag == "source" or elem.tag.endswith("}source"):
+                has_xmp_source = True
+            for attr_k, attr_v in elem.attrib.items():
+                parts.append(attr_k)
+                parts.append(attr_v)
+                if attr_k == "source" or attr_k.endswith("}source"):
+                    has_xmp_source = True
+        if elem.text:
+            parts.append(elem.text)
+        if elem.tail:
+            parts.append(elem.tail)
+    combined = raw + b"\n" + "\n".join(parts).encode("utf-8")
+    if FORBIDDEN_XML_AI_RE.search(combined) or (
+        path.suffix.lower() == ".xmp" and (has_xmp_source or FORBIDDEN_XMP_RE.search(combined))
     ):
         return _FAIL_CLOSED_SENTINEL
-    return raw
+    return combined
 
 
 def _extract_image_metadata_bytes(path: Path) -> bytes:

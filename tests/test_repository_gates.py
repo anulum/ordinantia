@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import shutil
 import struct
 import subprocess
+import tomllib
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -362,6 +364,34 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     (img_repo / "docs/assets/svg_clean.svg").write_bytes(
         b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
     )
+    # Wave 3 XML X2/X3 hardening: UTF-16 BOM, non-UTF-8, non-UTF-8 decl, char refs, comments
+    (img_repo / "docs/assets/svg_utf16_bom.svg").write_bytes(
+        "<?xml version='1.0'?><svg><desc>Inkscape</desc></svg>".encode("utf-16")
+    )
+    (img_repo / "docs/assets/svg_bad_utf8.svg").write_bytes(b"<svg>\x80</svg>")
+    (img_repo / "docs/assets/svg_latin1_decl.svg").write_bytes(
+        b'<?xml version="1.0" encoding="ISO-8859-1"?><svg/>'
+    )
+    (img_repo / "docs/assets/svg_charref_vendor.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg"><desc>&#73;nkscape 1.3</desc></svg>'
+    )
+    (img_repo / "docs/assets/svg_attr_charref.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg" data-tool="&#71;IMP"/>'
+    )
+    (img_repo / "docs/assets/svg_comment_vendor.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg"><!-- Created with Inkscape --><rect/></svg>'
+    )
+    (img_repo / "docs/assets/xmp_charref_illus.xmp").write_bytes(
+        b"<xmpmeta><subject>Original &#105;llustration</subject></xmpmeta>"
+    )
+    (img_repo / "docs/assets/xmp_attr_source.xmp").write_bytes(
+        b'<rdf xmlns:dc="http://purl.org/dc/elements/1.1/"><Description dc:source="abc"/></rdf>'
+    )
+    (img_repo / "docs/assets/svg_utf8_decl_clean.svg").write_bytes(
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<svg xmlns="http://www.w3.org/2000/svg">'
+        b"<!-- safe comment --><?pi note?><g><rect/></g>tail text</svg>"
+    )
 
     img_issues = validate_source_provenance(img_repo)
     flagged = {(i.path, i.code) for i in img_issues}
@@ -410,6 +440,14 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         "docs/assets/svg_ai_phrase.svg",
         "docs/assets/svg_entity.svg",
         "docs/assets/svg_malformed.svg",
+        "docs/assets/svg_utf16_bom.svg",
+        "docs/assets/svg_bad_utf8.svg",
+        "docs/assets/svg_latin1_decl.svg",
+        "docs/assets/svg_charref_vendor.svg",
+        "docs/assets/svg_attr_charref.svg",
+        "docs/assets/svg_comment_vendor.svg",
+        "docs/assets/xmp_charref_illus.xmp",
+        "docs/assets/xmp_attr_source.xmp",
     }
     for rel_img in expected_flagged:
         assert (rel_img, "forbidden_image_metadata") in flagged, f"missed {rel_img}"
@@ -422,6 +460,7 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
             "docs/assets/anmf_clean.webp",
             "docs/assets/xmp_clean.xmp",
             "docs/assets/svg_clean.svg",
+            "docs/assets/svg_utf8_decl_clean.svg",
         }
         for i in img_issues
     )
@@ -846,3 +885,38 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
 
     assert api_main(["--help"], stdout=io.StringIO()) == 0
     assert api_main(["--unknown-flag"], stdout=io.StringIO()) == 4
+
+
+def test_owner_brand_marks_reuse_override_and_kit_digests() -> None:
+    """Pin REUSE override licence, licence text and Brand Kit v2 digests for all three logos."""
+    expected_digests = {
+        "docs/assets/anulum_logo.png": (
+            "04fa97403103849e304dc7a7b306ac89d0b33f11686903a7a6aa165c553243b0"
+        ),
+        "docs/assets/anulum_logo_company.jpg": (
+            "9da6307f95e6873a8cfd832711198585f3c941643ba34e294ecdee75c969ac98"
+        ),
+        "docs/assets/fortis_studio_logo.jpg": (
+            "2ca030309b1c4a8dafcf0cf9de57d2b44fa6ff7725aa915ddb1bdd4718dc9b06"
+        ),
+    }
+    for rel, expected_sha in expected_digests.items():
+        actual_sha = hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()
+        assert actual_sha == expected_sha, rel
+
+    reuse_doc = tomllib.loads((REPO_ROOT / "REUSE.toml").read_text(encoding="utf-8"))
+    annotations = reuse_doc["annotations"]
+    brand_ann = [
+        ann
+        for ann in annotations
+        if ann.get("SPDX-License-Identifier") == "LicenseRef-Owner-Supplied-Emblem"
+    ]
+    assert len(brand_ann) == 1
+    assert brand_ann[0]["precedence"] == "override"
+    assert set(brand_ann[0]["path"]) == set(expected_digests)
+
+    emblem_text = (REPO_ROOT / "LICENSES/LicenseRef-Owner-Supplied-Emblem.txt").read_text(
+        encoding="utf-8"
+    )
+    for rel in expected_digests:
+        assert rel in emblem_text, rel
