@@ -48,8 +48,8 @@ jobs:
             BASE_SHA="HEAD~1"
           fi
           python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json
-          ruff check src tools tests
-          ruff format --check src tools tests
-          mypy --strict src tools tests
+          ruff check src tools tests benchmarks
+          ruff format --check src tools tests benchmarks
+          mypy --strict src tools tests benchmarks
           reuse lint
           pytest -q --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100

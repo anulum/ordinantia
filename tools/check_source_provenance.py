@@ -13,8 +13,10 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
+import zlib
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -62,6 +64,7 @@ EXCLUDED_DIRS = frozenset(
         ".pytest_cache",
         ".mypy_cache",
         ".ruff_cache",
+        ".hypothesis",
         "__pycache__",
         "LICENSES",
         "site",
@@ -70,6 +73,19 @@ EXCLUDED_DIRS = frozenset(
     }
 )
 HASH_SUFFIXES = frozenset({".py", ".yml", ".yaml", ".toml", ".ini"})
+IMAGE_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tiff", ".tif", ".bmp", ".avif"}
+)
+_MAX_DECOMPRESSED_META: Final[int] = 4 * 1024 * 1024
+_PNG_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"IDAT", b"fdAT"})
+_WEBP_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"VP8 ", b"VP8L", b"ALPH", b"ANMF"})
+_FAIL_CLOSED_SENTINEL: Final[bytes] = b"\x00openai_fail_closed"
+FORBIDDEN_IMAGE_META_RE = re.compile(
+    rb"openai|imagegen|dall-?e|midjourney|stable ?diffusion|chatgpt|gpt-|claude|gemini|"
+    rb"anthropic|codex|grok|kimi|photoshop|ns\.adobe\.com|adobe_cm|adobe\x00|"
+    rb"hewlett-packard|imagemagick|gimp|inkscape",
+    re.IGNORECASE,
+)
 FORBIDDEN_PUBLIC_RE = re.compile(
     r"\.coordination/|04_ARCANE_SAPIENCE/|/home/anulum|/media/anulum"
     r"|scpn[- ]control[- ]infinity"
@@ -250,6 +266,152 @@ def _detect_git_touched_paths(
     return frozenset(touched), ()
 
 
+def _decompress_zlib_strict(payload: bytes) -> bytes | None:
+    """Decompress a complete zlib stream up to 4 MiB; return None on error or cap overflow."""
+    try:
+        dec = zlib.decompressobj()
+        out = dec.decompress(payload, _MAX_DECOMPRESSED_META + 1)
+    except zlib.error:
+        return None
+    if len(out) > _MAX_DECOMPRESSED_META or not dec.eof or dec.unused_data:
+        return None
+    return out
+
+
+def _extract_png_metadata(data: bytes) -> bytes:
+    """Extract all non-pixel PNG chunks (except IDAT/fdAT), failing closed on parse errors."""
+    out = bytearray()
+    pos = 8
+    saw_iend = False
+    while pos < len(data):
+        if pos + 12 > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        length, kind = struct.unpack(">I4s", data[pos : pos + 8])
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        body = data[pos + 8 : end]
+        pos = end + 4
+        if kind == b"IEND":
+            if length != 0 or pos != len(data):
+                return _FAIL_CLOSED_SENTINEL
+            saw_iend = True
+            break
+        if kind in _PNG_PIXEL_CHUNKS:
+            continue
+        if kind in {b"zTXt", b"iCCP"}:
+            nul = body.find(b"\x00")
+            if nul < 0 or nul + 2 > len(body) or body[nul + 1] != 0:
+                return _FAIL_CLOSED_SENTINEL
+            decomp = _decompress_zlib_strict(body[nul + 2 :])
+            if decomp is None:
+                return _FAIL_CLOSED_SENTINEL
+            out.extend(body[: nul + 1])
+            out.extend(decomp)
+        elif kind == b"iTXt":
+            nul = body.find(b"\x00")
+            lang_end = body.find(b"\x00", nul + 3) if nul >= 0 and nul + 3 <= len(body) else -1
+            trans_end = body.find(b"\x00", lang_end + 1) if lang_end >= 0 else -1
+            if trans_end < 0 or body[nul + 1] not in {0, 1}:
+                return _FAIL_CLOSED_SENTINEL
+            out.extend(body[: trans_end + 1])
+            text_bytes = body[trans_end + 1 :]
+            if body[nul + 1] == 1:
+                decomp = _decompress_zlib_strict(text_bytes)
+                if decomp is None:
+                    return _FAIL_CLOSED_SENTINEL
+                out.extend(decomp)
+            else:
+                out.extend(text_bytes)
+        else:
+            out.extend(body)
+    if not saw_iend:
+        return _FAIL_CLOSED_SENTINEL
+    return bytes(out)
+
+
+def _extract_jpeg_metadata(data: bytes) -> bytes:
+    """Extract every JPEG marker segment (skipping only SOS scans), failing closed on errors."""
+    out = bytearray()
+    idx = 2
+    saw_eoi = False
+    while idx < len(data):
+        if data[idx] != 0xFF:
+            return _FAIL_CLOSED_SENTINEL
+        while idx < len(data) and data[idx] == 0xFF:
+            idx += 1
+        if idx >= len(data):
+            return _FAIL_CLOSED_SENTINEL
+        marker = data[idx]
+        idx += 1
+        if marker == 0xD9:
+            if idx != len(data):
+                return _FAIL_CLOSED_SENTINEL
+            saw_eoi = True
+            break
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker in {0x00, 0xD8} or idx + 2 > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        seg_len = struct.unpack(">H", data[idx : idx + 2])[0]
+        if seg_len < 2 or idx + seg_len > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        out.extend(data[idx + 2 : idx + seg_len])
+        idx += seg_len
+        if marker == 0xDA:
+            while idx < len(data):
+                if data[idx] != 0xFF:
+                    idx += 1
+                    continue
+                ff_pos = idx
+                while idx < len(data) and data[idx] == 0xFF:
+                    idx += 1
+                if idx >= len(data):
+                    return _FAIL_CLOSED_SENTINEL
+                if data[idx] == 0x00 or 0xD0 <= data[idx] <= 0xD7:
+                    idx += 1
+                    continue
+                idx = ff_pos
+                break
+    if not saw_eoi:
+        return _FAIL_CLOSED_SENTINEL
+    return bytes(out)
+
+
+def _extract_webp_metadata(data: bytes) -> bytes:
+    """Extract every non-pixel WebP RIFF chunk (all except VP8/VP8L/ALPH/ANMF), failing closed."""
+    riff_size = struct.unpack("<I", data[4:8])[0]
+    if 8 + riff_size != len(data):
+        return _FAIL_CLOSED_SENTINEL
+    out = bytearray()
+    pos = 12
+    while pos < len(data):
+        if pos + 8 > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        fourcc = data[pos : pos + 4]
+        size = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
+        end = pos + 8 + size
+        padded_end = end + (size & 1)
+        if padded_end > len(data):
+            return _FAIL_CLOSED_SENTINEL
+        if fourcc not in _WEBP_PIXEL_CHUNKS:
+            out.extend(data[pos + 8 : end])
+        pos = padded_end
+    return bytes(out)
+
+
+def _extract_image_metadata_bytes(path: Path) -> bytes:
+    """Return non-pixel container bytes for PNG/JPEG/WebP, failing closed on unknown headers."""
+    data = path.read_bytes()
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _extract_png_metadata(data)
+    if data.startswith(b"\xff\xd8"):
+        return _extract_jpeg_metadata(data)
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return _extract_webp_metadata(data)
+    return _FAIL_CLOSED_SENTINEL
+
+
 def _iter_source_files(root: Path) -> list[Path]:
     """Return sorted maintained source files outside excluded cache directories."""
     files: list[Path] = []
@@ -280,7 +442,11 @@ def validate_source_provenance(
         issues = []
     for path in _iter_source_files(root):
         rel = path.relative_to(root).as_posix()
-        if path.suffix in {".png", ".jpg", ".jpeg", ".webp"} or path.name == "py.typed":
+        if path.suffix.lower() in IMAGE_SUFFIXES:
+            if FORBIDDEN_IMAGE_META_RE.search(_extract_image_metadata_bytes(path)):
+                issues.append(ProvenanceIssue(rel, "forbidden_image_metadata"))
+            continue
+        if path.name == "py.typed":
             continue
         try:
             text = path.read_text(encoding="utf-8")

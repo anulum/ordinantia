@@ -20,6 +20,7 @@ nav:
   - Overview: index.md
   - Architecture: ARCHITECTURE.md
   - Validation tooling: validation-tooling.md
+  - Offline validation tutorial: tutorials/offline-validation.md
   - Threat model: THREAT_MODEL.md
   - Repository boundary: adr/0001-repository-boundary.md
   - LLM index: llms.txt

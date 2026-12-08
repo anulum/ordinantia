@@ -17,4 +17,11 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
-- Initial local Tier 0 v2 foundation scaffold for Ordinantia (`ordinantia` standalone CLI and `synapse work` plugin entry point).
+- Standalone `ordinantia` CLI and `synapse work` plugin entry point with Tier 0 v2 local governance gates.
+- Seventeen Draft 2020-12 JSON Schema contracts (work-graph and registry records plus hybrid DSSE, key-bundle, root-trust, delegation, and revocation schemas), RFC 8785 JCS canonicalisation, and the RIGOR v1.1 condition DSL.
+- Runtime registry validator (`namespaces`, `repositories`, `lanes`, policies, role-based `OWNERS`) with purely synthetic packaged examples.
+- Offline 59-standard `StandardPacks`, `VAL-01..VAL-33` work-bundle validator, `CPM-Submodular-WSJF` priority engine, and `UWGExecution` TLA+ model checker.
+- Read-only non-root WAL-safe SQLite/planning importers and discrepancy report generator.
+- Evidence scanner, fail-closed publication completeness gate, repository compliance/practices/README generators, and five-locale (`en`, `de`, `sk`, `zh`, `ja`) ecosystem profile aggregate generator with `VAL-30` guards and Slovak `z`/`zo` vocalisation.
+- Post-quantum hybrid `Ed25519 + ML-DSA-65/87` DSSE verifier, delegation/revocation chain verifier, NIST ACVP FIPS 204 KAT vectors, and RFC 9162 Merkle inclusion/consistency verifier.
+- Diff-aware SPDX copyright-year provenance checks, work-graph store zero-leak guards, lossless image metadata house-set checks with fail-closed non-pixel container parsing (PNG, JPEG, and WebP including C2PA and bounded zlib decompression), hash-locked `cryptography` and `hypothesis` dev dependencies, OpenSSF Security Insights v2.2.0 metadata, Hypothesis property/stateful tests, deterministic benchmarks, and an offline validation tutorial.

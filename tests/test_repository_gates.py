@@ -12,7 +12,9 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import struct
 import subprocess
+import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -42,7 +44,9 @@ def _copy_repo(tmp_path: Path) -> Path:
     shutil.copytree(
         REPO_ROOT,
         dest,
-        ignore=shutil.ignore_patterns(".git", ".venv", ".tool-cache", "__pycache__", ".*_cache"),
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", ".tool-cache", "__pycache__", ".*_cache", ".hypothesis"
+        ),
     )
     return dest
 
@@ -183,6 +187,172 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         for i in prov_issues
     )
     assert prov_main(["--root", str(repo)], stdout=io.StringIO()) == 2
+
+    # Image metadata hygiene gate: skip only pixel data; fail closed on cap/structure/unknown errors
+    img_repo = _copy_repo(tmp_path / "img_meta")
+    png_sig = b"\x89PNG\r\n\x1a\n"
+
+    def _png_chunk(kind: bytes, body: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    ihdr = _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    idat_clean = _png_chunk(b"IDAT", b"kimi-pixel-payload-openai")
+    iend = _png_chunk(b"IEND", b"")
+
+    def _make_png(*chunks: bytes, trailer: bytes = b"") -> bytes:
+        return png_sig + ihdr + b"".join(chunks) + idat_clean + iend + trailer
+
+    def _jpg_seg(marker: int, body: bytes) -> bytes:
+        return b"\xff" + bytes([marker]) + struct.pack(">H", len(body) + 2) + body
+
+    def _make_webp(chunks: list[tuple[bytes, bytes]]) -> bytes:
+        body = b"WEBP" + b"".join(
+            c + struct.pack("<I", len(d)) + d + (b"\x00" if len(d) & 1 else b"") for c, d in chunks
+        )
+        return b"RIFF" + struct.pack("<I", len(body)) + body
+
+    c2pa = b"jumb....c2pa.claim claim_generator: ChatGPT/OpenAI ImageGen c2pa-rs"
+    # R1-R3 + Q1, Q3, Q8 PNG forbidden & fail-closed probes
+    (img_repo / "docs/assets/r1_text.png").write_bytes(
+        _make_png(_png_chunk(b"tEXt", b"Source\x00OpenAI ImageGen concept"))
+    )
+    (img_repo / "docs/assets/r2_ztxt.png").write_bytes(
+        _make_png(_png_chunk(b"zTXt", b"Software\x00\x00" + zlib.compress(b"Adobe Photoshop 2026")))
+    )
+    (img_repo / "docs/assets/r3_itxt_comp.png").write_bytes(
+        _make_png(
+            _png_chunk(
+                b"iTXt",
+                b"Source\x00\x01\x00\x00\x00"
+                + zlib.compress(b"OpenAI ImageGen concept illustration"),
+            )
+        )
+    )
+    (img_repo / "docs/assets/bad_iccp.png").write_bytes(
+        _make_png(_png_chunk(b"iCCP", b"sRGB\x00\x00" + zlib.compress(b"Hewlett-Packard sRGB")))
+    )
+    (img_repo / "docs/assets/q1_cabx.png").write_bytes(_make_png(_png_chunk(b"caBX", c2pa)))
+    (img_repo / "docs/assets/q3_cap_ztxt.png").write_bytes(
+        _make_png(
+            _png_chunk(
+                b"zTXt",
+                b"Comment\x00\x00" + zlib.compress(b" " * (5 * 1024 * 1024) + b"Adobe Photoshop"),
+            )
+        )
+    )
+    (img_repo / "docs/assets/q8_prvt.png").write_bytes(
+        _make_png(_png_chunk(b"prVt", b"Midjourney v7"))
+    )
+    # PNG fail-closed structural errors
+    (img_repo / "docs/assets/png_trunc_hdr.png").write_bytes(png_sig + b"\x00\x00\x00")
+    (img_repo / "docs/assets/png_trunc_body.png").write_bytes(png_sig + b"\x00\x00\x00\x20tEXtabcd")
+    (img_repo / "docs/assets/png_no_iend.png").write_bytes(png_sig + ihdr + idat_clean)
+    (img_repo / "docs/assets/png_after_iend.png").write_bytes(_make_png(trailer=b"trailing"))
+    (img_repo / "docs/assets/png_bad_ztxt_fmt.png").write_bytes(
+        _make_png(_png_chunk(b"zTXt", b"x"))
+    )
+    (img_repo / "docs/assets/png_bad_ztxt_zlib.png").write_bytes(
+        _make_png(_png_chunk(b"zTXt", b"Notes\x00\x00not-valid-zlib"))
+    )
+    (img_repo / "docs/assets/png_bad_itxt_fmt.png").write_bytes(
+        _make_png(_png_chunk(b"iTXt", b"short-itxt"))
+    )
+    (img_repo / "docs/assets/png_bad_itxt_zlib.png").write_bytes(
+        _make_png(_png_chunk(b"iTXt", b"Notes\x00\x01\x00\x00\x00not-valid-zlib"))
+    )
+    # Clean PNG control: uncompressed iTXt + IDAT carrying forbidden words (ignored) + IEND
+    (img_repo / "docs/assets/clean_ok.png").write_bytes(
+        _make_png(_png_chunk(b"iTXt", b"Author\x00\x00\x00\x00\x00ANULUM"))
+    )
+
+    # Q4, Q5, Q6 JPEG forbidden & fail-closed probes + clean SOS-scan control
+    sos_hdr = _jpg_seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+    sos_clean_scan = sos_hdr + b"openai\xff\x00\xff\xd0kimi"
+    (img_repo / "docs/assets/q4_app11.jpg").write_bytes(
+        b"\xff\xd8" + _jpg_seg(0xEB, c2pa) + sos_clean_scan + b"\xff\xd9"
+    )
+    (img_repo / "docs/assets/q5_post_sos.jpg").write_bytes(
+        b"\xff\xd8" + sos_clean_scan + _jpg_seg(0xFE, b"Made with Midjourney") + b"\xff\xd9"
+    )
+    (img_repo / "docs/assets/q6_post_eoi.jpg").write_bytes(
+        b"\xff\xd8" + sos_clean_scan + b"\xff\xd9<x:xmpmeta>Adobe Photoshop</x:xmpmeta>"
+    )
+    (img_repo / "docs/assets/jpg_non_ff.jpg").write_bytes(b"\xff\xd8\x00\x01")
+    (img_repo / "docs/assets/jpg_trail_ff.jpg").write_bytes(b"\xff\xd8\xff\xff")
+    (img_repo / "docs/assets/jpg_bad_marker.jpg").write_bytes(b"\xff\xd8\xff\x00")
+    (img_repo / "docs/assets/jpg_short_len.jpg").write_bytes(b"\xff\xd8\xff\xe0\x00\x01")
+    (img_repo / "docs/assets/jpg_trunc_sos.jpg").write_bytes(b"\xff\xd8" + sos_hdr + b"\x12\xff")
+    (img_repo / "docs/assets/jpg_no_eoi.jpg").write_bytes(b"\xff\xd8" + _jpg_seg(0xFE, b"ANULUM"))
+    (img_repo / "docs/assets/jpg_unterm_sos.jpg").write_bytes(b"\xff\xd8" + sos_hdr + b"\x12\x34")
+    # Clean JPEG control: TEM (0x01) + SOS scan carrying stuffed/RST0/'openai' pixels + EOI
+    (img_repo / "docs/assets/clean_ok.jpg").write_bytes(
+        b"\xff\xd8\xff\x01" + _jpg_seg(0xFE, b"ANULUM") + sos_clean_scan + b"\xff\xd9"
+    )
+
+    # Q2, Q7 WebP forbidden & fail-closed probes + clean VP8L control + unknown signature
+    vp8l_clean = (b"VP8L", b"\x2f\x00kimi!")
+    (img_repo / "docs/assets/q2_c2pa.webp").write_bytes(_make_webp([vp8l_clean, (b"C2PA", c2pa)]))
+    (img_repo / "docs/assets/q7_xmp.webp").write_bytes(
+        _make_webp([vp8l_clean, (b"XMP ", b"<xmp>CreatorTool: GIMP 2.10</xmp>")])
+    )
+    (img_repo / "docs/assets/webp_bad_size.webp").write_bytes(b"RIFF\x99\x00\x00\x00WEBP")
+    (img_repo / "docs/assets/webp_trunc_hdr.webp").write_bytes(
+        b"RIFF" + struct.pack("<I", 8) + b"WEBPabcd"
+    )
+    (img_repo / "docs/assets/webp_trunc_body.webp").write_bytes(
+        b"RIFF" + struct.pack("<I", 12) + b"WEBPEXIF" + struct.pack("<I", 99)
+    )
+    (img_repo / "docs/assets/clean_ok.webp").write_bytes(_make_webp([vp8l_clean]))
+    (img_repo / "docs/assets/unknown_sig.gif").write_bytes(b"GIF89a-unparsed-format")
+
+    img_issues = validate_source_provenance(img_repo)
+    flagged = {(i.path, i.code) for i in img_issues}
+    expected_flagged = {
+        "docs/assets/r1_text.png",
+        "docs/assets/r2_ztxt.png",
+        "docs/assets/r3_itxt_comp.png",
+        "docs/assets/bad_iccp.png",
+        "docs/assets/q1_cabx.png",
+        "docs/assets/q3_cap_ztxt.png",
+        "docs/assets/q8_prvt.png",
+        "docs/assets/png_trunc_hdr.png",
+        "docs/assets/png_trunc_body.png",
+        "docs/assets/png_no_iend.png",
+        "docs/assets/png_after_iend.png",
+        "docs/assets/png_bad_ztxt_fmt.png",
+        "docs/assets/png_bad_ztxt_zlib.png",
+        "docs/assets/png_bad_itxt_fmt.png",
+        "docs/assets/png_bad_itxt_zlib.png",
+        "docs/assets/q4_app11.jpg",
+        "docs/assets/q5_post_sos.jpg",
+        "docs/assets/q6_post_eoi.jpg",
+        "docs/assets/jpg_non_ff.jpg",
+        "docs/assets/jpg_trail_ff.jpg",
+        "docs/assets/jpg_bad_marker.jpg",
+        "docs/assets/jpg_short_len.jpg",
+        "docs/assets/jpg_trunc_sos.jpg",
+        "docs/assets/jpg_no_eoi.jpg",
+        "docs/assets/jpg_unterm_sos.jpg",
+        "docs/assets/q2_c2pa.webp",
+        "docs/assets/q7_xmp.webp",
+        "docs/assets/webp_bad_size.webp",
+        "docs/assets/webp_trunc_hdr.webp",
+        "docs/assets/webp_trunc_body.webp",
+        "docs/assets/unknown_sig.gif",
+    }
+    for rel_img in expected_flagged:
+        assert (rel_img, "forbidden_image_metadata") in flagged, f"missed {rel_img}"
+    assert not any(
+        i.path
+        in {
+            "docs/assets/clean_ok.png",
+            "docs/assets/clean_ok.jpg",
+            "docs/assets/clean_ok.webp",
+        }
+        for i in img_issues
+    )
 
 
 def test_source_provenance_diff_aware_2026_to_2027_boundary(

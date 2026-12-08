@@ -19,18 +19,32 @@ transport hubs.
 Ordinantia is part of the **Agentic Coordination, Assurance and Continuity
 Systems** group (AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS).
 
-**What this checkout holds:** Tier 0 v2 foundation, standalone `ordinantia`
-package CLI skeleton, `synapse.cli` plugin registration, repository validation
-tooling, and architecture documentation.
+**What this checkout holds:** Standalone `ordinantia` Python package and
+`synapse work` CLI plugin (`entry_points`), seventeen JSON Schema Draft 2020-12
+work-graph and cryptographic contracts, RFC 8785 JCS canonicalisation, the
+RIGOR v1.1 condition DSL, runtime registry validators, signed StandardPacks,
+the `VAL-01..VAL-33` offline validator and `CPM-Submodular-WSJF` priority
+engine, the `UWGExecution` TLA+ model checker, read-only planning/SQLite
+importers, the 59-standard evidence scanner, the fail-closed publication
+completeness gate, five-locale compliance/practices/profile generators, the
+hybrid `Ed25519 + ML-DSA` DSSE and RFC 9162 Merkle verifier, deterministic
+benchmarks, property-based tests, and local Tier 0 v2 governance gates.
 
-There is no hosted hub service, remote deployment or package release in this foundation checkout.
+Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
+and package releases remain gated on separate owner authorisation.
 
 ## Boundary
 
-Ordinantia owns the planned work-graph schemas and offline validation rules:
-- work-item records (`ordinantia.work_item.v1`);
-- atomic plan change sets (`ordinantia.plan_changeset.v1`);
-- completion receipts (`ordinantia.completion_receipt.v1`).
+Ordinantia owns the work-graph schemas, offline validation rules, compliance
+generators, and hybrid cryptographic verification primitives:
+- work-item, event, receipt, checkpoint, request, change-set, SARIF, proposal,
+  heartbeat, conformance predicate, permit, and registry-repository contracts
+  (`ordinantia.*.v1`);
+- post-quantum hybrid DSSE key-bundle, root-trust, delegation, and revocation
+  schemas (`gotm_key_bundle.v1`, `root_trust.v1`, `delegation_certificate.v1`,
+  `revocations.v1`, `hybrid_dsse.v1`);
+- strict separation of engine and data: live ecosystem work graphs and internal
+  plans remain outside this repository in private runtime stores.
 
 **Runtime coupling boundary:** `ordinantia` is a standalone Python package with
 zero mandatory runtime dependencies on `synapse-channel`.

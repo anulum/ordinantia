@@ -1,12 +1,44 @@
 {
-  "capabilities": [],
+  "capabilities": [
+    "ordinantia.schema_validation",
+    "ordinantia.jcs",
+    "ordinantia.condition_dsl",
+    "ordinantia.registries",
+    "ordinantia.standard_packs",
+    "ordinantia.validator",
+    "ordinantia.model_check",
+    "ordinantia.importers",
+    "ordinantia.scanner",
+    "ordinantia.publication_gate",
+    "ordinantia.generators",
+    "ordinantia.crypto",
+    "ordinantia.cli"
+  ],
   "claims": [],
-  "evidence_maturity": "architecture_only",
+  "evidence_maturity": "offline_phase1_verified",
   "lifecycle": "public_repository",
-  "qualified_owned_schema_ids": [],
+  "qualified_owned_schema_ids": [
+    "ordinantia.work_item.v1",
+    "ordinantia.event.v1",
+    "ordinantia.completion_receipt.v1",
+    "ordinantia.checkpoint.v1",
+    "ordinantia.request.v1",
+    "ordinantia.plan_changeset.v1",
+    "ordinantia.sarif_uwg.v1",
+    "ordinantia.proposals.v1",
+    "ordinantia.node_heartbeat.v1",
+    "ordinantia.conformance_predicate.v1",
+    "ordinantia.permit.v1",
+    "ordinantia.registry_repository.v1",
+    "ordinantia.gotm_key_bundle.v1",
+    "ordinantia.root_trust.v1",
+    "ordinantia.delegation_certificate.v1",
+    "ordinantia.revocations.v1",
+    "ordinantia.hybrid_dsse.v1"
+  ],
   "repository_name": "ORDINANTIA",
   "source_metadata": {
     "path": "repository-domain.json",
-    "sha256": "cb0f14219772611e677458af40d526b1afa7f1d14c4d77546ff36c3e31c69aaf"
+    "sha256": "c87853c1068508982a22ef6e0bf340390a6c9e9253edfbaea56f8aca8dc4b68a"
   }
 }
