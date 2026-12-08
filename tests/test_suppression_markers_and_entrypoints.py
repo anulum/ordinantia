@@ -163,6 +163,7 @@ def test_all_tool_and_cli_main_entrypoints_via_runpy(
         encoding="utf-8",
     )
     tool_invocations: tuple[tuple[str, list[str]], ...] = (
+        ("tools/check_api_breaks.py", ["--root", str(REPO_ROOT), "--base", "HEAD"]),
         ("tools/check_commit_message.py", [str(msg_file)]),
         ("tools/check_repository_metadata.py", ["--root", str(REPO_ROOT)]),
         ("tools/check_source_provenance.py", ["--root", str(REPO_ROOT)]),

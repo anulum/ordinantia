@@ -16,6 +16,7 @@ import re
 import struct
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -76,9 +77,10 @@ HASH_SUFFIXES = frozenset({".py", ".yml", ".yaml", ".toml", ".ini"})
 IMAGE_SUFFIXES = frozenset(
     {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tiff", ".tif", ".bmp", ".avif"}
 )
+XML_ASSET_SUFFIXES = frozenset({".xmp", ".svg"})
 _MAX_DECOMPRESSED_META: Final[int] = 4 * 1024 * 1024
 _PNG_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"IDAT", b"fdAT"})
-_WEBP_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"VP8 ", b"VP8L", b"ALPH", b"ANMF"})
+_WEBP_PIXEL_CHUNKS: Final[frozenset[bytes]] = frozenset({b"VP8 ", b"VP8L", b"ALPH"})
 _FAIL_CLOSED_SENTINEL: Final[bytes] = b"\x00openai_fail_closed"
 FORBIDDEN_IMAGE_META_RE = re.compile(
     rb"openai|imagegen|dall-?e|midjourney|stable ?diffusion|chatgpt|gpt-|claude|gemini|"
@@ -86,9 +88,16 @@ FORBIDDEN_IMAGE_META_RE = re.compile(
     rb"hewlett-packard|imagemagick|gimp|inkscape",
     re.IGNORECASE,
 )
+FORBIDDEN_XMP_RE = re.compile(
+    rb"<\s*(?:[A-Za-z0-9_-]+:)?source\b|\bdc:source\s*=|\boriginal\s+illustration\b"
+    rb"|\bai[- ]generated\b",
+    re.IGNORECASE,
+)
+FORBIDDEN_XML_AI_RE = re.compile(rb"\bai[- ]generated\b", re.IGNORECASE)
 FORBIDDEN_PUBLIC_RE = re.compile(
     r"\.coordination/|04_ARCANE_SAPIENCE/|/home/anulum|/media/anulum"
     r"|scpn[- ]control[- ]infinity"
+    r"|\bai[- ]generated\b"
     r"|\b(?:comprehensive|robust|leveraging|in order to|world-class|best-in-class|etalon)\b",
     re.IGNORECASE,
 )
@@ -378,26 +387,57 @@ def _extract_jpeg_metadata(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _scan_webp_chunks(buf: bytes, start: int, out: bytearray, *, allow_anmf: bool) -> bool:
+    """Walk WebP RIFF chunks, recursing once into ANMF frames and skipping pixel data."""
+    pos = start
+    while pos < len(buf):
+        if pos + 8 > len(buf):
+            return False
+        fourcc = buf[pos : pos + 4]
+        size = struct.unpack("<I", buf[pos + 4 : pos + 8])[0]
+        end = pos + 8 + size
+        padded_end = end + (size & 1)
+        if padded_end > len(buf):
+            return False
+        if fourcc == b"ANMF":
+            if (
+                not allow_anmf
+                or size < 16
+                or not _scan_webp_chunks(buf[pos + 8 : end], 16, out, allow_anmf=False)
+            ):
+                return False
+        elif fourcc not in _WEBP_PIXEL_CHUNKS:
+            out.extend(buf[pos + 8 : end])
+        pos = padded_end
+    return True
+
+
 def _extract_webp_metadata(data: bytes) -> bytes:
-    """Extract every non-pixel WebP RIFF chunk (all except VP8/VP8L/ALPH/ANMF), failing closed."""
+    """Extract every non-pixel WebP RIFF chunk (recursing into ANMF), failing closed."""
     riff_size = struct.unpack("<I", data[4:8])[0]
     if 8 + riff_size != len(data):
         return _FAIL_CLOSED_SENTINEL
     out = bytearray()
-    pos = 12
-    while pos < len(data):
-        if pos + 8 > len(data):
-            return _FAIL_CLOSED_SENTINEL
-        fourcc = data[pos : pos + 4]
-        size = struct.unpack("<I", data[pos + 4 : pos + 8])[0]
-        end = pos + 8 + size
-        padded_end = end + (size & 1)
-        if padded_end > len(data):
-            return _FAIL_CLOSED_SENTINEL
-        if fourcc not in _WEBP_PIXEL_CHUNKS:
-            out.extend(data[pos + 8 : end])
-        pos = padded_end
+    if not _scan_webp_chunks(data, 12, out, allow_anmf=True):
+        return _FAIL_CLOSED_SENTINEL
     return bytes(out)
+
+
+def _extract_xml_asset_metadata_bytes(path: Path) -> bytes:
+    """Return validated XML asset bytes for .xmp/.svg, failing closed on bad XML or leaks."""
+    raw = path.read_bytes()
+    upper = raw.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        return _FAIL_CLOSED_SENTINEL
+    try:
+        ET.fromstring(raw)
+    except ET.ParseError:
+        return _FAIL_CLOSED_SENTINEL
+    if FORBIDDEN_XML_AI_RE.search(raw) or (
+        path.suffix.lower() == ".xmp" and FORBIDDEN_XMP_RE.search(raw)
+    ):
+        return _FAIL_CLOSED_SENTINEL
+    return raw
 
 
 def _extract_image_metadata_bytes(path: Path) -> bytes:
@@ -444,6 +484,10 @@ def validate_source_provenance(
         rel = path.relative_to(root).as_posix()
         if path.suffix.lower() in IMAGE_SUFFIXES:
             if FORBIDDEN_IMAGE_META_RE.search(_extract_image_metadata_bytes(path)):
+                issues.append(ProvenanceIssue(rel, "forbidden_image_metadata"))
+            continue
+        if path.suffix.lower() in XML_ASSET_SUFFIXES:
+            if FORBIDDEN_IMAGE_META_RE.search(_extract_xml_asset_metadata_bytes(path)):
                 issues.append(ProvenanceIssue(rel, "forbidden_image_metadata"))
             continue
         if path.name == "py.typed":

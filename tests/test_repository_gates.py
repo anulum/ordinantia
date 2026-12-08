@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 
 import check_source_provenance as prov_mod
+from check_api_breaks import check_api_breaks
+from check_api_breaks import main as api_main
 from check_commit_message import AUTHORSHIP
 from check_commit_message import main as commit_main
 from check_repository_metadata import main as meta_main
@@ -168,6 +170,10 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         sample_html_hdr + "SCPN-CONTROL-INFINITY\n",
         encoding="utf-8",
     )
+    (repo / "docs/forbidden_ai.md").write_text(
+        sample_html_hdr + "An AI-generated note.\n",
+        encoding="utf-8",
+    )
     (repo / "codemeta.json.license").write_text("bad sidecar\n", encoding="utf-8")
     (repo / "docs/binary.txt").write_bytes(b"\xff\xfe\x00")
     prov_issues = validate_source_provenance(repo)
@@ -185,6 +191,9 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     assert any(
         i.path == "docs/forbidden_name.md" and i.code == "forbidden_public_text"
         for i in prov_issues
+    )
+    assert any(
+        i.path == "docs/forbidden_ai.md" and i.code == "forbidden_public_text" for i in prov_issues
     )
     assert prov_main(["--root", str(repo)], stdout=io.StringIO()) == 2
 
@@ -307,6 +316,53 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     (img_repo / "docs/assets/clean_ok.webp").write_bytes(_make_webp([vp8l_clean]))
     (img_repo / "docs/assets/unknown_sig.gif").write_bytes(b"GIF89a-unparsed-format")
 
+    # Animated WebP ANMF frame sub-chunk scanning (N1)
+    def _make_anmf(subchunks: list[tuple[bytes, bytes]]) -> tuple[bytes, bytes]:
+        payload = b"\x00" * 16 + b"".join(
+            c + struct.pack("<I", len(d)) + d + (b"\x00" if len(d) & 1 else b"")
+            for c, d in subchunks
+        )
+        return (b"ANMF", payload)
+
+    (img_repo / "docs/assets/anmf_clean.webp").write_bytes(_make_webp([_make_anmf([vp8l_clean])]))
+    (img_repo / "docs/assets/anmf_c2pa.webp").write_bytes(
+        _make_webp([_make_anmf([vp8l_clean, (b"C2PA", c2pa)])])
+    )
+    (img_repo / "docs/assets/anmf_short.webp").write_bytes(_make_webp([(b"ANMF", b"\x00" * 8)]))
+    (img_repo / "docs/assets/anmf_nested.webp").write_bytes(
+        _make_webp([_make_anmf([_make_anmf([vp8l_clean])])])
+    )
+    (img_repo / "docs/assets/anmf_trunc_sub.webp").write_bytes(
+        _make_webp([(b"ANMF", b"\x00" * 16 + b"BAD")])
+    )
+
+    # XMP sidecar and SVG XML metadata provenance checks
+    (img_repo / "docs/assets/xmp_source_tag.xmp").write_bytes(
+        b'<rdf xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:source>sha256:abc</dc:source></rdf>'
+    )
+    (img_repo / "docs/assets/xmp_orig_illus.xmp").write_bytes(
+        b"<xmpmeta><subject>Original illustration</subject></xmpmeta>"
+    )
+    (img_repo / "docs/assets/xmp_ai_phrase.xmp").write_bytes(
+        b"<xmpmeta><desc>AI-generated artwork</desc></xmpmeta>"
+    )
+    (img_repo / "docs/assets/xmp_doctype.xmp").write_bytes(b"<!DOCTYPE x><xmpmeta/>")
+    (img_repo / "docs/assets/xmp_malformed.xmp").write_bytes(b"<xmpmeta><unclosed></xmpmeta>")
+    (img_repo / "docs/assets/xmp_clean.xmp").write_bytes(
+        b"<xmpmeta><creator>Miroslav Sotek (ANULUM)</creator></xmpmeta>"
+    )
+    (img_repo / "docs/assets/svg_vendor.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg"><metadata>Inkscape 1.3</metadata></svg>'
+    )
+    (img_repo / "docs/assets/svg_ai_phrase.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg"><desc>AI generated diagram</desc></svg>'
+    )
+    (img_repo / "docs/assets/svg_entity.svg").write_bytes(b'<!ENTITY x "y"><svg/>')
+    (img_repo / "docs/assets/svg_malformed.svg").write_bytes(b"<svg><g></svg>")
+    (img_repo / "docs/assets/svg_clean.svg").write_bytes(
+        b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
+    )
+
     img_issues = validate_source_provenance(img_repo)
     flagged = {(i.path, i.code) for i in img_issues}
     expected_flagged = {
@@ -341,6 +397,19 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         "docs/assets/webp_trunc_hdr.webp",
         "docs/assets/webp_trunc_body.webp",
         "docs/assets/unknown_sig.gif",
+        "docs/assets/anmf_c2pa.webp",
+        "docs/assets/anmf_short.webp",
+        "docs/assets/anmf_nested.webp",
+        "docs/assets/anmf_trunc_sub.webp",
+        "docs/assets/xmp_source_tag.xmp",
+        "docs/assets/xmp_orig_illus.xmp",
+        "docs/assets/xmp_ai_phrase.xmp",
+        "docs/assets/xmp_doctype.xmp",
+        "docs/assets/xmp_malformed.xmp",
+        "docs/assets/svg_vendor.svg",
+        "docs/assets/svg_ai_phrase.svg",
+        "docs/assets/svg_entity.svg",
+        "docs/assets/svg_malformed.svg",
     }
     for rel_img in expected_flagged:
         assert (rel_img, "forbidden_image_metadata") in flagged, f"missed {rel_img}"
@@ -350,6 +419,9 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
             "docs/assets/clean_ok.png",
             "docs/assets/clean_ok.jpg",
             "docs/assets/clean_ok.webp",
+            "docs/assets/anmf_clean.webp",
+            "docs/assets/xmp_clean.xmp",
+            "docs/assets/svg_clean.svg",
         }
         for i in img_issues
     )
@@ -642,3 +714,135 @@ def test_metadata_gate_handles_absent_manifest_files(tmp_path: Path) -> None:
     empty.mkdir()
     codes = {i.code for i in validate_repository_metadata(empty)}
     assert "missing_required_path" in codes
+
+
+def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declarations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Griffe API gate catches undeclared breaks, honours Unreleased Changed/Removed, fails safe."""
+    repo = tmp_path / "api_repo"
+    (repo / "src" / "demo").mkdir(parents=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True
+    )
+
+    # Initial commit without src/ to exercise base_source_export_failed
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "root without src"], check=True)
+    no_src_sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    # Commit with src/demo and CHANGELOG.md
+    (repo / "src" / "demo" / "__init__.py").write_text(
+        '"""Demo package."""\n\n'
+        "def stable(x: int) -> int:\n    return x\n\n"
+        "def legacy(x: int) -> int:\n    return x\n",
+        encoding="utf-8",
+    )
+    changelog_base = (
+        "# Changelog\n\nIntro note.\n\n## [Unreleased]\n\n"
+        "### Added\n\n- Keep `legacy` mentioned only in Added.\n\n"
+        "## [0.1.0]\n\n### Removed\n\n- Historical `demo.legacy` note.\n"
+    )
+    (repo / "CHANGELOG.md").write_text(changelog_base, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add demo package"], check=True)
+    base_sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    # 1. Clean comparison (no breaks) -> exit 0 in text and JSON
+    assert check_api_breaks(repo, base=base_sha, package="demo") == (0, ())
+    out_txt = io.StringIO()
+    assert (
+        api_main(["--root", str(repo), "--package", "demo", "--base", base_sha], stdout=out_txt)
+        == 0
+    )
+    assert "api_breaks: pass" in out_txt.getvalue()
+    out_json = io.StringIO()
+    assert (
+        api_main(
+            ["--root", str(repo), "--package", "demo", "--base", base_sha, "--json"],
+            stdout=out_json,
+        )
+        == 0
+    )
+    assert json.loads(out_json.getvalue())["status"] == "pass"
+
+    # 2. All-zero base resolves via merge-base against default_branch
+    assert check_api_breaks(repo, base="0" * 40, package="demo", default_branch="main") == (0, ())
+    assert check_api_breaks(
+        repo, base="0" * 40, package="demo", default_branch="nonexistent-branch"
+    ) == (2, ("invalid_base_revision",))
+
+    # 3. Remove public function `legacy` without declaring under Unreleased Changed/Removed -> 1
+    (repo / "src" / "demo" / "__init__.py").write_text(
+        '"""Demo package."""\n\ndef stable(x: int) -> int:\n    return x\n',
+        encoding="utf-8",
+    )
+    assert check_api_breaks(repo, base=base_sha, package="demo") == (1, ("demo.legacy",))
+    out_brk = io.StringIO()
+    assert (
+        api_main(["--root", str(repo), "--package", "demo", "--base", base_sha], stdout=out_brk)
+        == 1
+    )
+    assert "api_breaks: breaking" in out_brk.getvalue()
+    assert "demo.legacy" in out_brk.getvalue()
+
+    # 4. Declare `demo.legacy` under ## [Unreleased] -> ### Removed (and `legacy` under Changed)
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Removed\n\n- Dropped demo.legacy.\n",
+        encoding="utf-8",
+    )
+    assert check_api_breaks(repo, base=base_sha, package="demo") == (0, ())
+    (repo / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Changed\n\n- Replaced `legacy`.\n",
+        encoding="utf-8",
+    )
+    assert check_api_breaks(repo, base=base_sha, package="demo") == (0, ())
+
+    # 5. Fail-closed refusal branches -> exit 2
+    assert check_api_breaks(repo, base="--evil", package="demo") == (2, ("invalid_base_revision",))
+    assert check_api_breaks(repo, base="deadbeef0000", package="demo") == (
+        2,
+        ("invalid_base_revision",),
+    )
+    assert check_api_breaks(repo, base=no_src_sha, package="demo") == (
+        2,
+        ("base_source_export_failed",),
+    )
+    assert check_api_breaks(repo, base=base_sha, package="nonexistent_pkg") == (
+        2,
+        ("griffe_load_failed",),
+    )
+    out_ref = io.StringIO()
+    assert (
+        api_main(
+            ["--root", str(repo), "--package", "demo", "--base=--evil", "--json"],
+            stdout=out_ref,
+        )
+        == 2
+    )
+    assert json.loads(out_ref.getvalue())["status"] == "refused"
+
+    (repo / "CHANGELOG.md").unlink()
+    assert check_api_breaks(repo, base=base_sha, package="demo") == (2, ("missing_changelog",))
+    (repo / "CHANGELOG.md").write_text(changelog_base, encoding="utf-8")
+
+    # 6. subprocess OSError + CLI --help / unknown flag
+    def _raise_oserror(*_args: object, **_kwargs: object) -> object:
+        raise FileNotFoundError("git binary missing")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(subprocess, "run", _raise_oserror)
+        assert check_api_breaks(repo, base=base_sha, package="demo") == (
+            2,
+            ("invalid_base_revision",),
+        )
+
+    assert api_main(["--help"], stdout=io.StringIO()) == 0
+    assert api_main(["--unknown-flag"], stdout=io.StringIO()) == 4

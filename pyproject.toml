@@ -34,7 +34,13 @@ classifiers = [
 dependencies = ["jsonschema>=4.20", "cryptography>=50.0.0"]
 
 [project.optional-dependencies]
-test = ["pytest>=8.0", "pytest-cov>=5.0", "hypothesis>=6.100", "rigor-foundry>=0.1.0"]
+test = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "hypothesis>=6.100",
+    "griffe>=2.0",
+    "rigor-foundry>=0.1.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/anulum/ordinantia"

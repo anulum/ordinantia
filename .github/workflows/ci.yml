@@ -47,7 +47,10 @@ jobs:
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             BASE_SHA="HEAD~1"
           fi
+          uv pip install --system --require-hashes -r requirements-dev.txt
+          uv pip install --system --no-deps -e .
           python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json
+          python3 -B tools/check_api_breaks.py --root . --base "$BASE_SHA" --default-branch origin/main
           ruff check src tools tests benchmarks
           ruff format --check src tools tests benchmarks
           mypy --strict src tools tests benchmarks
