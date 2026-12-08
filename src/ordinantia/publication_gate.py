@@ -14,20 +14,20 @@ from collections.abc import Mapping
 from typing import Final
 
 APPROVED_DEVELOPMENT_STATEMENT: Final[str] = (
-    "These repositories are developed using the owner's in-house agentic engineering system "
-    "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS under the owner's full "
-    "accountability. Verified engineering controls include deterministic static analysis "
-    "and verification gates and REUSE 3.3 provenance headers."
+    "These repositories are developed with ANULUM's in-house agentic system, "
+    "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, under the accountability "
+    "of the rights holder, Miroslav Šotek (ANULUM). Verified engineering controls include "
+    "deterministic static analysis and verification gates and REUSE 3.3 provenance headers."
 )
 APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT: Final[str] = (
-    "This repository is developed using the owner's in-house agentic engineering system "
-    "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS under the owner's full "
-    "accountability. Verified engineering controls include deterministic static analysis "
-    "and verification gates and REUSE 3.3 provenance headers."
+    "This repository is developed with ANULUM's in-house agentic system, "
+    "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, under the accountability "
+    "of the rights holder, Miroslav Šotek (ANULUM). Verified engineering controls include "
+    "deterministic static analysis and verification gates and REUSE 3.3 provenance headers."
 )
 INTERNAL_PREVIEW_MARKER: Final[str] = "<!-- uwg-internal-preview: do-not-publish -->"
 INTERNAL_PREVIEW_NOTICE: Final[str] = (
-    "> **INTERNAL PREVIEW — DO NOT PUBLISH:** Repository practice adoption is incomplete; "
+    "> **INTERNAL PREVIEW (DO NOT PUBLISH):** Repository practice adoption is incomplete; "
     "public emission is blocked by the publication completeness gate."
 )
 

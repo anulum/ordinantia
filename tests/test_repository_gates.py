@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import check_source_provenance as prov_mod
 from check_commit_message import AUTHORSHIP
 from check_commit_message import main as commit_main
 from check_repository_metadata import main as meta_main
@@ -31,6 +32,7 @@ from check_source_provenance import main as prov_main
 from check_workflow_policy import main as wf_main
 from check_workflow_policy import validate_workflow_policy
 from preflight import main as preflight_main
+from preflight import run_preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,12 +65,14 @@ def test_all_gates_pass_on_live_ordinantia_checkout(monkeypatch: pytest.MonkeyPa
         assert fn(["--help"]) == 0
         assert fn(["--bad-flag"]) == 4
 
-    # Base-diff flag also passes cleanly on HEAD in CI environments
+    # Base-diff flag also passes cleanly on HEAD in CI environments and ci.yml wires --base
     ci_out = io.StringIO()
     assert (
         preflight_main(["--root", str(REPO_ROOT), "--base", "HEAD", "--json"], stdout=ci_out) == 0
     )
     assert json.loads(ci_out.getvalue())["status"] == "pass"
+    ci_wf = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert 'tools/preflight.py --root . --base "$BASE_SHA"' in ci_wf
 
 
 def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
@@ -91,10 +95,14 @@ def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (repo / "MAINTAINERS.md").unlink()
+    (repo / "uwg.sqlite").write_bytes(b"SQLite format 3\x00")
+    (repo / "work.git").mkdir()
+    (repo / "work.git/HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     codes = {i.code for i in validate_repository_metadata(repo)}
     assert {
         "missing_required_path",
         "forbidden_path_present",
+        "forbidden_workgraph_store",
         "wrong_project_name",
         "missing_version",
         "wrong_licence",
@@ -141,9 +149,25 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     repo = _copy_repo(tmp_path)
     (repo / "src/ordinantia/bad.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "docs/bad.md").write_text("# No header\nSee .coordination/secret\n", encoding="utf-8")
+    sample_html_hdr = (
+        "<!--\n" + "SPDX-" + "License-Identifier: AGPL-3.0-or-later\nCommercial license available\n"
+        "© Concepts 1996–2026 Miroslav Šotek. All rights reserved.\n"
+        "© Code 2020–2026 Miroslav Šotek. All rights reserved.\n"
+        "ORCID: 0009-0009-3560-0851\nContact: www.anulum.li | protoscience@anulum.li\n"
+        "ORDINANTIA — provenance test\n-->\n"
+    )
+    (repo / "docs/preview.md").write_text(
+        sample_html_hdr + "<!-- uwg-internal-preview: do-not-publish -->\n",
+        encoding="utf-8",
+    )
+    (repo / "docs/forbidden_name.md").write_text(
+        sample_html_hdr + "SCPN-CONTROL-INFINITY\n",
+        encoding="utf-8",
+    )
     (repo / "codemeta.json.license").write_text("bad sidecar\n", encoding="utf-8")
     (repo / "docs/binary.txt").write_bytes(b"\xff\xfe\x00")
-    codes = {i.code for i in validate_source_provenance(repo)}
+    prov_issues = validate_source_provenance(repo)
+    codes = {i.code for i in prov_issues}
     assert {
         "missing_hash_header",
         "missing_html_header",
@@ -151,6 +175,13 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         "forbidden_public_text",
         "unreadable_text",
     } <= codes
+    assert any(
+        i.path == "docs/preview.md" and i.code == "forbidden_public_text" for i in prov_issues
+    )
+    assert any(
+        i.path == "docs/forbidden_name.md" and i.code == "forbidden_public_text"
+        for i in prov_issues
+    )
     assert prov_main(["--root", str(repo)], stdout=io.StringIO()) == 2
 
 
@@ -312,13 +343,49 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     assert not any("init" in i.path and i.path.startswith("it") for i in mv_issues)
     subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "HEAD"], check=True)
 
-    # B4: Git failures fail closed (invalid base ref, broken .git, missing git binary / OSError)
+    # B4: Git failures & option-injection hardening (--base starting with '-') fail closed
+    probe_out = tmp_path / "injected_output.txt"
+    assert [
+        i.code
+        for i in validate_source_provenance(
+            repo, now_utc=start_2027, base_ref=f"--output={probe_out}", env={}
+        )
+    ] == ["invalid_base_ref"]
+    assert not probe_out.exists()
+    pref_code, pref_payload = run_preflight(repo, base_ref=f"--output={probe_out}")
+    assert pref_code == 2
+    assert pref_payload["status"] == "refused"
+    assert not probe_out.exists()
+    with monkeypatch.context() as mp:
+        mp.setenv("CI", "true")
+        ci_no_base = io.StringIO()
+        assert preflight_main(["--root", str(REPO_ROOT), "--json"], stdout=ci_no_base) == 2
+        assert "missing_ci_base_ref" in ci_no_base.getvalue()
+        ci_with_base = io.StringIO()
+        assert (
+            preflight_main(
+                ["--root", str(REPO_ROOT), "--base", "HEAD", "--json"], stdout=ci_with_base
+            )
+            == 0
+        )
+
     assert [
         i.code
         for i in validate_source_provenance(
             repo, now_utc=start_2027, base_ref="nonexistent-rev-deadbeef", env={}
         )
     ] == ["git_diff_failed"]
+
+    def _rev_ok_diff_fail(_root: Path, args: list[str]) -> bytes | None:
+        return f"{base_sha}\n".encode() if args[0] == "rev-parse" else None
+
+    with monkeypatch.context() as mp:
+        mp.setattr(prov_mod, "_run_git_bytes", _rev_ok_diff_fail)
+        assert [
+            i.code
+            for i in validate_source_provenance(repo, now_utc=start_2027, base_ref=base_sha, env={})
+        ] == ["git_diff_failed"]
+
     broken = _copy_repo(tmp_path / "broken_git")
     (broken / ".git").write_text("gitdir: /nonexistent/broken/gitdir\n", encoding="utf-8")
     assert [i.code for i in validate_source_provenance(broken, env={})] == ["git_status_failed"]

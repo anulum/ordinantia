@@ -1256,14 +1256,30 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
     assert "https://github.com/anulum/alpha-quantum/blob/main/COMPLIANCE.md" in md_en
     assert "https://github.com/anulum/beta-core/blob/main/PRACTICES.md" in md_en
 
-    # P4: Verify Japanese has zero conformance overclaim (準拠), Slovak distinguishes Conforms,
-    # and singular grammar holds for 1-of-117 in EN/SK/DE.
+    # P4 & P12-INT-01..04: Verify em-dash ban, 5-locale R36 attribution, clean public titles,
+    # Japanese neutral terminology (no 準拠), and Slovak z/zo vocalisation + singular grammar.
     assert "採用しているエンジニアリング実践と標準" in by_locale["ja"]
     assert "準拠" not in by_locale["ja"]
     assert "Spĺňa (certifikované alebo testované na zhodu)" in by_locale["sk"]
-    assert "1 z 117 verejných repozitárov spúšťa fuzzingové testy." in by_locale["sk"]
-    assert "2 z 117 verejných repozitárov dokončili úplnú adopciu" in by_locale["sk"]
+    assert "1 zo 117 verejných repozitárov spúšťa fuzzingové testy." in by_locale["sk"]
+    assert "2 zo 117 verejných repozitárov dokončili úplnú adopciu" in by_locale["sk"]
+    assert "(2 zo 117)" in by_locale["sk"]
     assert "1 von 117 öffentlichen Repositories führt Fuzzing-Tests aus." in by_locale["de"]
+    assert "- `alpha-quantum`: [COMPLIANCE.md]" in md_en
+    assert "Miroslav Šotek (ANULUM)" in md_en
+    assert "owner's in-house" not in md_en
+    assert "`reuse-3.3-spdx`" not in md_en
+    assert "REUSE Specification 3.3" in md_en
+    assert "Diese Repositories werden mit dem hauseigenen agentischen System" in by_locale["de"]
+    assert "Tieto repozitáre sú vyvíjané pomocou interného agentického systému" in by_locale["sk"]
+    assert "这些仓库使用 ANULUM 自主研发的智能体工程系统" in by_locale["zh"]
+    assert "これらのリポジトリは、権利保有者 Miroslav Šotek (ANULUM)" in by_locale["ja"]
+    for loc_non_en in ("de", "sk", "zh", "ja"):
+        assert "These repositories are developed" not in by_locale[loc_non_en]
+        assert "Verified engineering controls include" not in by_locale[loc_non_en]
+        assert "Miroslav Šotek (ANULUM)" in by_locale[loc_non_en]
+        assert "\u2014" not in by_locale[loc_non_en]
+    assert "\u2014" not in md_en
 
     # P2: Pin the K2 attestation gate on signed_release_provenance (R02="y" without K2 -> absent!)
     alpha_no_k2 = {**alpha, "production_k2_release_attested": False}
@@ -1275,7 +1291,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         "1 of 117 public repositories has completed full practice and standards adoption."
         in str(res_no_k2["markdown"])
     )
-    assert "1 z 117 verejných repozitárov dokončil úplnú adopciu" in str(
+    assert "1 zo 117 verejných repozitárov dokončil úplnú adopciu" in str(
         cast(dict[str, str], res_no_k2["markdown_by_locale"])["sk"]
     )
     no_k2_pids = {
@@ -1329,6 +1345,63 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
     res_conf = generate_p12_profile_aggregate([eco_conforms_only], total_public_repositories=5)
     assert "**Conforms:**" in str(res_conf["markdown"])
     assert "**Implements:**" not in str(res_conf["markdown"])
+    assert "1 z 5 verejných repozitárov dokončil úplnú adopciu" in str(
+        cast(dict[str, str], res_conf["markdown_by_locale"])["sk"]
+    )
+    assert "(1 z 5)" in str(cast(dict[str, str], res_conf["markdown_by_locale"])["sk"])
+
+    # Exercise Slovak z/zo preposition vocalisation across all magnitude tiers & sibilant ranges
+    for num, expected_prep in (
+        (0, "z"),
+        (1, "z"),
+        (2, "z"),
+        (4, "zo"),
+        (5, "z"),
+        (6, "zo"),
+        (7, "zo"),
+        (10, "z"),
+        (14, "zo"),
+        (16, "zo"),
+        (17, "zo"),
+        (25, "z"),
+        (42, "zo"),
+        (50, "z"),
+        (64, "zo"),
+        (75, "zo"),
+        (88, "z"),
+        (100, "zo"),
+        (117, "zo"),
+        (199, "zo"),
+        (250, "z"),
+        (450, "zo"),
+        (650, "zo"),
+        (750, "zo"),
+        (999, "z"),
+        (1000, "z"),
+        (1500, "z"),
+        (7000, "zo"),
+        (1_000_000, "z"),
+        (7_000_000, "zo"),
+    ):
+        assert gen_mod._slovak_z_preposition(num) == expected_prep
+
+    # Exercise build_inhouse_ai_statement locale validation and singular/plural across all 5 locales
+    with pytest.raises(ValueError, match="unsupported statement locale"):
+        build_inhouse_ai_statement([], locale="fr")
+    for loc in SUPPORTED_P12_LOCALES:
+        s_sing = build_inhouse_ai_statement(
+            [
+                {
+                    "standard_id": "reuse-3.3-spdx",
+                    "status": "implements",
+                    "evidence_sha256": _SHA_EVID,
+                }
+            ],
+            plural=False,
+            locale=loc,
+        )
+        assert "Miroslav Šotek (ANULUM)" in s_sing
+        assert "\u2014" not in s_sing
 
     eco_impl_only = _complete_profile(repository="delta-impl")
     eco_impl_only["repository_url"] = "https://github.com/anulum/delta-impl"
@@ -1461,6 +1534,26 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
             f"{res['generator_header']}\nThis standard is planned.",
             agg_core,
             expected_aggregate_sha256=agg_sha,
+        )
+    with pytest.raises(ValueError, match="forbidden U\\+2014 em dash"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\n- `alpha-quantum` \u2014 link\n",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+        )
+    with pytest.raises(ValueError, match="untranslated English R36 boilerplate"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\nThese repositories are developed...\n",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+            locale="de",
+        )
+    with pytest.raises(ValueError, match="raw registry standard_id slug"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\n- `reuse-3.3-spdx` (2 of 117)\n",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+            locale="en",
         )
     bad_conforms_core = {
         **agg_core,

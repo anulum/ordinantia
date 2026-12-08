@@ -287,20 +287,20 @@ _P12_LOCALE_TEXT: Final[dict[str, dict[str, str]]] = {
     },
     "sk": {
         "heading": "Dodržiavané postupy a normy",
-        "scope_line_one": "{adopted} z {total} verejných repozitárov dokončil úplnú "
+        "scope_line_one": "{adopted} {prep} {total} verejných repozitárov dokončil úplnú "
         "adopciu inžinierskych postupov a noriem.",
-        "scope_line_few": "{adopted} z {total} verejných repozitárov dokončili úplnú "
+        "scope_line_few": "{adopted} {prep} {total} verejných repozitárov dokončili úplnú "
         "adopciu inžinierskych postupov a noriem.",
-        "scope_line_other": "{adopted} z {total} verejných repozitárov dokončilo úplnú "
+        "scope_line_other": "{adopted} {prep} {total} verejných repozitárov dokončilo úplnú "
         "adopciu inžinierskych postupov a noriem.",
-        "practice_line": "{count} z {total} verejných repozitárov {clause}.",
+        "practice_line": "{count} {prep} {total} verejných repozitárov {clause}.",
         "practices_label": "Overené inžinierske postupy",
         "ecosystem_label": "Normy v rámci celého ekosystému",
         "domains_label": "Doménové normy",
         "conforms_label": "Spĺňa (certifikované alebo testované na zhodu)",
         "implements_label": "Implementuje",
         "aligned_label": "Zosúladené s",
-        "count_suffix": "({count} z {total})",
+        "count_suffix": "({count} {prep} {total})",
         "overview_prefix": "Úplný katalóg ekosystému:",
         "overview_link": "Prehľad noriem ekosystému",
         "adopted_repos_label": "Verejné repozitáre s plnou adopciou",
@@ -599,19 +599,152 @@ def _extract_reuse_spdx_summary(reuse_toml_text: str) -> tuple[str, ...]:
     return tuple(sorted(set(_REUSE_SPDX_RE.findall(reuse_toml_text))))
 
 
+_R36_LOCALE_TEXT: Final[dict[str, dict[str, object]]] = {
+    "en": {
+        "plural_core": (
+            "These repositories are developed with ANULUM's in-house agentic system, "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, under the accountability "
+            "of the rights holder, Miroslav Šotek (ANULUM)."
+        ),
+        "singular_core": (
+            "This repository is developed with ANULUM's in-house agentic system, "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, under the accountability "
+            "of the rights holder, Miroslav Šotek (ANULUM)."
+        ),
+        "sentence_join": " ",
+        "controls_wrapper": "Verified engineering controls include {joined}.",
+        "sep": ", ",
+        "last_sep": " and ",
+        "controls": (
+            "deterministic static analysis and verification gates",
+            "REUSE 3.3 provenance headers",
+            "cryptographically signed release attestations",
+        ),
+    },
+    "de": {
+        "plural_core": (
+            "Diese Repositories werden mit dem hauseigenen agentischen System von ANULUM, "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, unter der Verantwortung "
+            "des Rechteinhabers Miroslav Šotek (ANULUM) entwickelt."
+        ),
+        "singular_core": (
+            "Dieses Repository wird mit dem hauseigenen agentischen System von ANULUM, "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, unter der Verantwortung "
+            "des Rechteinhabers Miroslav Šotek (ANULUM) entwickelt."
+        ),
+        "sentence_join": " ",
+        "controls_wrapper": "Zu den geprüften technischen Kontrollen gehören {joined}.",
+        "sep": ", ",
+        "last_sep": " und ",
+        "controls": (
+            "deterministische statische Analyse- und Verifikationsschranken",
+            "REUSE-3.3-Herkunftsangaben",
+            "kryptografisch signierte Release-Attestierungen",
+        ),
+    },
+    "sk": {
+        "plural_core": (
+            "Tieto repozitáre sú vyvíjané pomocou interného agentického systému spoločnosti "
+            "ANULUM, AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, pod zodpovednosťou "
+            "nositeľa práv, ktorým je Miroslav Šotek (ANULUM)."
+        ),
+        "singular_core": (
+            "Tento repozitár je vyvíjaný pomocou interného agentického systému spoločnosti "
+            "ANULUM, AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS, pod zodpovednosťou "
+            "nositeľa práv, ktorým je Miroslav Šotek (ANULUM)."
+        ),
+        "sentence_join": " ",
+        "controls_wrapper": "Medzi overené inžinierske kontroly patria {joined}.",
+        "sep": ", ",
+        "last_sep": " a ",
+        "controls": (
+            "deterministická statická analýza a verifikačné brány",
+            "hlavičky pôvodu REUSE 3.3",
+            "kryptograficky podpísané atestácie vydaní",
+        ),
+    },
+    "zh": {
+        "plural_core": (
+            "这些仓库使用 ANULUM 自主研发的智能体工程系统 "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS 开发，"
+            "由权利持有人 Miroslav Šotek (ANULUM) 承担全部责任。"
+        ),
+        "singular_core": (
+            "本仓库使用 ANULUM 自主研发的智能体工程系统 "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS 开发，"
+            "由权利持有人 Miroslav Šotek (ANULUM) 承担全部责任。"
+        ),
+        "sentence_join": "",
+        "controls_wrapper": "经核验的工程控制措施包括{joined}。",
+        "sep": "、",
+        "last_sep": "以及",
+        "controls": (
+            "确定性静态分析与验证门禁",
+            "REUSE 3.3 溯源声明头",
+            "经密码学签名的发行证明",
+        ),
+    },
+    "ja": {
+        "plural_core": (
+            "これらのリポジトリは、権利保有者 Miroslav Šotek (ANULUM) の責任のもと、"
+            "ANULUM の自社開発エージェンティックシステム "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS を用いて開発されています。"
+        ),
+        "singular_core": (
+            "本リポジトリは、権利保有者 Miroslav Šotek (ANULUM) の責任のもと、"
+            "ANULUM の自社開発エージェンティックシステム "
+            "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS を用いて開発されています。"
+        ),
+        "sentence_join": "",
+        "controls_wrapper": "検証済みのエンジニアリング管理には、{joined}が含まれます。",
+        "sep": "、",
+        "last_sep": "および",
+        "controls": (
+            "決定論的な静的解析および検証ゲート",
+            "REUSE 3.3 出所ヘッダ",
+            "暗号署名済みのリリースアテステーション",
+        ),
+    },
+}
+_P12_EN_R36_BOILERPLATE: Final[tuple[str, ...]] = (
+    "These repositories are developed",
+    "This repository is developed",
+    "Verified engineering controls include",
+)
+
+
+def _slovak_z_preposition(n: int) -> str:
+    """Return vocalised Slovak preposition ``zo`` before sibilant-initial numerals, else ``z``."""
+    m = abs(n)
+    for tier in (1_000_000_000, 1_000_000, 1_000):
+        if m >= tier:
+            lead = m // tier
+            if lead == 1:
+                return "z"
+            m = lead
+            break
+    if 100 <= m <= 199 or 400 <= m <= 499 or 600 <= m <= 799:
+        return "zo"
+    if m < 100 and (m in {4, 6, 7, 14, 16, 17} or 40 <= m <= 49 or 60 <= m <= 79):
+        return "zo"
+    return "z"
+
+
 def build_inhouse_ai_statement(
     standards: Sequence[dict[str, object]],
     *,
     plural: bool = False,
     production_k2_release_attested: bool = False,
+    locale: str = "en",
 ) -> str:
-    """Build the R36 strict in-house development statement with evidence-gated control claims."""
-    subject = "These repositories are" if plural else "This repository is"
-    core = (
-        f"{subject} developed using the owner's in-house agentic engineering system "
-        "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS under the owner's full "
-        "accountability."
-    )
+    """Build the R36 strict in-house development statement localised across supported locales."""
+    if locale not in SUPPORTED_P12_LOCALES:
+        raise ValueError(
+            f"unsupported statement locale {locale!r}; expected one of {SUPPORTED_P12_LOCALES}"
+        )
+    spec = _R36_LOCALE_TEXT[locale]
+    core = str(spec["plural_core"] if plural else spec["singular_core"])
+    clause_texts = cast(tuple[str, str, str], spec["controls"])
     verified_ids = {
         str(row["standard_id"])
         for row in standards
@@ -620,15 +753,18 @@ def build_inhouse_ai_statement(
     }
     controls: list[str] = []
     if verified_ids & _GATE_IDS:
-        controls.append("deterministic static analysis and verification gates")
+        controls.append(clause_texts[0])
     if verified_ids & _REUSE_IDS:
-        controls.append("REUSE 3.3 provenance headers")
+        controls.append(clause_texts[1])
     if production_k2_release_attested and (verified_ids & _ATTESTATION_IDS):
-        controls.append("cryptographically signed release attestations")
+        controls.append(clause_texts[2])
     if not controls:
         return core
-    joined = ", ".join(controls[:-1]) + f" and {controls[-1]}" if len(controls) > 1 else controls[0]
-    return f"{core} Verified engineering controls include {joined}."
+    sep = str(spec["sep"])
+    last_sep = str(spec["last_sep"])
+    joined = sep.join(controls[:-1]) + last_sep + controls[-1] if len(controls) > 1 else controls[0]
+    wrapper = str(spec["controls_wrapper"]).format(joined=joined)
+    return f"{core}{spec['sentence_join']}{wrapper}"
 
 
 def _resolve_decision_date(
@@ -1285,22 +1421,48 @@ def validate_p12_public_output(
     *,
     expected_aggregate_sha256: str,
     internal_preview: bool = False,
+    locale: str | None = None,
 ) -> None:
-    """Enforce VAL-30 overclaim, digest binding and no-planned-status guards on P12 output."""
+    """Enforce VAL-30 overclaim, digest binding, em-dash, locale and slug guards on P12 output."""
     match = AGGREGATE_HEADER_RE.search(markdown)
     if match is None or match.group(1) != expected_aggregate_sha256:
         raise ValueError("VAL-30/P12: missing or mismatched ecosystem_aggregate digest header")
     if not internal_preview and INTERNAL_PREVIEW_MARKER in markdown:
         raise ValueError("VAL-30/P12: internal preview marker forbidden in public P12 output")
+    if "\u2014" in markdown:
+        raise ValueError("VAL-30/P12: forbidden U+2014 em dash in P12 public output")
     if _has_forbidden_public_token(markdown):
         raise ValueError("VAL-30/P12: forbidden internal ID or vendor token in P12 output")
     if _P12_PLANNED_TOKEN_RE.search(markdown):
         raise ValueError("VAL-30/P12: 'planned' status must never appear in P12 public output")
+    if (
+        locale is not None
+        and locale != "en"
+        and any(phrase in markdown for phrase in _P12_EN_R36_BOILERPLATE)
+    ):
+        raise ValueError(
+            "VAL-30/P12: non-English P12 output contains untranslated English R36 boilerplate"
+        )
     eco = cast(Mapping[str, object], aggregate_core["ecosystem_standards"])
     _validate_conforms_bucket_entries(cast(list[Mapping[str, object]], eco["conforms"]))
     domains = cast(Mapping[str, Mapping[str, object]], aggregate_core["domain_highlights"])
     for dom_buckets in domains.values():
         _validate_conforms_bucket_entries(cast(list[Mapping[str, object]], dom_buckets["conforms"]))
+    for entry in (
+        *cast(list[Mapping[str, object]], eco["conforms"]),
+        *cast(list[Mapping[str, object]], eco["implements"]),
+        *(
+            item
+            for dom_buckets in domains.values()
+            for bucket_key in ("conforms", "implements")
+            for item in cast(list[Mapping[str, object]], dom_buckets[bucket_key])
+        ),
+    ):
+        slug = f"`{entry['standard_id']}`"
+        if slug in markdown:
+            raise ValueError(
+                f"VAL-30/P12: raw registry standard_id slug {slug} forbidden in public P12 Markdown"
+            )
 
 
 def _aggregate_p12_standards(
@@ -1360,12 +1522,13 @@ def _format_standard_items(
     *,
     total_public: int,
     count_tpl: str,
+    sk_prep: str = "z",
 ) -> str:
     parts: list[str] = []
     for item in items:
         count = int(cast(int, item["repository_count"]))
-        suffix = count_tpl.format(count=count, total=total_public)
-        parts.append(f"`{item['standard_id']}` ({item['title']}) {suffix}")
+        suffix = count_tpl.format(count=count, total=total_public, prep=sk_prep)
+        parts.append(f"{item['title']} {suffix}")
     return " · ".join(parts)
 
 
@@ -1379,6 +1542,7 @@ def _render_p12_markdown_for_locale(
     tr = _P12_LOCALE_TEXT[locale]
     adopted_count = int(cast(int, aggregate_core["adopted_public_repositories"]))
     total_public = int(cast(int, aggregate_core["total_public_repositories"]))
+    sk_prep = _slovak_z_preposition(total_public)
     internal_preview = bool(aggregate_core["internal_preview"])
     eco_url = str(aggregate_core["ecosystem_standards_url"])
     practice_counts = cast(list[dict[str, object]], aggregate_core["practice_counts"])
@@ -1387,7 +1551,8 @@ def _render_p12_markdown_for_locale(
         dict[str, dict[str, list[dict[str, object]]]], aggregate_core["domain_highlights"]
     )
     repos = cast(list[dict[str, object]], aggregate_core["repositories"])
-    dev_statement = str(aggregate_core["development_statement"])
+    dev_statements = cast(Mapping[str, str], aggregate_core["development_statements"])
+    dev_statement = dev_statements[locale]
 
     lines: list[str] = [
         STANDARDS_START_MARKER,
@@ -1407,7 +1572,7 @@ def _render_p12_markdown_for_locale(
         if adopted_count == 1
         else ("scope_line_few" if adopted_count in {2, 3, 4} else "scope_line_other")
     )
-    lines.append(tr[scope_key].format(adopted=adopted_count, total=total_public))
+    lines.append(tr[scope_key].format(adopted=adopted_count, total=total_public, prep=sk_prep))
 
     if practice_counts:
         clause_map = {pid: clauses[locale] for pid, _rows, _k2, clauses in _P12_PRACTICE_SPECS}
@@ -1418,19 +1583,28 @@ def _render_p12_markdown_for_locale(
             use_singular = (count not in {2, 3, 4}) if locale == "sk" else (count == 1)
             clause = clause_map[pid][0 if use_singular else 1]
             lines.append(
-                "- " + tr["practice_line"].format(count=count, total=total_public, clause=clause)
+                "- "
+                + tr["practice_line"].format(
+                    count=count, total=total_public, prep=sk_prep, clause=clause
+                )
             )
 
     if eco_stds["conforms"] or eco_stds["implements"]:
         lines.extend(["", f"**{tr['ecosystem_label']}:**", ""])
         if eco_stds["conforms"]:
             joined = _format_standard_items(
-                eco_stds["conforms"], total_public=total_public, count_tpl=tr["count_suffix"]
+                eco_stds["conforms"],
+                total_public=total_public,
+                count_tpl=tr["count_suffix"],
+                sk_prep=sk_prep,
             )
             lines.append(f"- **{tr['conforms_label']}:** {joined}")
         if eco_stds["implements"]:
             joined = _format_standard_items(
-                eco_stds["implements"], total_public=total_public, count_tpl=tr["count_suffix"]
+                eco_stds["implements"],
+                total_public=total_public,
+                count_tpl=tr["count_suffix"],
+                sk_prep=sk_prep,
             )
             lines.append(f"- **{tr['implements_label']}:** {joined}")
 
@@ -1446,6 +1620,7 @@ def _render_p12_markdown_for_locale(
                         buckets["conforms"],
                         total_public=total_public,
                         count_tpl=tr["count_suffix"],
+                        sk_prep=sk_prep,
                     )
                 )
             if buckets["implements"]:
@@ -1455,6 +1630,7 @@ def _render_p12_markdown_for_locale(
                         buckets["implements"],
                         total_public=total_public,
                         count_tpl=tr["count_suffix"],
+                        sk_prep=sk_prep,
                     )
                 )
             lines.append(f"- **{dom_label}:** " + "; ".join(segments))
@@ -1465,7 +1641,7 @@ def _render_p12_markdown_for_locale(
         lines.extend(["", f"**{tr['adopted_repos_label']}:**", ""])
         for repo in repos:
             lines.append(
-                f"- `{repo['repository']}` — [COMPLIANCE.md]({repo['compliance_url']}) · "
+                f"- `{repo['repository']}`: [COMPLIANCE.md]({repo['compliance_url']}) · "
                 f"[PRACTICES.md]({repo['practices_url']})"
             )
 
@@ -1629,11 +1805,16 @@ def generate_p12_profile_aggregate(
     all_attested = bool(adopted_profiles) and all(
         bool(p.get("production_k2_release_attested", False)) for p in adopted_profiles
     )
-    dev_statement = build_inhouse_ai_statement(
-        adopted_standards,
-        plural=True,
-        production_k2_release_attested=all_attested,
-    )
+    dev_statements = {
+        loc: build_inhouse_ai_statement(
+            adopted_standards,
+            plural=True,
+            production_k2_release_attested=all_attested,
+            locale=loc,
+        )
+        for loc in SUPPORTED_P12_LOCALES
+    }
+    dev_statement = dev_statements["en"]
 
     aggregate_core: dict[str, object] = {
         "schema_version": "p12_ecosystem_aggregate.v1",
@@ -1648,6 +1829,7 @@ def generate_p12_profile_aggregate(
         "domain_highlights": dom_stds,
         "repositories": repo_rows,
         "development_statement": dev_statement,
+        "development_statements": dev_statements,
     }
     aggregate_sha256 = compute_ecosystem_aggregate_digest(aggregate_core)
     markdown_by_locale: dict[str, str] = {}
@@ -1658,6 +1840,7 @@ def generate_p12_profile_aggregate(
             aggregate_core,
             expected_aggregate_sha256=aggregate_sha256,
             internal_preview=internal_preview,
+            locale=loc,
         )
         markdown_by_locale[loc] = md
 
@@ -1756,5 +1939,6 @@ def render_p12_profile_readme_section(
         aggregate_core,
         expected_aggregate_sha256=aggregate_sha256,
         internal_preview=internal_preview,
+        locale=locale,
     )
     return prefix + block + suffix

@@ -72,7 +72,12 @@ EXCLUDED_DIRS = frozenset(
 HASH_SUFFIXES = frozenset({".py", ".yml", ".yaml", ".toml", ".ini"})
 FORBIDDEN_PUBLIC_RE = re.compile(
     r"\.coordination/|04_ARCANE_SAPIENCE/|/home/anulum|/media/anulum"
+    r"|scpn[- ]control[- ]infinity"
     r"|\b(?:comprehensive|robust|leveraging|in order to|world-class|best-in-class|etalon)\b",
+    re.IGNORECASE,
+)
+INTERNAL_PREVIEW_LEAK_RE = re.compile(
+    r"<!--\s*uwg-internal-preview:\s*do-not-publish\s*-->",
     re.IGNORECASE,
 )
 
@@ -202,6 +207,8 @@ def _detect_git_touched_paths(
     clean_base = (base_ref or "").strip()
     if in_ci and not clean_base:
         return frozenset(), (ProvenanceIssue(".", "missing_ci_base_ref"),)
+    if clean_base.startswith("-"):
+        return frozenset(), (ProvenanceIssue(".", "invalid_base_ref"),)
     if not (root / ".git").exists():
         if clean_base:
             return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
@@ -209,6 +216,13 @@ def _detect_git_touched_paths(
 
     touched: set[str] = set()
     if clean_base:
+        rev_out = _run_git_bytes(
+            root,
+            ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{clean_base}^{{commit}}"],
+        )
+        if rev_out is None:
+            return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
+        resolved_base = rev_out.decode("utf-8", "strict").strip()
         diff_out = _run_git_bytes(
             root,
             [
@@ -217,7 +231,7 @@ def _detect_git_touched_paths(
                 "-z",
                 "--no-renames",
                 "--diff-filter=AM",
-                f"{clean_base}...HEAD",
+                f"{resolved_base}...HEAD",
             ],
         )
         if diff_out is None:
@@ -290,13 +304,18 @@ def validate_source_provenance(
         if header_year is not None and rel in touched and header_year < active_year:
             issues.append(ProvenanceIssue(rel, "stale_header_year"))
         # Skip self-definition lines inside check_source_provenance.py / tests
-        if rel not in {
-            ".gitignore",
-            "LICENSE",
-            "tools/check_source_provenance.py",
-            "tools/check_commit_message.py",
-            "tests/test_repository_gates.py",
-        } and FORBIDDEN_PUBLIC_RE.search(text):
+        is_preview_leak = path.suffix != ".py" and INTERNAL_PREVIEW_LEAK_RE.search(text) is not None
+        if is_preview_leak or (
+            rel
+            not in {
+                ".gitignore",
+                "LICENSE",
+                "tools/check_source_provenance.py",
+                "tools/check_commit_message.py",
+                "tests/test_repository_gates.py",
+            }
+            and FORBIDDEN_PUBLIC_RE.search(text)
+        ):
             issues.append(ProvenanceIssue(rel, "forbidden_public_text"))
     return tuple(issues)
 

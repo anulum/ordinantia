@@ -89,6 +89,24 @@ FORBIDDEN_NAMES = frozenset(
         "KIMI.md",
     }
 )
+EXCLUDED_WALK_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".tool-cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "__pycache__",
+        "site",
+        "dist",
+        "build",
+    }
+)
+FORBIDDEN_WORKGRAPH_DIRS = frozenset({"work.git", "uwg_runtime"})
+FORBIDDEN_WORKGRAPH_SUFFIXES = frozenset(
+    {".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".db"}
+)
 
 
 @dataclass(frozen=True)
@@ -132,6 +150,16 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
     for forbidden in sorted(FORBIDDEN_NAMES):
         if (root / forbidden).exists():
             issues.append(MetadataIssue(forbidden, "forbidden_path_present"))
+    for path in sorted(root.rglob("*")):
+        rel_parts = path.relative_to(root).parts
+        if any(part in EXCLUDED_WALK_DIRS for part in rel_parts):
+            continue
+        if path.name in FORBIDDEN_WORKGRAPH_DIRS or (
+            path.is_file() and path.suffix.lower() in FORBIDDEN_WORKGRAPH_SUFFIXES
+        ):
+            issues.append(
+                MetadataIssue(path.relative_to(root).as_posix(), "forbidden_workgraph_store")
+            )
 
     pyproject_path = root / "pyproject.toml"
     version = ""

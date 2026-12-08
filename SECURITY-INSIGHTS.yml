@@ -6,29 +6,44 @@
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — OpenSSF Security Insights metadata
 header:
-  schema-version: 2.0.0
-  last-updated: "2026-12-07"
-  last-reviewed: "2026-12-07"
-  project-url: https://github.com/anulum/ordinantia
+  schema-version: '2.2.0'
+  last-updated: '2026-12-08'
+  last-reviewed: '2026-12-08'
+  url: https://github.com/anulum/ordinantia/blob/main/SECURITY-INSIGHTS.yml
 project:
   name: Ordinantia
   homepage: https://github.com/anulum/ordinantia
   administrators:
     - name: Miroslav Šotek
       email: protoscience@anulum.li
+      primary: true
+  repositories:
+    - name: ordinantia
+      url: https://github.com/anulum/ordinantia
+      comment: Primary repository for Ordinantia schemas, validators, and generators.
+  vulnerability-reporting:
+    reports-accepted: true
+    bug-bounty-available: false
+    policy: https://github.com/anulum/ordinantia/blob/main/SECURITY.md
+    comment: Report vulnerabilities privately via GitHub Security Advisories or email.
+    contact:
+      name: Miroslav Šotek
+      email: protoscience@anulum.li
+      primary: true
 repository:
   url: https://github.com/anulum/ordinantia
   status: active
-  accepts-automated-pull-requests: false
+  accepts-change-request: true
+  accepts-automated-change-request: false
   bug-fixes-only: false
+  core-team:
+    - name: Miroslav Šotek
+      email: protoscience@anulum.li
+      primary: true
   license:
     expression: AGPL-3.0-or-later
     url: https://github.com/anulum/ordinantia/blob/main/LICENSE
   security:
-    policy:
-      url: https://github.com/anulum/ordinantia/blob/main/SECURITY.md
-vulnerability-reporting:
-  reports-accepted: true
-  bug-bounty-available: false
-  contact:
-    email: protoscience@anulum.li
+    assessments:
+      self:
+        comment: Threat model and data boundary self-assessment maintained in docs/THREAT_MODEL.md.
