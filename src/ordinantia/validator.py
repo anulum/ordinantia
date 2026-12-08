@@ -117,6 +117,13 @@ _VENDOR_LEAK_RE = re.compile(
 _LOCK_HEADER_RE = re.compile(
     r"<!--\s*uwg-generated:\s*effective_profile_lock=sha256:([0-9a-f]{64})\s*-->"
 )
+_AGGREGATE_HEADER_RE = re.compile(
+    r"<!--\s*uwg-generated:\s*ecosystem_aggregate=sha256:([0-9a-f]{64})\s*-->"
+)
+_README_PLANNED_RE = re.compile(
+    r"(?:—\s*`planned`|\bstatus:\s*`?planned`?\b|\bplanned\b)",
+    re.IGNORECASE,
+)
 _MD_BADGE_RE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)")
 _THIRD_PARTY_VERIFIER_BADGE_RE = re.compile(
     r"^https?://(?:"
@@ -725,6 +732,32 @@ def validate_work_bundle(
                         "generated surface EffectiveProfileLock mismatch or hand edit",
                     )
                 )
+        expected_agg = pub.get("expected_aggregate_sha256")
+        if is_public and isinstance(expected_agg, str) and expected_agg:
+            m_agg = _AGGREGATE_HEADER_RE.search(content)
+            if m_agg is None or m_agg.group(1) != expected_agg:
+                findings.append(
+                    ValidationFinding(
+                        "VAL-30",
+                        surface,
+                        "generated surface ecosystem_aggregate mismatch or hand edit",
+                    )
+                )
+        if (
+            is_public
+            and (
+                (isinstance(expected_agg, str) and bool(expected_agg))
+                or surface in {"README.md", "PROFILE_README.md"}
+            )
+            and _README_PLANNED_RE.search(content)
+        ):
+            findings.append(
+                ValidationFinding(
+                    "VAL-30",
+                    surface,
+                    "planned status forbidden on README or profile public surface",
+                )
+            )
         if is_public:
             for alt_text, badge_url in _MD_BADGE_RE.findall(content):
                 if _THIRD_PARTY_VERIFIER_BADGE_RE.match(badge_url):

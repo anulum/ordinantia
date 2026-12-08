@@ -47,6 +47,7 @@ from ordinantia.standard_packs import (
     DECISION_RECORD_RE,
     ED25519_ALGORITHM,
     PackSigner,
+    load_standards_registry,
     sealed_owner_decision_dates,
     validate_pack_licence,
 )
@@ -63,6 +64,338 @@ LOGO_END_MARKER: Final = "<!-- logo-block:end -->"
 LOCK_HEADER_RE: Final = re.compile(
     r"<!--\s*uwg-generated:\s*effective_profile_lock=sha256:([0-9a-f]{64})\s*-->"
 )
+AGGREGATE_HEADER_RE: Final = re.compile(
+    r"<!--\s*uwg-generated:\s*ecosystem_aggregate=sha256:([0-9a-f]{64})\s*-->"
+)
+DEFAULT_ECOSYSTEM_STANDARDS_URL: Final = "https://anulum.li/standards/"
+SUPPORTED_P12_LOCALES: Final[tuple[str, ...]] = ("en", "de", "sk", "zh", "ja")
+_P12_CONFORMS_STATUSES: Final[frozenset[str]] = frozenset({"certified", "conformance-tested"})
+_P12_TDM_HEADING_RE: Final = re.compile(
+    r"^(#{1,6})\s+[^\n]*(?:text[- ]and[- ]data[- ]mining|\bTDM\b|scraping"
+    r"|text-?\s+und\s+data[- ]mining|vyťažovanie\s+textov"
+    r"|文本与数据挖掘|テキスト[・および]*データマイニング)[^\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_HTTPS_URL_RE: Final = re.compile(r"^https://[^\s<>\"']+$")
+_P12_PLANNED_TOKEN_RE: Final = re.compile(r"\bplanned\b", re.IGNORECASE)
+_P12_PRACTICE_SPECS: Final[
+    tuple[tuple[str, tuple[str, ...], bool, dict[str, tuple[str, str]]], ...]
+] = (
+    (
+        "static_analysis_and_typing",
+        ("F04",),
+        False,
+        {
+            "en": (
+                "enforces strict static analysis and typing",
+                "enforce strict static analysis and typing",
+            ),
+            "de": (
+                "erzwingt strenge statische Analyse und Typprüfung",
+                "erzwingen strenge statische Analyse und Typprüfung",
+            ),
+            "sk": (
+                "vynucuje prísnu statickú analýzu a typovú kontrolu",
+                "vynucujú prísnu statickú analýzu a typovú kontrolu",
+            ),
+            "zh": (
+                "强制执行严格静态分析与类型检查",
+                "强制执行严格静态分析与类型检查",
+            ),
+            "ja": (
+                "厳格な静的解析および型検査を適用しています",
+                "厳格な静的解析および型検査を適用しています",
+            ),
+        },
+    ),
+    (
+        "reuse_provenance",
+        ("F38",),
+        False,
+        {
+            "en": (
+                "carries verified REUSE 3.3 and SPDX provenance headers",
+                "carry verified REUSE 3.3 and SPDX provenance headers",
+            ),
+            "de": (
+                "führt geprüfte REUSE-3.3- und SPDX-Herkunftsangaben",
+                "führen geprüfte REUSE-3.3- und SPDX-Herkunftsangaben",
+            ),
+            "sk": (
+                "nesie overené hlavičky pôvodu REUSE 3.3 a SPDX",
+                "nesú overené hlavičky pôvodu REUSE 3.3 a SPDX",
+            ),
+            "zh": (
+                "带有经核验的 REUSE 3.3 与 SPDX 溯源声明头",
+                "带有经核验的 REUSE 3.3 与 SPDX 溯源声明头",
+            ),
+            "ja": (
+                "検証済み REUSE 3.3 および SPDX 出所ヘッダを備えています",
+                "検証済み REUSE 3.3 および SPDX 出所ヘッダを備えています",
+            ),
+        },
+    ),
+    (
+        "pinned_ci_and_sbom",
+        ("F07", "F09"),
+        False,
+        {
+            "en": (
+                "runs pinned read-only CI with CycloneDX SBOM and OSV advisory checks",
+                "run pinned read-only CI with CycloneDX SBOM and OSV advisory checks",
+            ),
+            "de": (
+                "betreibt fest gepinnte Read-Only-CI mit CycloneDX-SBOM und OSV-Prüfung",
+                "betreiben fest gepinnte Read-Only-CI mit CycloneDX-SBOM und OSV-Prüfung",
+            ),
+            "sk": (
+                "prevádzkuje pripnutú CI iba na čítanie s CycloneDX SBOM a kontrolou OSV",
+                "prevádzkujú pripnutú CI iba na čítanie s CycloneDX SBOM a kontrolou OSV",
+            ),
+            "zh": (
+                "运行固定版本的只读 CI，并启用 CycloneDX SBOM 与 OSV 漏洞扫描",
+                "运行固定版本的只读 CI，并启用 CycloneDX SBOM 与 OSV 漏洞扫描",
+            ),
+            "ja": (
+                "固定版読み取り専用 CI と CycloneDX SBOM・OSV 検査を実行しています",
+                "固定版読み取り専用 CI と CycloneDX SBOM・OSV 検査を実行しています",
+            ),
+        },
+    ),
+    (
+        "property_testing",
+        ("C02",),
+        False,
+        {
+            "en": ("runs property-based tests", "run property-based tests"),
+            "de": (
+                "führt eigenschaftsbasierte Tests aus",
+                "führen eigenschaftsbasierte Tests aus",
+            ),
+            "sk": (
+                "spúšťa testy založené na vlastnostiach",
+                "spúšťajú testy založené na vlastnostiach",
+            ),
+            "zh": ("运行基于属性的测试", "运行基于属性的测试"),
+            "ja": (
+                "プロパティベーステストを実行しています",
+                "プロパティベーステストを実行しています",
+            ),
+        },
+    ),
+    (
+        "fuzzing",
+        ("C03",),
+        False,
+        {
+            "en": ("runs fuzz testing", "run fuzz testing"),
+            "de": ("führt Fuzzing-Tests aus", "führen Fuzzing-Tests aus"),
+            "sk": ("spúšťa fuzzingové testy", "spúšťajú fuzzingové testy"),
+            "zh": ("运行模糊测试", "运行模糊测试"),
+            "ja": ("ファジングテストを実行しています", "ファジングテストを実行しています"),
+        },
+    ),
+    (
+        "mutation_testing",
+        ("C05",),
+        False,
+        {
+            "en": ("runs mutation testing", "run mutation testing"),
+            "de": ("führt Mutationstests aus", "führen Mutationstests aus"),
+            "sk": ("spúšťa mutačné testovanie", "spúšťajú mutačné testovanie"),
+            "zh": ("运行变异测试", "运行变异测试"),
+            "ja": (
+                "ミューテーションテストを実行しています",
+                "ミューテーションテストを実行しています",
+            ),
+        },
+    ),
+    (
+        "signed_release_provenance",
+        ("R02",),
+        True,
+        {
+            "en": (
+                "publishes cryptographically signed release provenance (SLSA v1.0 / in-toto DSSE)",
+                "publish cryptographically signed release provenance (SLSA v1.0 / in-toto DSSE)",
+            ),
+            "de": (
+                "veröffentlicht kryptografisch signierte Release-Provenienz "
+                "(SLSA v1.0 / in-toto DSSE)",
+                "veröffentlichen kryptografisch signierte Release-Provenienz "
+                "(SLSA v1.0 / in-toto DSSE)",
+            ),
+            "sk": (
+                "zverejňuje kryptograficky podpísanú provenienciu vydaní "
+                "(SLSA v1.0 / in-toto DSSE)",
+                "zverejňujú kryptograficky podpísanú provenienciu vydaní "
+                "(SLSA v1.0 / in-toto DSSE)",
+            ),
+            "zh": (
+                "发布经密码学签名的发行溯源证明（SLSA v1.0 / in-toto DSSE）",
+                "发布经密码学签名的发行溯源证明（SLSA v1.0 / in-toto DSSE）",
+            ),
+            "ja": (
+                "暗号署名済みのリリース来歴（SLSA v1.0 / in-toto DSSE）を公開しています",
+                "暗号署名済みのリリース来歴（SLSA v1.0 / in-toto DSSE）を公開しています",
+            ),
+        },
+    ),
+)
+_P12_LOCALE_TEXT: Final[dict[str, dict[str, str]]] = {
+    "en": {
+        "heading": "Followed practices and standards",
+        "scope_line_one": "{adopted} of {total} public repositories has completed full "
+        "practice and standards adoption.",
+        "scope_line_few": "{adopted} of {total} public repositories have completed full "
+        "practice and standards adoption.",
+        "scope_line_other": "{adopted} of {total} public repositories have completed full "
+        "practice and standards adoption.",
+        "practice_line": "{count} of {total} public repositories {clause}.",
+        "practices_label": "Verified engineering practices",
+        "ecosystem_label": "Ecosystem-wide standards",
+        "domains_label": "Per-domain standard highlights",
+        "conforms_label": "Conforms",
+        "implements_label": "Implements",
+        "aligned_label": "Aligned with",
+        "count_suffix": "({count} of {total})",
+        "overview_prefix": "Full ecosystem catalogue:",
+        "overview_link": "Ecosystem standards overview",
+        "adopted_repos_label": "Adopted public repositories",
+        "dev_statement_label": "Development statement",
+    },
+    "de": {
+        "heading": "Befolgte Praktiken und Standards",
+        "scope_line_one": "{adopted} von {total} öffentlichen Repositories hat die vollständige "
+        "Übernahme der Praktiken und Standards abgeschlossen.",
+        "scope_line_few": "{adopted} von {total} öffentlichen Repositories haben die vollständige "
+        "Übernahme der Praktiken und Standards abgeschlossen.",
+        "scope_line_other": "{adopted} von {total} öffentlichen Repositories haben die "
+        "vollständige Übernahme der Praktiken und Standards abgeschlossen.",
+        "practice_line": "{count} von {total} öffentlichen Repositories {clause}.",
+        "practices_label": "Geprüfte Entwicklungspraktiken",
+        "ecosystem_label": "Ökosystemweite Standards",
+        "domains_label": "Bereichsspezifische Standards",
+        "conforms_label": "Konform",
+        "implements_label": "Implementiert",
+        "aligned_label": "Ausgerichtet an",
+        "count_suffix": "({count} von {total})",
+        "overview_prefix": "Vollständiger Ökosystem-Katalog:",
+        "overview_link": "Übersicht der Ökosystem-Standards",
+        "adopted_repos_label": "Vollständig übernommene öffentliche Repositories",
+        "dev_statement_label": "Entwicklungserklärung",
+    },
+    "sk": {
+        "heading": "Dodržiavané postupy a normy",
+        "scope_line_one": "{adopted} z {total} verejných repozitárov dokončil úplnú "
+        "adopciu inžinierskych postupov a noriem.",
+        "scope_line_few": "{adopted} z {total} verejných repozitárov dokončili úplnú "
+        "adopciu inžinierskych postupov a noriem.",
+        "scope_line_other": "{adopted} z {total} verejných repozitárov dokončilo úplnú "
+        "adopciu inžinierskych postupov a noriem.",
+        "practice_line": "{count} z {total} verejných repozitárov {clause}.",
+        "practices_label": "Overené inžinierske postupy",
+        "ecosystem_label": "Normy v rámci celého ekosystému",
+        "domains_label": "Doménové normy",
+        "conforms_label": "Spĺňa (certifikované alebo testované na zhodu)",
+        "implements_label": "Implementuje",
+        "aligned_label": "Zosúladené s",
+        "count_suffix": "({count} z {total})",
+        "overview_prefix": "Úplný katalóg ekosystému:",
+        "overview_link": "Prehľad noriem ekosystému",
+        "adopted_repos_label": "Verejné repozitáre s plnou adopciou",
+        "dev_statement_label": "Vyhlásenie o vývoji",
+    },
+    "zh": {
+        "heading": "遵循的工程实践与标准",
+        "scope_line_one": (
+            "{total} 个公开仓库中有 {adopted} 个已完成全部工程实践与标准的完整采用。"
+        ),
+        "scope_line_few": (
+            "{total} 个公开仓库中有 {adopted} 个已完成全部工程实践与标准的完整采用。"
+        ),
+        "scope_line_other": (
+            "{total} 个公开仓库中有 {adopted} 个已完成全部工程实践与标准的完整采用。"
+        ),
+        "practice_line": "{total} 个公开仓库中有 {count} 个{clause}。",
+        "practices_label": "已验证的工程实践",
+        "ecosystem_label": "全生态系统标准",
+        "domains_label": "各领域标准重点",
+        "conforms_label": "符合（经认证或一致性测试）",
+        "implements_label": "已实现",
+        "aligned_label": "对齐",
+        "count_suffix": "（{count}/{total}）",
+        "overview_prefix": "完整生态系统标准目录：",
+        "overview_link": "生态系统标准总览",
+        "adopted_repos_label": "已完成完整采用的公开仓库",
+        "dev_statement_label": "开发声明",
+    },
+    "ja": {
+        "heading": "採用しているエンジニアリング実践と標準",
+        "scope_line_one": "公開リポジトリ {total} 件中 {adopted} 件が実践および標準の完全導入を"
+        "完了しています。",
+        "scope_line_few": "公開リポジトリ {total} 件中 {adopted} 件が実践および標準の完全導入を"
+        "完了しています。",
+        "scope_line_other": "公開リポジトリ {total} 件中 {adopted} 件が実践および標準の完全導入を"
+        "完了しています。",
+        "practice_line": "公開リポジトリ {total} 件中 {count} 件が{clause}。",
+        "practices_label": "検証済みエンジニアリング実践",
+        "ecosystem_label": "エコシステム全体の標準",
+        "domains_label": "分野別標準ハイライト",
+        "conforms_label": "適合（認証・適合試験済み）",
+        "implements_label": "実装",
+        "aligned_label": "整合",
+        "count_suffix": "（{count}/{total}）",
+        "overview_prefix": "エコシステム全体の標準一覧：",
+        "overview_link": "エコシステム標準概要",
+        "adopted_repos_label": "完全導入済みの公開リポジトリ",
+        "dev_statement_label": "開発に関する声明",
+    },
+}
+_P12_DOMAIN_LABELS: Final[dict[str, dict[str, str]]] = {
+    "audio-wellness": {
+        "en": "Audio and wellness",
+        "de": "Audio und Wohlbefinden",
+        "sk": "Audio a bezpečnosť počúvania",
+        "zh": "音频与健康安全",
+        "ja": "オーディオ・ウェルネス",
+    },
+    "corporate-records": {
+        "en": "Corporate records",
+        "de": "Unternehmensunterlagen",
+        "sk": "Podnikové záznamy",
+        "zh": "机构记录",
+        "ja": "法人記録",
+    },
+    "neuromorphic-hardware": {
+        "en": "Neuromorphic hardware",
+        "de": "Neuromorphe Hardware",
+        "sk": "Neuromorfný hardvér",
+        "zh": "神经形态硬件",
+        "ja": "ニューロモーフィックハードウェア",
+    },
+    "nuclear-engineering": {
+        "en": "Reactor and nuclear engineering",
+        "de": "Reaktor- und Kerntechnik",
+        "sk": "Reaktorové a jadrové inžinierstvo",
+        "zh": "反应堆与核工程",
+        "ja": "原子炉・原子力工学",
+    },
+    "quantum-computing": {
+        "en": "Quantum computing",
+        "de": "Quantencomputing",
+        "sk": "Kvantové výpočty",
+        "zh": "量子计算",
+        "ja": "量子計算",
+    },
+    "web-publishing": {
+        "en": "Web publishing",
+        "de": "Web-Publikation",
+        "sk": "Webové publikovanie",
+        "zh": "网页发布",
+        "ja": "ウェブ公開",
+    },
+}
 _HEX64_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _INTERNAL_ID_RE: Final = re.compile(r"\b([A-Z]{2,8})-[1-9][0-9]*\b(?!\.)")
 _NON_ITEM_PREFIXES: Final[frozenset[str]] = frozenset(
@@ -888,3 +1221,540 @@ def generate_ecosystem_profile_aggregate(
         "provenance_root_sha256": provenance_root_sha256,
         "markdown": "\n".join(md_lines),
     }
+
+
+def compute_ecosystem_aggregate_digest(aggregate_core: dict[str, object]) -> str:
+    """Compute the deterministic RFC 8785 JCS SHA-256 ecosystem aggregate digest."""
+    return jcs_sha256(aggregate_core)
+
+
+def _format_aggregate_comment(aggregate_sha256: str) -> str:
+    return f"<!-- uwg-generated: ecosystem_aggregate=sha256:{aggregate_sha256} -->"
+
+
+def _has_forbidden_public_token(text: str) -> bool:
+    return (
+        any(m.group(1) not in _NON_ITEM_PREFIXES for m in _INTERNAL_ID_RE.finditer(text))
+        or _VENDOR_LEAK_RE.search(text) is not None
+    )
+
+
+def _validate_https_url(raw_url: object, *, field_name: str) -> str:
+    url = str(raw_url or "").strip()
+    if _HTTPS_URL_RE.fullmatch(url) is None or _has_forbidden_public_token(url):
+        raise ValueError(f"VAL-30/P12: {field_name} must be a clean https URL: {url!r}")
+    return url
+
+
+def _standards_domain_index() -> dict[str, str]:
+    registry = load_standards_registry()
+    entries = cast(list[dict[str, object]], registry["standards"])
+    return {
+        str(entry["standard_id"]): str(entry.get("scope_domain", "general")) for entry in entries
+    }
+
+
+def _resolve_repo_doc_urls(profile: Mapping[str, object]) -> tuple[str, str]:
+    repo_url = _validate_https_url(profile.get("repository_url"), field_name="repository_url")
+    branch = str(profile.get("default_branch", "main")).strip() or "main"
+    base = repo_url.rstrip("/")
+    comp = _validate_https_url(
+        profile.get("compliance_url") or f"{base}/blob/{branch}/COMPLIANCE.md",
+        field_name="compliance_url",
+    )
+    prac = _validate_https_url(
+        profile.get("practices_url") or f"{base}/blob/{branch}/PRACTICES.md",
+        field_name="practices_url",
+    )
+    return comp, prac
+
+
+def _validate_conforms_bucket_entries(entries: Sequence[Mapping[str, object]]) -> None:
+    for entry in entries:
+        statuses = {str(s) for s in cast(list[object], entry.get("statuses", []))}
+        if not statuses or not (statuses <= _P12_CONFORMS_STATUSES):
+            raise ValueError(
+                "VAL-30/P12: 'Conforms' bucket may contain only 'certified' or "
+                f"'conformance-tested' statuses (got {sorted(statuses)!r})"
+            )
+
+
+def validate_p12_public_output(
+    markdown: str,
+    aggregate_core: Mapping[str, object],
+    *,
+    expected_aggregate_sha256: str,
+    internal_preview: bool = False,
+) -> None:
+    """Enforce VAL-30 overclaim, digest binding and no-planned-status guards on P12 output."""
+    match = AGGREGATE_HEADER_RE.search(markdown)
+    if match is None or match.group(1) != expected_aggregate_sha256:
+        raise ValueError("VAL-30/P12: missing or mismatched ecosystem_aggregate digest header")
+    if not internal_preview and INTERNAL_PREVIEW_MARKER in markdown:
+        raise ValueError("VAL-30/P12: internal preview marker forbidden in public P12 output")
+    if _has_forbidden_public_token(markdown):
+        raise ValueError("VAL-30/P12: forbidden internal ID or vendor token in P12 output")
+    if _P12_PLANNED_TOKEN_RE.search(markdown):
+        raise ValueError("VAL-30/P12: 'planned' status must never appear in P12 public output")
+    eco = cast(Mapping[str, object], aggregate_core["ecosystem_standards"])
+    _validate_conforms_bucket_entries(cast(list[Mapping[str, object]], eco["conforms"]))
+    domains = cast(Mapping[str, Mapping[str, object]], aggregate_core["domain_highlights"])
+    for dom_buckets in domains.values():
+        _validate_conforms_bucket_entries(cast(list[Mapping[str, object]], dom_buckets["conforms"]))
+
+
+def _aggregate_p12_standards(
+    adopted_profiles: Sequence[Mapping[str, object]],
+    domain_index: Mapping[str, str],
+) -> tuple[dict[str, list[dict[str, object]]], dict[str, dict[str, list[dict[str, object]]]]]:
+    eco_acc: dict[str, dict[str, tuple[str, set[str], set[str]]]] = {
+        "conforms": {},
+        "implements": {},
+    }
+    dom_acc: dict[str, dict[str, dict[str, tuple[str, set[str], set[str]]]]] = {}
+
+    for prof in adopted_profiles:
+        repo = str(prof["repository"])
+        standards = cast(list[dict[str, object]], prof["standards"])
+        for row in standards:
+            std_id = str(row["standard_id"])
+            title = str(row["title"])
+            status = str(row["status"])
+            bucket = "conforms" if status in _P12_CONFORMS_STATUSES else "implements"
+            domain = str(row.get("scope_domain") or domain_index.get(std_id, "general"))
+            if domain == "general":
+                target = eco_acc[bucket]
+            else:
+                dom_buckets = dom_acc.setdefault(domain, {"conforms": {}, "implements": {}})
+                target = dom_buckets[bucket]
+            if std_id not in target:
+                target[std_id] = (title, {status}, {repo})
+            else:
+                target[std_id][1].add(status)
+                target[std_id][2].add(repo)
+
+    def _serialise(
+        acc: Mapping[str, tuple[str, set[str], set[str]]],
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "standard_id": sid,
+                "title": title,
+                "statuses": sorted(statuses),
+                "repository_count": len(repos),
+                "repositories": sorted(repos),
+            }
+            for sid, (title, statuses, repos) in sorted(acc.items())
+        ]
+
+    eco_out = {bucket: _serialise(acc) for bucket, acc in eco_acc.items()}
+    dom_out = {
+        domain: {bucket: _serialise(acc) for bucket, acc in buckets.items()}
+        for domain, buckets in sorted(dom_acc.items())
+    }
+    return eco_out, dom_out
+
+
+def _format_standard_items(
+    items: Sequence[Mapping[str, object]],
+    *,
+    total_public: int,
+    count_tpl: str,
+) -> str:
+    parts: list[str] = []
+    for item in items:
+        count = int(cast(int, item["repository_count"]))
+        suffix = count_tpl.format(count=count, total=total_public)
+        parts.append(f"`{item['standard_id']}` ({item['title']}) {suffix}")
+    return " · ".join(parts)
+
+
+def _render_p12_markdown_for_locale(
+    aggregate_core: Mapping[str, object],
+    aggregate_sha256: str,
+    locale: str,
+    *,
+    preserved_badges: Sequence[str] = (),
+) -> str:
+    tr = _P12_LOCALE_TEXT[locale]
+    adopted_count = int(cast(int, aggregate_core["adopted_public_repositories"]))
+    total_public = int(cast(int, aggregate_core["total_public_repositories"]))
+    internal_preview = bool(aggregate_core["internal_preview"])
+    eco_url = str(aggregate_core["ecosystem_standards_url"])
+    practice_counts = cast(list[dict[str, object]], aggregate_core["practice_counts"])
+    eco_stds = cast(dict[str, list[dict[str, object]]], aggregate_core["ecosystem_standards"])
+    dom_stds = cast(
+        dict[str, dict[str, list[dict[str, object]]]], aggregate_core["domain_highlights"]
+    )
+    repos = cast(list[dict[str, object]], aggregate_core["repositories"])
+    dev_statement = str(aggregate_core["development_statement"])
+
+    lines: list[str] = [
+        STANDARDS_START_MARKER,
+        f"## {tr['heading']}",
+        "",
+        _format_aggregate_comment(aggregate_sha256),
+    ]
+    if internal_preview:
+        lines.extend([INTERNAL_PREVIEW_MARKER, "", INTERNAL_PREVIEW_NOTICE])
+    lines.append("")
+    if preserved_badges:
+        lines.extend(preserved_badges)
+        lines.append("")
+
+    scope_key = (
+        "scope_line_one"
+        if adopted_count == 1
+        else ("scope_line_few" if adopted_count in {2, 3, 4} else "scope_line_other")
+    )
+    lines.append(tr[scope_key].format(adopted=adopted_count, total=total_public))
+
+    if practice_counts:
+        clause_map = {pid: clauses[locale] for pid, _rows, _k2, clauses in _P12_PRACTICE_SPECS}
+        lines.extend(["", f"**{tr['practices_label']}:**", ""])
+        for p_row in practice_counts:
+            pid = str(p_row["practice_id"])
+            count = int(cast(int, p_row["repository_count"]))
+            use_singular = (count not in {2, 3, 4}) if locale == "sk" else (count == 1)
+            clause = clause_map[pid][0 if use_singular else 1]
+            lines.append(
+                "- " + tr["practice_line"].format(count=count, total=total_public, clause=clause)
+            )
+
+    if eco_stds["conforms"] or eco_stds["implements"]:
+        lines.extend(["", f"**{tr['ecosystem_label']}:**", ""])
+        if eco_stds["conforms"]:
+            joined = _format_standard_items(
+                eco_stds["conforms"], total_public=total_public, count_tpl=tr["count_suffix"]
+            )
+            lines.append(f"- **{tr['conforms_label']}:** {joined}")
+        if eco_stds["implements"]:
+            joined = _format_standard_items(
+                eco_stds["implements"], total_public=total_public, count_tpl=tr["count_suffix"]
+            )
+            lines.append(f"- **{tr['implements_label']}:** {joined}")
+
+    if dom_stds:
+        lines.extend(["", f"**{tr['domains_label']}:**", ""])
+        for domain, buckets in dom_stds.items():
+            dom_label = _P12_DOMAIN_LABELS.get(domain, {}).get(locale, domain)
+            segments: list[str] = []
+            if buckets["conforms"]:
+                segments.append(
+                    f"{tr['conforms_label']}: "
+                    + _format_standard_items(
+                        buckets["conforms"],
+                        total_public=total_public,
+                        count_tpl=tr["count_suffix"],
+                    )
+                )
+            if buckets["implements"]:
+                segments.append(
+                    f"{tr['implements_label']}: "
+                    + _format_standard_items(
+                        buckets["implements"],
+                        total_public=total_public,
+                        count_tpl=tr["count_suffix"],
+                    )
+                )
+            lines.append(f"- **{dom_label}:** " + "; ".join(segments))
+
+    lines.extend(["", f"{tr['overview_prefix']} [{tr['overview_link']}]({eco_url})."])
+
+    if repos:
+        lines.extend(["", f"**{tr['adopted_repos_label']}:**", ""])
+        for repo in repos:
+            lines.append(
+                f"- `{repo['repository']}` — [COMPLIANCE.md]({repo['compliance_url']}) · "
+                f"[PRACTICES.md]({repo['practices_url']})"
+            )
+
+    lines.extend(["", f"**{tr['dev_statement_label']}:** {dev_statement}", STANDARDS_END_MARKER])
+    return "\n".join(lines)
+
+
+def generate_p12_profile_aggregate(
+    profiles: Sequence[Mapping[str, object]],
+    *,
+    total_public_repositories: int | None = None,
+    public_repositories: Sequence[str] | None = None,
+    ecosystem_standards_url: str = DEFAULT_ECOSYSTEM_STANDARDS_URL,
+    locale: str = "en",
+    coord_root: Path | None = None,
+    sealed_decision_dates: Mapping[str, str] | None = None,
+    internal_preview: bool = False,
+) -> dict[str, object]:
+    """Generate the Tier 0 v2 row P12 GitHub profile aggregate (JSON + 5-locale Markdown)."""
+    if locale not in SUPPORTED_P12_LOCALES:
+        raise ValueError(
+            f"unsupported P12 locale {locale!r}; expected one of {SUPPORTED_P12_LOCALES}"
+        )
+    clean_eco_url = _validate_https_url(
+        ecosystem_standards_url, field_name="ecosystem_standards_url"
+    )
+    allowed_public: set[str] | None = None
+    if public_repositories is not None:
+        allowed_public = set()
+        for raw_name in public_repositories:
+            name = str(raw_name).strip()
+            key = name.lower()
+            if not name or _has_forbidden_public_token(name) or key in allowed_public:
+                raise ValueError(
+                    "VAL-30/P12: public_repositories must list unique valid repository names"
+                )
+            allowed_public.add(key)
+        if not allowed_public:
+            raise ValueError("VAL-30/P12: public_repositories must not be empty")
+        if total_public_repositories is not None and (
+            isinstance(total_public_repositories, bool)
+            or not isinstance(total_public_repositories, int)
+            or total_public_repositories != len(allowed_public)
+        ):
+            raise ValueError(
+                "VAL-30/P12: total_public_repositories must equal len(public_repositories)"
+            )
+        total_public = len(allowed_public)
+    else:
+        if (
+            total_public_repositories is None
+            or isinstance(total_public_repositories, bool)
+            or not isinstance(total_public_repositories, int)
+            or total_public_repositories < len(profiles)
+            or total_public_repositories < 1
+        ):
+            raise ValueError(
+                "VAL-30/P12: explicit total_public_repositories (>= max(1, len(profiles))) "
+                "or public_repositories manifest is required"
+            )
+        total_public = total_public_repositories
+
+    seen_repos: set[str] = set()
+    adopted_profiles: list[dict[str, object]] = []
+    excluded_incomplete = 0
+    repo_rows: list[dict[str, object]] = []
+    adopted_standards: list[dict[str, object]] = []
+
+    for raw_prof in sorted(profiles, key=lambda p: str(p.get("repository", "")).lower()):
+        prof = dict(raw_prof)
+        repo_name = str(prof.get("repository", "")).strip()
+        if not repo_name or _has_forbidden_public_token(repo_name):
+            raise ValueError(f"VAL-30/P12: invalid repository name {repo_name!r}")
+        repo_key = repo_name.lower()
+        if repo_key in seen_repos:
+            raise ValueError(f"VAL-30/P12: duplicate repository profile {repo_name!r}")
+        seen_repos.add(repo_key)
+        if allowed_public is not None and repo_key not in allowed_public:
+            raise ValueError(
+                f"VAL-30/P12: repository {repo_name!r} is not listed in public_repositories"
+            )
+
+        access = str(prof.get("access", "public")).strip().lower()
+        if access != "public" or prof.get("is_public", True) is False:
+            raise ValueError(
+                f"VAL-30/P12: non-public repository profile {repo_name!r} cannot enter "
+                "public profile aggregate"
+            )
+
+        if check_publication_completeness(prof):
+            excluded_incomplete += 1
+            continue
+
+        standards = cast(list[dict[str, object]], prof["standards"])
+        _validate_standards_rows(standards)
+        summary_lic, _lic_lines = _format_licensing_lines(
+            prof,
+            coord_root=coord_root,
+            sealed_decision_digests=None,
+            sealed_decision_dates=sealed_decision_dates,
+        )
+        # VAL-30 cross-surface check: COMPLIANCE.md & PRACTICES.md must generate cleanly.
+        generate_compliance_md(
+            prof,
+            coord_root=coord_root,
+            sealed_decision_dates=sealed_decision_dates,
+            internal_preview=False,
+        )
+        generate_practices_md(prof, internal_preview=False)
+        comp_url, prac_url = _resolve_repo_doc_urls(prof)
+        lock_sha = compute_effective_profile_lock(prof)
+
+        adopted_profiles.append(prof)
+        adopted_standards.extend(standards)
+        repo_rows.append(
+            {
+                "repository": repo_name,
+                "licence": summary_lic,
+                "effective_profile_lock_sha256": lock_sha,
+                "compliance_url": comp_url,
+                "practices_url": prac_url,
+                "verified_standard_count": len(standards),
+            }
+        )
+
+    if not internal_preview and not adopted_profiles:
+        raise PublicationGateError(
+            (
+                f"0 of {total_public} public repositories have completed full practice adoption; "
+                "public P12 emission blocked until at least one repository is complete",
+            )
+        )
+
+    practice_counts: list[dict[str, object]] = []
+    for practice_id, req_rows, requires_k2, _clauses in _P12_PRACTICE_SPECS:
+        matched = [
+            str(prof["repository"])
+            for prof in adopted_profiles
+            if all(
+                str(cast(Mapping[str, object], prof["checker_row_statuses"]).get(r, ""))
+                .strip()
+                .lower()
+                == "y"
+                for r in req_rows
+            )
+            and (not requires_k2 or bool(prof.get("production_k2_release_attested", False)))
+        ]
+        if matched:
+            practice_counts.append(
+                {
+                    "practice_id": practice_id,
+                    "required_checker_rows": list(req_rows),
+                    "repository_count": len(matched),
+                    "total_public_repositories": total_public,
+                    "repositories": sorted(matched),
+                }
+            )
+
+    domain_index = _standards_domain_index()
+    eco_stds, dom_stds = _aggregate_p12_standards(adopted_profiles, domain_index)
+    all_attested = bool(adopted_profiles) and all(
+        bool(p.get("production_k2_release_attested", False)) for p in adopted_profiles
+    )
+    dev_statement = build_inhouse_ai_statement(
+        adopted_standards,
+        plural=True,
+        production_k2_release_attested=all_attested,
+    )
+
+    aggregate_core: dict[str, object] = {
+        "schema_version": "p12_ecosystem_aggregate.v1",
+        "internal_preview": internal_preview,
+        "publishable": not internal_preview,
+        "adopted_public_repositories": len(adopted_profiles),
+        "total_public_repositories": total_public,
+        "excluded_incomplete_public_repositories": excluded_incomplete,
+        "ecosystem_standards_url": clean_eco_url,
+        "practice_counts": practice_counts,
+        "ecosystem_standards": eco_stds,
+        "domain_highlights": dom_stds,
+        "repositories": repo_rows,
+        "development_statement": dev_statement,
+    }
+    aggregate_sha256 = compute_ecosystem_aggregate_digest(aggregate_core)
+    markdown_by_locale: dict[str, str] = {}
+    for loc in SUPPORTED_P12_LOCALES:
+        md = _render_p12_markdown_for_locale(aggregate_core, aggregate_sha256, loc)
+        validate_p12_public_output(
+            md,
+            aggregate_core,
+            expected_aggregate_sha256=aggregate_sha256,
+            internal_preview=internal_preview,
+        )
+        markdown_by_locale[loc] = md
+
+    return {
+        "schema_version": "p12_ecosystem_aggregate.v1",
+        "internal_preview": internal_preview,
+        "publishable": not internal_preview,
+        "aggregate_sha256": aggregate_sha256,
+        "generator_header": _format_aggregate_comment(aggregate_sha256),
+        "locale": locale,
+        "aggregate": aggregate_core,
+        "markdown": markdown_by_locale[locale],
+        "markdown_by_locale": markdown_by_locale,
+    }
+
+
+def render_p12_profile_readme_section(
+    readme_text: str,
+    profiles: Sequence[Mapping[str, object]],
+    *,
+    total_public_repositories: int | None = None,
+    public_repositories: Sequence[str] | None = None,
+    ecosystem_standards_url: str = DEFAULT_ECOSYSTEM_STANDARDS_URL,
+    locale: str = "en",
+    coord_root: Path | None = None,
+    sealed_decision_dates: Mapping[str, str] | None = None,
+    internal_preview: bool = False,
+) -> str:
+    """Splice the P12 section into a profile README obeying P10/P12 end order and P11 badges."""
+    result = generate_p12_profile_aggregate(
+        profiles,
+        total_public_repositories=total_public_repositories,
+        public_repositories=public_repositories,
+        ecosystem_standards_url=ecosystem_standards_url,
+        locale=locale,
+        coord_root=coord_root,
+        sealed_decision_dates=sealed_decision_dates,
+        internal_preview=internal_preview,
+    )
+    l0_hits = _find_comment_markers(readme_text, "logo-block:start")
+    l1_hits = _find_comment_markers(readme_text, "logo-block:end")
+    if len(l0_hits) != 1 or len(l1_hits) != 1 or l0_hits[0].end() > l1_hits[0].start():
+        raise ValueError(
+            "OD-5/P12: profile README must contain one "
+            "<!-- logo-block:start -->...<!-- logo-block:end --> pair"
+        )
+    l0, l1 = l0_hits[0], l1_hits[0]
+    tail = readme_text[l1.end() :].lstrip("\n\r\t ")
+    first_tdm = _P12_TDM_HEADING_RE.match(tail)
+    if first_tdm is None:
+        raise ValueError(
+            "OD-5/P12: localised TDM and scraping reservation heading must follow "
+            "<!-- logo-block:end -->"
+        )
+    level = len(first_tdm.group(1))
+    if re.search(rf"^#{{1,{level}}}\s", tail[first_tdm.end() :], re.MULTILINE):
+        raise ValueError("OD-5/P12: TDM and scraping reservation must be the last README section")
+
+    s0_hits = _find_comment_markers(readme_text, "standards:start")
+    s1_hits = _find_comment_markers(readme_text, "standards:end")
+    preserved_badges: list[str] = []
+    if s0_hits or s1_hits:
+        if (
+            len(s0_hits) != 1
+            or len(s1_hits) != 1
+            or not (s0_hits[0].end() <= s1_hits[0].start() < s1_hits[0].end() <= l0.start())
+            or readme_text[s1_hits[0].end() : l0.start()].strip()
+        ):
+            raise ValueError(
+                "OD-5/P12: malformed <!-- standards:start -->...<!-- standards:end --> pair"
+            )
+        s0, s1 = s0_hits[0], s1_hits[0]
+        preserved_badges = _extract_badge_lines(readme_text[s0.end() : s1.start()])
+        prefix = readme_text[: s0.start()]
+        suffix = readme_text[s1.end() :]
+    else:
+        heading_pattern = "|".join(re.escape(v["heading"]) for v in _P12_LOCALE_TEXT.values())
+        if re.search(rf"^##\s+(?:{heading_pattern})\b", readme_text[: l0.start()], re.MULTILINE):
+            raise ValueError(
+                "OD-5/P12: existing Followed practices heading lacks "
+                "<!-- standards:start -->...<!-- standards:end --> markers"
+            )
+        prefix = readme_text[: l0.start()].rstrip() + "\n\n"
+        suffix = "\n\n" + readme_text[l0.start() :]
+
+    aggregate_core = cast(Mapping[str, object], result["aggregate"])
+    aggregate_sha256 = str(result["aggregate_sha256"])
+    block = _render_p12_markdown_for_locale(
+        aggregate_core,
+        aggregate_sha256,
+        locale,
+        preserved_badges=preserved_badges,
+    )
+    validate_p12_public_output(
+        block,
+        aggregate_core,
+        expected_aggregate_sha256=aggregate_sha256,
+        internal_preview=internal_preview,
+    )
+    return prefix + block + suffix

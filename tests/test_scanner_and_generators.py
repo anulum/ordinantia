@@ -23,25 +23,32 @@ import pytest
 from ordinantia.cli import main
 from ordinantia.dry_run import EphemeralSigningKey
 from ordinantia.generators import (
+    AGGREGATE_HEADER_RE,
     APPROVED_DEVELOPMENT_STATEMENT,
     APPROVED_REPOSITORY_DEVELOPMENT_STATEMENT,
     BASELINE_LICENCE_STATEMENT,
+    DEFAULT_ECOSYSTEM_STANDARDS_URL,
     DSSE_PAYLOAD_TYPE_IN_TOTO,
     HYBRID_RESERVATION_SENTENCE,
     INTERNAL_PREVIEW_MARKER,
     INTERNAL_PREVIEW_NOTICE,
     PENDING_REGENERATION_MARKER,
+    SUPPORTED_P12_LOCALES,
     PublicationGateError,
     build_inhouse_ai_statement,
     check_publication_completeness,
+    compute_ecosystem_aggregate_digest,
     compute_effective_profile_lock,
     generate_compliance_md,
     generate_conformance_attestation,
     generate_discoverability_metadata,
     generate_ecosystem_profile_aggregate,
+    generate_p12_profile_aggregate,
     generate_practices_md,
     generate_public_agents_md,
+    render_p12_profile_readme_section,
     render_readme_standards_section,
+    validate_p12_public_output,
 )
 from ordinantia.scanner import resolve_git_head_row_artifacts, scan_repository_evidence
 from ordinantia.schema_validation import validate_instance
@@ -1112,3 +1119,617 @@ def test_d09_r4_publication_completeness_gate_and_approved_statement(tmp_path: P
         json.loads((pub_dir / "discoverability.json").read_text(encoding="utf-8"))["publishable"]
         is True
     )
+
+
+def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Tier 0 v2 row P12 aggregate: N-of-M scope, Conforms filter, 5 locales, VAL-30, CLI."""
+    import ordinantia.generators as gen_mod
+
+    alpha = _complete_profile(repository="alpha-quantum")
+    alpha["repository_url"] = "https://github.com/anulum/alpha-quantum"
+    alpha["checker_row_statuses"] = {
+        "C01": "y",
+        "C02": "y",
+        "C03": "y",
+        "C05": "y",
+        "F01": "y",
+        "F04": "y",
+        "F07": "y",
+        "F09": "y",
+        "F38": "y",
+        "P03": "y",
+        "R02": "y",
+    }
+    alpha["production_k2_release_attested"] = True
+    alpha["standards"] = [
+        {
+            "standard_id": "reuse-3.3-spdx",
+            "title": "FSFE REUSE Specification 3.3 and SPDX 2.3/3.0 Expressions",
+            "edition_or_version": "3.3",
+            "status": "conformance-tested",
+            "checker_rows": ["F38"],
+            "evidence_artifacts": [{"path": "reuse lint report", "sha256": _SHA_TOOL}],
+            "evidence_sha256": _SHA_TOOL,
+        },
+        {
+            "standard_id": "openssf-best-practices",
+            "title": "OpenSSF Best Practices Badge Criteria",
+            "edition_or_version": "current",
+            "status": "certified",
+            "checker_rows": ["F01", "P03"],
+            "evidence_artifacts": [{"path": "docs/openssf.json", "sha256": _SHA_ART_2}],
+            "evidence_sha256": _SHA_ART_2,
+            "practice_mapping_sha256": _SHA_MAP,
+            "achieved_badge_level": "passing",
+        },
+        {
+            "standard_id": "pep-561-typed-packages",
+            "title": "PEP 561 Distributing and Packaging Type Information",
+            "edition_or_version": "PEP 561",
+            "status": "implements",
+            "checker_rows": ["C01", "F04"],
+            "evidence_artifacts": [{"path": "pyproject.toml", "sha256": _SHA_ART_1}],
+            "evidence_sha256": _SHA_ART_1,
+        },
+        {
+            "standard_id": "ieee-p7131",
+            "title": "IEEE P7131 Quantum Computing Performance Benchmarking",
+            "edition_or_version": "draft",
+            "status": "implements",
+            "checker_rows": ["C02"],
+            "evidence_artifacts": [{"path": "docs/qbench.json", "sha256": _SHA_EVID}],
+            "evidence_sha256": _SHA_EVID,
+        },
+        {
+            "standard_id": "endf-6",
+            "title": "Evaluated Nuclear Data File Format (ENDF-6)",
+            "edition_or_version": "6",
+            "status": "conformance-tested",
+            "checker_rows": ["C03"],
+            "evidence_artifacts": [{"path": "docs/endf.json", "sha256": _SHA_EVID_2}],
+            "evidence_sha256": _SHA_EVID_2,
+        },
+    ]
+
+    beta = _complete_profile(repository="beta-core")
+    beta["repository_url"] = "https://github.com/anulum/beta-core"
+    beta["standards"] = [
+        {
+            "standard_id": "reuse-3.3-spdx",
+            "title": "FSFE REUSE Specification 3.3 and SPDX 2.3/3.0 Expressions",
+            "edition_or_version": "3.3",
+            "status": "conformance-tested",
+            "checker_rows": ["F38"],
+            "evidence_artifacts": [{"path": "reuse lint report", "sha256": _SHA_TOOL}],
+            "evidence_sha256": _SHA_TOOL,
+        },
+        {
+            "standard_id": "endf-6",
+            "title": "Evaluated Nuclear Data File Format (ENDF-6)",
+            "edition_or_version": "6",
+            "status": "implements",
+            "checker_rows": ["F07"],
+            "evidence_artifacts": [{"path": "docs/endf_beta.json", "sha256": _SHA_CHK}],
+            "evidence_sha256": _SHA_CHK,
+        },
+    ]
+
+    # Incomplete repository must never appear in P12 public claims or counts (only in M)
+    incomplete = _sample_profile(repository="halfdone-secret-gap")
+    incomplete["repository_url"] = "https://github.com/anulum/halfdone-secret-gap"
+
+    res = generate_p12_profile_aggregate(
+        [beta, incomplete, alpha],
+        total_public_repositories=117,
+        ecosystem_standards_url="https://anulum.li/standards/",
+        locale="en",
+    )
+    agg_sha = str(res["aggregate_sha256"])
+    agg_core = cast(dict[str, object], res["aggregate"])
+    md_en = str(res["markdown"])
+    by_locale = cast(dict[str, str], res["markdown_by_locale"])
+
+    assert res["publishable"] is True
+    assert res["internal_preview"] is False
+    assert agg_sha == compute_ecosystem_aggregate_digest(agg_core)
+    assert (
+        res["generator_header"] == f"<!-- uwg-generated: ecosystem_aggregate=sha256:{agg_sha} -->"
+    )
+    assert agg_core["adopted_public_repositories"] == 2
+    assert agg_core["total_public_repositories"] == 117
+    assert agg_core["excluded_incomplete_public_repositories"] == 1
+    assert (
+        "2 of 117 public repositories have completed full practice and standards adoption." in md_en
+    )
+    assert "2 of 117 public repositories enforce strict static analysis and typing." in md_en
+    assert "1 of 117 public repositories runs fuzz testing." in md_en
+    assert (
+        "1 of 117 public repositories publishes cryptographically signed release provenance"
+        in md_en
+    )
+    assert "halfdone-secret-gap" not in md_en
+    assert "planned" not in md_en.lower()
+    assert INTERNAL_PREVIEW_MARKER not in md_en
+    assert "[Ecosystem standards overview](https://anulum.li/standards/)" in md_en
+    assert "https://github.com/anulum/alpha-quantum/blob/main/COMPLIANCE.md" in md_en
+    assert "https://github.com/anulum/beta-core/blob/main/PRACTICES.md" in md_en
+
+    # P4: Verify Japanese has zero conformance overclaim (準拠), Slovak distinguishes Conforms,
+    # and singular grammar holds for 1-of-117 in EN/SK/DE.
+    assert "採用しているエンジニアリング実践と標準" in by_locale["ja"]
+    assert "準拠" not in by_locale["ja"]
+    assert "Spĺňa (certifikované alebo testované na zhodu)" in by_locale["sk"]
+    assert "1 z 117 verejných repozitárov spúšťa fuzzingové testy." in by_locale["sk"]
+    assert "2 z 117 verejných repozitárov dokončili úplnú adopciu" in by_locale["sk"]
+    assert "1 von 117 öffentlichen Repositories führt Fuzzing-Tests aus." in by_locale["de"]
+
+    # P2: Pin the K2 attestation gate on signed_release_provenance (R02="y" without K2 -> absent!)
+    alpha_no_k2 = {**alpha, "production_k2_release_attested": False}
+    res_no_k2 = generate_p12_profile_aggregate(
+        [alpha_no_k2], total_public_repositories=117, locale="en"
+    )
+    assert "signed release provenance" not in str(res_no_k2["markdown"])
+    assert (
+        "1 of 117 public repositories has completed full practice and standards adoption."
+        in str(res_no_k2["markdown"])
+    )
+    assert "1 z 117 verejných repozitárov dokončil úplnú adopciu" in str(
+        cast(dict[str, str], res_no_k2["markdown_by_locale"])["sk"]
+    )
+    no_k2_pids = {
+        str(p["practice_id"])
+        for p in cast(
+            list[dict[str, object]],
+            cast(dict[str, object], res_no_k2["aggregate"])["practice_counts"],
+        )
+    }
+    assert "signed_release_provenance" not in no_k2_pids
+
+    # Conforms lists ONLY certified & conformance-tested, never implements
+    eco_stds = cast(dict[str, list[dict[str, object]]], agg_core["ecosystem_standards"])
+    conforms_ids = {str(r["standard_id"]) for r in eco_stds["conforms"]}
+    implements_ids = {str(r["standard_id"]) for r in eco_stds["implements"]}
+    assert conforms_ids == {"openssf-best-practices", "reuse-3.3-spdx"}
+    assert implements_ids == {"pep-561-typed-packages"}
+    dom_stds = cast(dict[str, dict[str, list[dict[str, object]]]], agg_core["domain_highlights"])
+    assert set(dom_stds) == {"nuclear-engineering", "quantum-computing"}
+    assert [r["standard_id"] for r in dom_stds["nuclear-engineering"]["conforms"]] == ["endf-6"]
+    assert [r["standard_id"] for r in dom_stds["nuclear-engineering"]["implements"]] == ["endf-6"]
+    assert [r["standard_id"] for r in dom_stds["quantum-computing"]["implements"]] == ["ieee-p7131"]
+
+    # All 5 locales carry the exact same ecosystem_aggregate digest and deterministic content
+    assert tuple(sorted(by_locale)) == tuple(sorted(SUPPORTED_P12_LOCALES))
+    for loc in SUPPORTED_P12_LOCALES:
+        loc_md = by_locale[loc]
+        m = AGGREGATE_HEADER_RE.search(loc_md)
+        assert m is not None and m.group(1) == agg_sha
+        assert "halfdone-secret-gap" not in loc_md
+        assert "planned" not in loc_md.lower()
+        assert "117" in loc_md
+
+    # Exercise conforms-only / implements-only branch combinations in ecosystem & domain rendering
+    eco_conforms_only = _complete_profile(repository="gamma-conforms")
+    eco_conforms_only["repository_url"] = "https://github.com/anulum/gamma-conforms"
+    eco_conforms_only["standards"] = [
+        {
+            "standard_id": "reuse-3.3-spdx",
+            "title": "REUSE 3.3",
+            "status": "conformance-tested",
+            "evidence_sha256": _SHA_TOOL,
+        },
+        {
+            "standard_id": "endf-6",
+            "title": "ENDF-6",
+            "status": "conformance-tested",
+            "evidence_sha256": _SHA_EVID,
+        },
+    ]
+    res_conf = generate_p12_profile_aggregate([eco_conforms_only], total_public_repositories=5)
+    assert "**Conforms:**" in str(res_conf["markdown"])
+    assert "**Implements:**" not in str(res_conf["markdown"])
+
+    eco_impl_only = _complete_profile(repository="delta-impl")
+    eco_impl_only["repository_url"] = "https://github.com/anulum/delta-impl"
+    eco_impl_only["standards"] = [
+        {
+            "standard_id": "pep-561-typed-packages",
+            "title": "PEP 561",
+            "status": "implements",
+            "evidence_sha256": _SHA_ART_1,
+        }
+    ]
+    res_impl = generate_p12_profile_aggregate(
+        [eco_impl_only],
+        public_repositories=["delta-impl", "other-pub-1", "other-pub-2"],
+    )
+    assert "**Conforms:**" not in str(res_impl["markdown"])
+    assert "**Implements:**" in str(res_impl["markdown"])
+    assert cast(dict[str, object], res_impl["aggregate"])["total_public_repositories"] == 3
+    # Agreeing total_public_repositories with public_repositories succeeds
+    res_impl_both = generate_p12_profile_aggregate(
+        [eco_impl_only],
+        public_repositories=["delta-impl", "other-pub-1"],
+        total_public_repositories=2,
+    )
+    assert cast(dict[str, object], res_impl_both["aggregate"])["total_public_repositories"] == 2
+
+    # 0-of-M fails closed in public mode and emits marked preview with internal_preview=True
+    with pytest.raises(PublicationGateError, match="0 of 117 public repositories"):
+        generate_p12_profile_aggregate([incomplete], total_public_repositories=117)
+    prev_zero = generate_p12_profile_aggregate(
+        [incomplete], total_public_repositories=117, internal_preview=True
+    )
+    assert prev_zero["publishable"] is False
+    assert prev_zero["internal_preview"] is True
+    assert INTERNAL_PREVIEW_MARKER in str(prev_zero["markdown"])
+    assert "0 of 117 public repositories" in str(prev_zero["markdown"])
+    assert "halfdone-secret-gap" not in str(prev_zero["markdown"])
+
+    # P1: Missing M (no total_public_repositories and no public_repositories) is refused fail-closed
+    with pytest.raises(ValueError, match="explicit total_public_repositories"):
+        generate_p12_profile_aggregate([alpha, beta])
+    with pytest.raises(ValueError, match="public_repositories must not be empty"):
+        generate_p12_profile_aggregate([], public_repositories=[])
+    with pytest.raises(ValueError, match="unique valid repository names"):
+        generate_p12_profile_aggregate(
+            [alpha], public_repositories=["alpha-quantum", "ALPHA-QUANTUM"]
+        )
+    with pytest.raises(ValueError, match="must equal len\\(public_repositories\\)"):
+        generate_p12_profile_aggregate(
+            [alpha],
+            public_repositories=["alpha-quantum", "beta-core"],
+            total_public_repositories=5,
+        )
+    with pytest.raises(ValueError, match="not listed in public_repositories"):
+        generate_p12_profile_aggregate([alpha], public_repositories=["other-repo"])
+
+    # Fail-closed validation on bad locale, bad URL, bad M, bad repo name, duplicate & non-public
+    with pytest.raises(ValueError, match="unsupported P12 locale"):
+        generate_p12_profile_aggregate([alpha], total_public_repositories=10, locale="fr")
+    with pytest.raises(ValueError, match="ecosystem_standards_url"):
+        generate_p12_profile_aggregate(
+            [alpha],
+            total_public_repositories=10,
+            ecosystem_standards_url="http://insecure.example",
+        )
+    with pytest.raises(ValueError, match="total_public_repositories"):
+        generate_p12_profile_aggregate([alpha, beta], total_public_repositories=1)
+    with pytest.raises(ValueError, match="total_public_repositories"):
+        generate_p12_profile_aggregate([alpha], total_public_repositories=True)
+    with pytest.raises(ValueError, match="invalid repository name"):
+        generate_p12_profile_aggregate(
+            [{**alpha, "repository": "ALPHA-9"}], total_public_repositories=10
+        )
+    with pytest.raises(ValueError, match="duplicate repository profile"):
+        generate_p12_profile_aggregate(
+            [alpha, {**alpha, "repository": "ALPHA-QUANTUM"}], total_public_repositories=10
+        )
+    with pytest.raises(ValueError, match="non-public repository profile"):
+        generate_p12_profile_aggregate(
+            [{**alpha, "access": "private"}], total_public_repositories=10
+        )
+    with pytest.raises(ValueError, match="non-public repository profile"):
+        generate_p12_profile_aggregate(
+            [{**alpha, "is_public": False}], total_public_repositories=10
+        )
+    with pytest.raises(ValueError, match="repository_url"):
+        generate_p12_profile_aggregate(
+            [{**alpha, "repository_url": "http://bad.example/repo"}],
+            total_public_repositories=10,
+        )
+
+    # P3: Pin validate_p12_public_output call inside generate_p12_profile_aggregate via monkeypatch
+    def _bad_planned_renderer(
+        _core: object, sha: str, _loc: str, *, preserved_badges: object = ()
+    ) -> str:
+        return f"<!-- uwg-generated: ecosystem_aggregate=sha256:{sha} -->\n(planned: SLSA v1.0)\n"
+
+    def _bad_internal_id_renderer(
+        _core: object, sha: str, _loc: str, *, preserved_badges: object = ()
+    ) -> str:
+        return f"<!-- uwg-generated: ecosystem_aggregate=sha256:{sha} -->\nLeaked ALPHA-9 id\n"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gen_mod, "_render_p12_markdown_for_locale", _bad_planned_renderer)
+        with pytest.raises(ValueError, match="'planned' status must never appear"):
+            generate_p12_profile_aggregate([alpha], total_public_repositories=117)
+    with monkeypatch.context() as mp:
+        mp.setattr(gen_mod, "_render_p12_markdown_for_locale", _bad_internal_id_renderer)
+        with pytest.raises(ValueError, match="forbidden internal ID or vendor token"):
+            generate_p12_profile_aggregate([alpha], total_public_repositories=117)
+
+    # Direct VAL-30 validate_p12_public_output failure branches
+    with pytest.raises(ValueError, match="mismatched ecosystem_aggregate"):
+        validate_p12_public_output("# No header", agg_core, expected_aggregate_sha256=agg_sha)
+    with pytest.raises(ValueError, match="internal preview marker forbidden"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\n{INTERNAL_PREVIEW_MARKER}",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+            internal_preview=False,
+        )
+    with pytest.raises(ValueError, match="forbidden internal ID or vendor token"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\nLeaked ALPHA-9 item",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+        )
+    with pytest.raises(ValueError, match="'planned' status must never appear"):
+        validate_p12_public_output(
+            f"{res['generator_header']}\nThis standard is planned.",
+            agg_core,
+            expected_aggregate_sha256=agg_sha,
+        )
+    bad_conforms_core = {
+        **agg_core,
+        "ecosystem_standards": {
+            "conforms": [{"standard_id": "x", "statuses": ["implements"]}],
+            "implements": [],
+        },
+    }
+    with pytest.raises(ValueError, match="'Conforms' bucket"):
+        validate_p12_public_output(md_en, bad_conforms_core, expected_aggregate_sha256=agg_sha)
+
+    # VAL-30 validator integration: clean P12 passes; tampered digest or planned leak refused
+    assert (
+        validate_work_bundle(
+            {
+                "public_surfaces": [
+                    {
+                        "surface": "PROFILE_README.md",
+                        "content": md_en,
+                        "expected_aggregate_sha256": agg_sha,
+                    }
+                ]
+            }
+        )
+        == ()
+    )
+    val30_bad = validate_work_bundle(
+        {
+            "public_surfaces": [
+                {
+                    "surface": "PROFILE_README.md",
+                    "content": "# Hand-edited\n- `x` — `planned`\n",
+                    "expected_aggregate_sha256": agg_sha,
+                }
+            ]
+        }
+    )
+    val30_details = [f.detail for f in val30_bad]
+    assert any("ecosystem_aggregate mismatch" in d for d in val30_details)
+    assert any("planned status forbidden" in d for d in val30_details)
+
+    # P10/P12 localized README end-order rendering across all 5 profile READMEs + badge survival
+    tdm_by_locale = {
+        "en": "## Text and data mining reservation",
+        "de": "## Vorbehalt zum Text- und Data-Mining",
+        "sk": "## Výhrada práv na vyťažovanie textov a údajov",
+        "zh": "## 文本与数据挖掘权利保留",
+        "ja": "## テキスト・データマイニングに関する権利留保",
+    }
+    for loc, tdm_heading in tdm_by_locale.items():
+        fresh_profile_readme = (
+            f"# Profile ({loc})\n\n"
+            "<!-- logo-block:start -->\n"
+            '<p align="center"><img src="assets/anulum-logo-footer.jpg" alt="Anulum"></p>\n'
+            "<!-- logo-block:end -->\n\n"
+            f"{tdm_heading}\n\n"
+            "Reserved.\n"
+        )
+        spliced = render_p12_profile_readme_section(
+            fresh_profile_readme,
+            [alpha, beta, incomplete],
+            total_public_repositories=117,
+            ecosystem_standards_url=DEFAULT_ECOSYSTEM_STANDARDS_URL,
+            locale=loc,
+        )
+        assert f"ecosystem_aggregate=sha256:{agg_sha}" in spliced
+        assert spliced.count("<!-- standards:start -->") == 1
+        assert spliced.count("<!-- standards:end -->") == 1
+        assert spliced.index("<!-- standards:end -->") < spliced.index("<!-- logo-block:start -->")
+        assert spliced.index("<!-- logo-block:end -->") < spliced.index(tdm_heading)
+
+    # Re-render preserves existing badges inside <!-- standards:start -->...<!-- standards:end -->
+    with_badge = (
+        "# Profile\n\n"
+        "<!-- standards:start -->\n"
+        "## Followed practices and standards\n\n"
+        "[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/1/badge)]"
+        "(https://www.bestpractices.dev/projects/1)\n"
+        "<!-- standards:end -->\n\n"
+        "<!-- logo-block:start -->\n"
+        '<p align="center"><img src="assets/anulum-logo-footer.jpg" alt="Anulum"></p>\n'
+        "<!-- logo-block:end -->\n\n"
+        "## Text and data mining reservation\n\nReserved.\n"
+    )
+    rerendered = render_p12_profile_readme_section(
+        with_badge, [alpha], total_public_repositories=117
+    )
+    assert "bestpractices.dev/projects/1/badge" in rerendered
+
+    for bad_readme in (
+        "# No logo block\n\n## Text and data mining reservation\n\nReserved.\n",
+        "<!-- logo-block:start -->\nlogo\n<!-- logo-block:end -->\n\n## Appendix\n",
+        "<!-- logo-block:start -->\nlogo\n<!-- logo-block:end -->\n\n"
+        "## Text and data mining reservation\n\nReserved.\n\n## Trailing\n",
+        "<!-- standards:start -->\n## Followed practices and standards\n\n"
+        "<!-- logo-block:start -->\nlogo\n<!-- logo-block:end -->\n\n"
+        "## Text and data mining reservation\n",
+        "## Followed practices and standards\n\nUnmarkered.\n\n"
+        "<!-- logo-block:start -->\nlogo\n<!-- logo-block:end -->\n\n"
+        "## Text and data mining reservation\n",
+    ):
+        with pytest.raises(ValueError, match="OD-5/P12"):
+            render_p12_profile_readme_section(bad_readme, [alpha], total_public_repositories=117)
+
+    # CLI generate-profile-aggregate: manifest + profile, refusal on 0-of-M, bad manifest, bad args
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_text(
+        json.dumps({"total_public_repositories": 117, "profiles": [alpha, incomplete]}),
+        encoding="utf-8",
+    )
+    beta_file = tmp_path / "beta.json"
+    beta_file.write_text(json.dumps(beta), encoding="utf-8")
+    p12_out = tmp_path / "p12_out"
+    cli_ok = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--manifest",
+                str(manifest_file),
+                "--profile",
+                str(beta_file),
+                "--output-dir",
+                str(p12_out),
+                "--locale",
+                "sk",
+                "--json",
+            ],
+            stdout=cli_ok,
+        )
+        == 0
+    )
+    cli_doc = json.loads(cli_ok.getvalue())
+    assert cli_doc["status"] == "ok"
+    assert cli_doc["ecosystem_aggregate_sha256"] == agg_sha
+    assert cli_doc["adopted_public_repositories"] == 2
+    assert cli_doc["total_public_repositories"] == 117
+    assert (p12_out / "p12_aggregate.json").is_file()
+    for loc in SUPPORTED_P12_LOCALES:
+        assert (p12_out / f"P12_FOLLOWED_PRACTICES.{loc}.md").is_file()
+    assert "Dodržiavané postupy a normy" in (p12_out / "P12_FOLLOWED_PRACTICES.md").read_text(
+        encoding="utf-8"
+    )
+
+    inc_file = tmp_path / "incomplete.json"
+    inc_file.write_text(json.dumps(incomplete), encoding="utf-8")
+    cli_gate_err = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--profile",
+                str(inc_file),
+                "--total-public-repositories",
+                "117",
+                "--output-dir",
+                str(tmp_path / "blocked_p12"),
+                "--json",
+            ],
+            stdout=cli_gate_err,
+        )
+        == 2
+    )
+    assert json.loads(cli_gate_err.getvalue())["gate"] == "publication_completeness"
+
+    bad_manifest = tmp_path / "bad_manifest.json"
+    bad_manifest.write_text(json.dumps({"profiles": "not-a-list"}), encoding="utf-8")
+    cli_bad_man = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--manifest",
+                str(bad_manifest),
+                "--output-dir",
+                str(tmp_path / "bad_man_out"),
+                "--json",
+            ],
+            stdout=cli_bad_man,
+        )
+        == 2
+    )
+    assert json.loads(cli_bad_man.getvalue())["status"] == "refused"
+
+    cli_bad_loc = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--profile",
+                str(beta_file),
+                "--locale",
+                "fr",
+                "--output-dir",
+                str(tmp_path / "bad_loc_out"),
+                "--json",
+            ],
+            stdout=cli_bad_loc,
+        )
+        == 2
+    )
+    assert json.loads(cli_bad_loc.getvalue())["status"] == "refused"
+
+    # Manifest without M (no total_public_repositories and no public_repositories) is refused (P1)
+    minimal_manifest = tmp_path / "minimal_manifest.json"
+    minimal_manifest.write_text(json.dumps({"profiles": [alpha]}), encoding="utf-8")
+    cli_no_m = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--manifest",
+                str(minimal_manifest),
+                "--output-dir",
+                str(tmp_path / "no_m_out"),
+                "--json",
+            ],
+            stdout=cli_no_m,
+        )
+        == 2
+    )
+    assert json.loads(cli_no_m.getvalue())["status"] == "refused"
+
+    # Manifest with public_repositories list computes M from the full public repository list
+    pub_list_manifest = tmp_path / "pub_list_manifest.json"
+    pub_list_manifest.write_text(
+        json.dumps(
+            {
+                "public_repositories": ["alpha-quantum", "beta-core", "third-public"],
+                "profiles": [alpha],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_pub_list = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--manifest",
+                str(pub_list_manifest),
+                "--output-dir",
+                str(tmp_path / "pub_list_out"),
+                "--json",
+            ],
+            stdout=cli_pub_list,
+        )
+        == 0
+    )
+    assert json.loads(cli_pub_list.getvalue())["total_public_repositories"] == 3
+
+    bad_pub_manifest = tmp_path / "bad_pub_manifest.json"
+    bad_pub_manifest.write_text(
+        json.dumps({"public_repositories": "not-a-list", "profiles": [alpha]}),
+        encoding="utf-8",
+    )
+    cli_bad_pub = io.StringIO()
+    assert (
+        main(
+            [
+                "generate-profile-aggregate",
+                "--manifest",
+                str(bad_pub_manifest),
+                "--output-dir",
+                str(tmp_path / "bad_pub_out"),
+                "--json",
+            ],
+            stdout=cli_bad_pub,
+        )
+        == 2
+    )
+    assert json.loads(cli_bad_pub.getvalue())["status"] == "refused"

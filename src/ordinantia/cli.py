@@ -224,6 +224,122 @@ def _offline_generate_surfaces(
     return 0, payload
 
 
+def _offline_generate_profile_aggregate(
+    *,
+    profile_paths: Sequence[str],
+    manifest_path: str | None,
+    total_public_repositories: int | None,
+    ecosystem_standards_url: str,
+    locale: str,
+    output_dir: Path,
+    internal_preview: bool = False,
+) -> tuple[int, dict[str, object]]:
+    """Generate the Tier 0 v2 row P12 ecosystem aggregate JSON and 5-locale Markdown."""
+    from ordinantia.generators import (
+        PublicationGateError,
+        generate_p12_profile_aggregate,
+    )
+
+    profiles: list[dict[str, object]] = []
+    manifest_total: int | None = None
+    manifest_public_repos: list[str] | None = None
+    if manifest_path:
+        raw_manifest = cast(
+            dict[str, object], json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        )
+        raw_list = raw_manifest.get("profiles", [])
+        if not isinstance(raw_list, list):
+            return 2, {
+                "command": "generate-profile-aggregate",
+                "mode": "offline",
+                "package": "ordinantia",
+                "version": __version__,
+                "status": "refused",
+                "error": "manifest 'profiles' field must be a list",
+            }
+        profiles.extend(cast(list[dict[str, object]], raw_list))
+        if "total_public_repositories" in raw_manifest:
+            manifest_total = cast(int, raw_manifest["total_public_repositories"])
+        if "public_repositories" in raw_manifest:
+            raw_pub = raw_manifest["public_repositories"]
+            if not isinstance(raw_pub, list):
+                return 2, {
+                    "command": "generate-profile-aggregate",
+                    "mode": "offline",
+                    "package": "ordinantia",
+                    "version": __version__,
+                    "status": "refused",
+                    "error": "manifest 'public_repositories' field must be a list",
+                }
+            manifest_public_repos = [str(item) for item in raw_pub]
+
+    for p_str in profile_paths:
+        profiles.append(
+            cast(dict[str, object], json.loads(Path(p_str).read_text(encoding="utf-8")))
+        )
+
+    eff_total = (
+        total_public_repositories if total_public_repositories is not None else manifest_total
+    )
+    try:
+        result = generate_p12_profile_aggregate(
+            profiles,
+            total_public_repositories=eff_total,
+            public_repositories=manifest_public_repos,
+            ecosystem_standards_url=ecosystem_standards_url,
+            locale=locale,
+            internal_preview=internal_preview,
+        )
+    except PublicationGateError as exc:
+        return 2, {
+            "command": "generate-profile-aggregate",
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "refused",
+            "gate": "publication_completeness",
+            "reasons": list(exc.reasons),
+        }
+    except ValueError as exc:
+        return 2, {
+            "command": "generate-profile-aggregate",
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "refused",
+            "error": str(exc),
+        }
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "p12_aggregate.json").write_text(
+        json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    (output_dir / "P12_FOLLOWED_PRACTICES.md").write_text(
+        str(result["markdown"]) + "\n", encoding="utf-8"
+    )
+    by_locale = cast(dict[str, str], result["markdown_by_locale"])
+    for loc, md_text in sorted(by_locale.items()):
+        (output_dir / f"P12_FOLLOWED_PRACTICES.{loc}.md").write_text(
+            md_text + "\n", encoding="utf-8"
+        )
+    agg_core = cast(dict[str, object], result["aggregate"])
+    payload: dict[str, object] = {
+        "command": "generate-profile-aggregate",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "ok",
+        "publication_mode": "internal_preview" if internal_preview else "public",
+        "ecosystem_aggregate_sha256": str(result["aggregate_sha256"]),
+        "adopted_public_repositories": agg_core["adopted_public_repositories"],
+        "total_public_repositories": agg_core["total_public_repositories"],
+        "locale": locale,
+        "output_dir": str(output_dir.resolve()),
+    }
+    return 0, payload
+
+
 def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
     """Write structured JSON or concise plain text to ``stream``."""
     if as_json:
@@ -260,6 +376,16 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _offline_generate_surfaces(
             Path(args.profile),
             Path(args.output_dir),
+            internal_preview=bool(args.internal_preview),
+        )
+    elif subcmd == "generate-profile-aggregate":
+        code, payload = _offline_generate_profile_aggregate(
+            profile_paths=list(args.profile or ()),
+            manifest_path=args.manifest,
+            total_public_repositories=args.total_public_repositories,
+            ecosystem_standards_url=str(args.ecosystem_standards_url),
+            locale=str(args.locale),
+            output_dir=Path(args.output_dir),
             internal_preview=bool(args.internal_preview),
         )
     else:
@@ -331,6 +457,46 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         help="Emit marked internal preview outputs for an incomplete repository.",
     )
     gen_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    p12_cmd = sub.add_parser(
+        "generate-profile-aggregate",
+        help="Generate Tier 0 v2 row P12 GitHub profile aggregate (JSON and 5-locale Markdown).",
+    )
+    p12_cmd.add_argument(
+        "--profile",
+        action="append",
+        default=[],
+        help="Per-repository JSON profile path (repeatable).",
+    )
+    p12_cmd.add_argument(
+        "--manifest",
+        default=None,
+        help="Optional JSON manifest with 'profiles' list and 'total_public_repositories'.",
+    )
+    p12_cmd.add_argument(
+        "--total-public-repositories",
+        type=int,
+        default=None,
+        help="Optional denominator M of public repositories in the ecosystem.",
+    )
+    p12_cmd.add_argument(
+        "--ecosystem-standards-url",
+        default="https://anulum.li/standards/",
+        help="Canonical URL of the ecosystem standards overview page.",
+    )
+    p12_cmd.add_argument(
+        "--locale",
+        default="en",
+        help="Primary Markdown locale (en, de, sk, zh, ja).",
+    )
+    p12_cmd.add_argument("--output-dir", required=True, help="Target directory for P12 artefacts.")
+    p12_cmd.add_argument(
+        "--internal-preview",
+        action="store_true",
+        default=False,
+        help="Emit marked internal preview outputs (for 0-of-M state).",
+    )
+    p12_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
 
 def add_synapse_parsers(
