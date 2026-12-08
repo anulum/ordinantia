@@ -22,10 +22,10 @@ from check_suppression_markers import validate_suppression_markers
 from check_workflow_policy import validate_workflow_policy
 
 
-def run_preflight(root: Path) -> tuple[int, dict[str, object]]:
+def run_preflight(root: Path, *, base_ref: str | None = None) -> tuple[int, dict[str, object]]:
     """Execute metadata, provenance, workflow and suppression-marker gates against ``root``."""
     meta = validate_repository_metadata(root)
-    prov = validate_source_provenance(root)
+    prov = validate_source_provenance(root, base_ref=base_ref)
     wf = validate_workflow_policy(root)
     marks, justified_count = validate_suppression_markers(root)
     checks = {
@@ -49,12 +49,17 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None) -> 
     """Run the preflight CLI."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=".", help="Repository root.")
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="Base Git revision for diff-aware provenance checks.",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON report.")
     try:
         args = parser.parse_args(list(argv) if argv is not None else None)
     except SystemExit as exc:
         return 0 if exc.code in (0, None) else 4
-    code, payload = run_preflight(Path(args.root))
+    code, payload = run_preflight(Path(args.root), base_ref=args.base)
     out = sys.stdout if stdout is None else stdout
     if args.json:
         out.write(json.dumps(payload, sort_keys=True, indent=2) + "\n")

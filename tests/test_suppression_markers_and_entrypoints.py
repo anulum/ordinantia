@@ -152,6 +152,8 @@ def test_all_tool_and_cli_main_entrypoints_via_runpy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Execute every tools/*.py and ordinantia.cli __main__ block via runpy without pragmas."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     msg_file = tmp_path / "commit_msg.txt"
     msg_file.write_text(
         "feat(core): exercise main entrypoint\n\n"

@@ -39,8 +39,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run preflight, lint, typing, reuse and tests
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          python3 -B tools/preflight.py --root . --json
+          BASE_SHA="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            BASE_SHA="HEAD~1"
+          fi
+          python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json
           ruff check src tools tests
           ruff format --check src tools tests
           mypy --strict src tools tests
