@@ -1,0 +1,15 @@
+{
+  "delegation_scope": "SYNAPSE-CHANNEL/*",
+  "dry_run": false,
+  "entries": [
+    {
+      "effective_at_utc": "2026-12-08T00:00:00Z",
+      "reason": "scheduled key rotation",
+      "revoked_scope": "SYNAPSE-CHANNEL/seat-01",
+      "revoked_stem": "gotm:key:committer_seat:e1:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "issued_at_utc": "2026-02-30T00:00:00Z",
+  "issuer_stem": "gotm:key:revocation_delegate:e1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "schema_version": "revocations.v1"
+}

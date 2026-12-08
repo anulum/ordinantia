@@ -5,7 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — JSON Schema Draft 2020-12 loader and validator
-"""Load and validate all eleven UWG v0.4 JSON Schema Draft 2020-12 contracts."""
+"""Load and validate all sixteen UWG v0.4 JSON Schema Draft 2020-12 contracts."""
 
 from __future__ import annotations
 
@@ -28,6 +28,11 @@ SCHEMA_NAMES = (
     "node_heartbeat.v1",
     "conformance_predicate.v1",
     "permit.v1",
+    "gotm_key_bundle.v1",
+    "root_trust.v1",
+    "delegation_certificate.v1",
+    "revocations.v1",
+    "hybrid_dsse.v1",
 )
 _SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
 _UTC_RFC3339_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")

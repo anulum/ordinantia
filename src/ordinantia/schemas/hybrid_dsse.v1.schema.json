@@ -1,0 +1,47 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/hybrid_dsse.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dry_run": {
+      "type": "boolean"
+    },
+    "payload": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "payloadType": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "signatures": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "keyid": {
+            "pattern": "^gotm:key:[a-z_]+:e[1-9][0-9]*:[0-9a-f]{64}:(ed25519|ml-dsa-65|ml-dsa-87|slh-dsa-shake-256f)$",
+            "type": "string"
+          },
+          "sig": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "keyid",
+          "sig"
+        ],
+        "type": "object"
+      },
+      "minItems": 2,
+      "type": "array"
+    }
+  },
+  "required": [
+    "payloadType",
+    "payload",
+    "signatures"
+  ],
+  "title": "Hybrid Post-Quantum DSSE Envelope v1",
+  "type": "object"
+}

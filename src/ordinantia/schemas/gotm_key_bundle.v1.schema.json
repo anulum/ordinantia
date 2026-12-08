@@ -1,0 +1,56 @@
+{
+  "$id": "https://anulum.li/schemas/ordinantia/gotm_key_bundle.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "algs": {
+      "items": {
+        "enum": [
+          "ed25519",
+          "ml-dsa-65",
+          "ml-dsa-87",
+          "slh-dsa-shake-256f"
+        ]
+      },
+      "minItems": 2,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "epoch": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "pubkeys": {
+      "additionalProperties": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minProperties": 2,
+      "type": "object"
+    },
+    "role": {
+      "enum": [
+        "root",
+        "group_intermediate",
+        "committer_seat",
+        "reviewer",
+        "release",
+        "rigor_gate",
+        "hub_sequencer",
+        "revocation_delegate"
+      ]
+    },
+    "schema": {
+      "const": "gotm-key-bundle.v1"
+    }
+  },
+  "required": [
+    "schema",
+    "role",
+    "epoch",
+    "algs",
+    "pubkeys"
+  ],
+  "title": "Hybrid Public Key Bundle v1",
+  "type": "object"
+}

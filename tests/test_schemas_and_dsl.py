@@ -4,8 +4,8 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — conformance tests for 11 UWG schemas, RFC 8785 JCS and RIGOR v1.1 DSL
-"""Verify all 11 Draft 2020-12 schemas, RFC 8785 JCS Appendix B vectors and RIGOR v1.1 DSL."""
+# ORDINANTIA — conformance tests for 16 UWG schemas, RFC 8785 JCS and RIGOR v1.1 DSL
+"""Verify all 16 Draft 2020-12 schemas, RFC 8785 JCS Appendix B vectors and RIGOR v1.1 DSL."""
 
 from __future__ import annotations
 
@@ -47,6 +47,11 @@ EXPECTED_NEGATIVE_ERRORS: dict[str, str] = {
     "node_heartbeat.v1": "ram_free_ratio: 1.5 is greater than the maximum of 1.0",
     "conformance_predicate.v1": "generated_at_utc: '2026-02-30T00:00:00Z' is not a 'date-time'",
     "permit.v1": "mode: 'unlimited' is not one of",
+    "gotm_key_bundle.v1": "role: 'unknown_role' is not one of",
+    "root_trust.v1": "root_stem: 'gotm:key:root:e1:1b73e560905b926d...' does not match",
+    "delegation_certificate.v1": "allowed_roles/0: 'root' is not one of",
+    "revocations.v1": "issued_at_utc: '2026-02-30T00:00:00Z' is not a 'date-time'",
+    "hybrid_dsse.v1": "signatures:",
 }
 
 
