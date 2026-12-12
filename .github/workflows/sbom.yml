@@ -24,5 +24,46 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
-      - name: Generate CycloneDX SBOM
-        run: cyclonedx-py environment --output-reproducible --output-format JSON -o .tool-cache/ordinantia.cdx.json
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+      - name: Prepare separate generator and runtime environments
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sbom-tools"
+          runtime="$RUNNER_TEMP/sbom-runtime"
+          uv venv --python 3.13 "$tools"
+          uv venv --python 3.13 "$runtime"
+          uv pip install --python "$tools/bin/python" --require-hashes -r requirements-dev.txt
+          uv pip sync --python "$runtime/bin/python" --require-hashes --only-binary :all: pylock.toml
+          uv pip check --python "$tools/bin/python"
+          uv pip check --python "$runtime/bin/python"
+      - name: Generate and validate the Python 3.13 runtime inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sbom-tools/bin"
+          mkdir -p .tool-cache
+          "$tools/cyclonedx-py" environment -E "$RUNNER_TEMP/sbom-runtime/bin/python" \
+            --pyproject pyproject.toml --mc-type library --spec-version 1.6 \
+            --output-reproducible --validate --output-format JSON -o .tool-cache/ordinantia.cdx.json
+          "$tools/python" -I - <<'PY'
+          import json
+          import tomllib
+          from pathlib import Path
+          from packaging.markers import Marker
+          from packaging.utils import canonicalize_name
+
+          bom = json.loads(Path(".tool-cache/ordinantia.cdx.json").read_bytes())
+          lock = tomllib.loads(Path("pylock.toml").read_text())
+          expected = sorted(
+              (canonicalize_name(p["name"]), p["version"]) for p in lock["packages"]
+              if "marker" not in p or Marker(p["marker"]).evaluate()
+          )
+          actual = sorted((canonicalize_name(c["name"]), c["version"]) for c in bom["components"])
+          if actual != expected:
+              raise SystemExit(f"SBOM differs from runtime lock. Expected {expected}, got {actual}")
+          print(f"Verified {len(actual)} locked runtime components")
+          PY
+          sha256sum .tool-cache/ordinantia.cdx.json
