@@ -161,6 +161,36 @@ response must fit 8,192 bytes. Invalid reviews return code 4 without a
 partial task. Recheck expiry and withdrawal before reuse. No receipt
 authorises execution. Use a new review for a changed source or audience.
 
+### Host verification for signed reviews
+
+Use the Python entry point `ordinantia.admission.admit` in an isolated
+trusted host. The offline CLI can check matching files but cannot establish
+who is connected. No CLI flag or document field supplies host identity to
+the verifier.
+
+The host provides a function returning its current `HostDecision` or
+`None` for withdrawal. Obtain the exact bound name, pinned key ID and
+operator posture from authenticated transport. Resolve the seat and
+reviewer stems, current review hash, independently trusted UTC anchor,
+expiry and canonical root and revocation digests from operator state.
+Keep a stable decision for a delivery. Any change during processing
+requires a new evaluation. The host must reject stale policy and time
+evidence and keep the decision lifetime within the review window.
+
+Pass the original input, the separate review file and `ReviewEvidence`
+containing public trust material, both delegation chains, the current
+root-signed global revocations and a reviewer envelope. The signed bytes
+are `binding_payload(decision)` under `REVIEW_TYPE`. The verifier checks
+both chains at the anchored time and refuses a decision that crosses a
+certificate expiry or scheduled withdrawal. A changed or missing decision
+withholds the result. Treat any verification error as refusal and never
+fall back to the unsigned CLI.
+
+The returned brief remains read-only. Recheck before subsequent use.
+On a shared operating system account, seat keys establish host and account
+custody only. Different logical roles alone cannot prove independent people
+or process isolation. The library does not install an identity service.
+
 ## Following obligations after a handover
 
 Run `ordinantia follow-up --bundle current.json` or

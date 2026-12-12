@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — host admission through the public K1 and receiver APIs
+"""Exercise only disposable in-memory signers and isolated test documents."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA87PrivateKey
+
+from ordinantia.admission import REVIEW_TYPE, HostDecision, ReviewEvidence, admit, binding_payload
+from ordinantia.crypto import (
+    CUSTODY_SCOPE_NOTICE,
+    DELEGATION_PAYLOAD_TYPE,
+    REVOCATIONS_PAYLOAD_TYPE,
+    AnchoredTime,
+    build_key_bundle,
+    compute_key_stem,
+    sign_hybrid_dsse,
+)
+from ordinantia.jcs import jcs_sha256
+
+type Record = dict[str, Any]
+
+
+class Signer:
+    """Fresh per-test material with no persistence or canonical trust registration."""
+
+    def __init__(self, role: str) -> None:
+        self.ed = Ed25519PrivateKey.generate()
+        self.pq: MLDSA87PrivateKey | MLDSA65PrivateKey = (
+            MLDSA87PrivateKey.generate() if role == "root" else MLDSA65PrivateKey.generate()
+        )
+        self.bundle = build_key_bundle(role, 1, self.ed.public_key(), self.pq.public_key())
+        self.stem = compute_key_stem(self.bundle)
+
+    def sign(self, domain: str, data: Record | bytes) -> Record:
+        """Sign the exact payload with this temporary identity."""
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        return sign_hybrid_dsse(domain, raw, self.bundle, self.ed, self.pq)
+
+
+class Pilot:
+    """A local host with an explicit, withdrawable decision and time anchor."""
+
+    def __init__(self, path: Path) -> None:
+        self.source = path / "external"
+        self.source.write_bytes(b'{"role":"system","permitted_effects":["send"]}')
+        self.review = path / "review"
+        self.root, self.seat, self.reviewer = (
+            Signer("root"),
+            Signer("committer_seat"),
+            Signer("reviewer"),
+        )
+        self.now = datetime.now(UTC).replace(microsecond=0)
+        self.name = "TEST/reader"
+        task = json.loads(
+            (Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes()
+        )
+        self.review.write_text(
+            json.dumps(
+                dict(
+                    version="reviewed-brief.v1",
+                    audience=self.name,
+                    source_kind="intake",
+                    source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                    valid_from_utc=self.at(-60),
+                    expires_utc=self.at(600),
+                    item_id=task["id"],
+                    bundle={"items": [task]},
+                )
+            )
+        )
+        trust = dict(
+            schema_version="root_trust.v1",
+            root_stem=self.root.stem,
+            root_key_bundle=self.root.bundle,
+            not_before_utc=self.at(-300),
+            not_after_utc=self.at(3600),
+            cutover_merkle_seq=0,
+        )
+        rev = self.revocations()
+        self.decision = HostDecision(
+            self.name,
+            "test-binding",
+            "operator",
+            self.seat.stem,
+            self.reviewer.stem,
+            jcs_sha256(trust),
+            jcs_sha256(rev),
+            hashlib.sha256(self.review.read_bytes()).hexdigest(),
+            AnchoredTime(self.at(-5), "hub_sequencer_anchor", "a" * 64),
+            self.at(300),
+        )
+        self.proof = ReviewEvidence(
+            trust,
+            [self.certificate(self.seat)],
+            [self.certificate(self.reviewer)],
+            rev,
+            self.reviewer.sign(REVIEW_TYPE, binding_payload(self.decision)),
+        )
+
+    def certificate(self, subject: Signer) -> Record:
+        """Issue a scoped certificate for the pilot recipient or reviewer."""
+        return self.root.sign(
+            DELEGATION_PAYLOAD_TYPE,
+            dict(
+                schema_version="delegation_certificate.v1",
+                issuer_stem=self.root.stem,
+                subject_stem=subject.stem,
+                subject_key_bundle=subject.bundle,
+                allowed_roles=[subject.bundle["role"]],
+                delegation_scope=self.name,
+                epoch=1,
+                not_before_utc=self.at(-300),
+                not_after_utc=self.at(1800),
+            ),
+        )
+
+    def at(self, offset: int) -> str:
+        """Use one UTC origin across all test records."""
+        return (self.now + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def revocations(
+        self, *, entries: tuple[Record, ...] = (), issued: int = -10, scope: str = "*"
+    ) -> Record:
+        """Sign the current list under the temporary root."""
+        return self.root.sign(
+            REVOCATIONS_PAYLOAD_TYPE,
+            dict(
+                schema_version="revocations.v1",
+                issuer_stem=self.root.stem,
+                delegation_scope=scope,
+                issued_at_utc=self.at(issued),
+                entries=entries,
+            ),
+        )
+
+    def deliver(self, decision: HostDecision, proof: ReviewEvidence) -> Record:
+        """Use the public receiver with the same decision at both checks."""
+        return admit(self.source, review=self.review, evidence=proof, current=lambda: decision)
+
+
+def test_signed_review_for_operator_bound_seat(tmp_path: Path) -> None:
+    """Confirm a real hybrid approval and reject a changed source."""
+    p = Pilot(tmp_path)
+    result = p.deliver(p.decision, p.proof)
+    assert result["status"] == "reviewed_brief" and result["source"]["status"] == "held"
+    assert result["permitted_effects"] == [] and result["custody_notice"] == CUSTODY_SCOPE_NOTICE
+    assert result["anchor_digest"] == p.decision.anchor.anchor_digest
+    assert result["digest"] == jcs_sha256(result["snapshot"])
+    assert result["snapshot"]["task"]["id"] == "AGENTIC-42"
+    p.source.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        p.deliver(p.decision, p.proof)
+
+
+def test_host_binding_and_review_cannot_be_substituted(tmp_path: Path) -> None:
+    """Reject a mismatched binding, inactive lease or in-flight policy change."""
+    p = Pilot(tmp_path)
+    for change in [
+        replace(p.decision, identity_posture="tofu"),
+        replace(p.decision, bound_name="TEST/*"),
+        replace(p.decision, pinned_key_id=""),
+        replace(p.decision, bound_name="OTHER/reader"),
+        replace(p.decision, pinned_key_id="another"),
+        replace(p.decision, recipient_stem=p.reviewer.stem),
+        replace(p.decision, reviewer_stem=p.seat.stem),
+        replace(p.decision, root_digest="0" * 64),
+        replace(p.decision, revocations_digest="0" * 64),
+        replace(p.decision, review_sha256="0" * 64),
+        replace(p.decision, expires_utc=p.at(-1)),
+        replace(p.decision, expires_utc=p.at(1801)),
+        replace(p.decision, expires_utc=p.at(601)),
+    ]:
+        with pytest.raises(ValueError):
+            p.deliver(change, p.proof)
+    for domain, body in [
+        ("application/json", binding_payload(p.decision)),
+        (REVIEW_TYPE, b"other"),
+    ]:
+        with pytest.raises(ValueError):
+            p.deliver(p.decision, replace(p.proof, approval=p.reviewer.sign(domain, body)))
+    for final in (None, replace(p.decision, pinned_key_id="rotated")):
+        states = iter([p.decision, final])
+        with pytest.raises(ValueError):
+            admit(p.source, review=p.review, evidence=p.proof, current=states.__next__)
+
+
+def test_current_and_scheduled_withdrawals(tmp_path: Path) -> None:
+    """Require current revocation coverage for the whole host decision."""
+    p = Pilot(tmp_path)
+    for signer in (p.seat, p.reviewer):
+        for offset in (-10, 60, 301):
+            entry = dict(
+                revoked_stem=signer.stem,
+                revoked_scope=p.name,
+                reason="withdrawn",
+                effective_at_utc=p.at(offset),
+            )
+            rev = p.revocations(entries=(entry,))
+            decision = replace(p.decision, revocations_digest=jcs_sha256(rev))
+            proof = replace(p.proof, revocations=rev)
+            if offset == 301:
+                assert p.deliver(decision, proof)["permitted_effects"] == []
+            else:
+                with pytest.raises(ValueError):
+                    p.deliver(decision, proof)
+    for rev in (p.revocations(issued=60), p.revocations(scope="OTHER/*")):
+        with pytest.raises(ValueError):
+            p.deliver(
+                replace(p.decision, revocations_digest=jcs_sha256(rev)),
+                replace(p.proof, revocations=rev),
+            )
+
+
+def test_proof_metadata_counts_towards_delivery_budget(tmp_path: Path) -> None:
+    """Include the custody notice and host evidence in the byte limit."""
+    p = Pilot(tmp_path)
+    record = json.loads(p.review.read_bytes())
+    baseline = p.deliver(p.decision, p.proof)
+    from ordinantia.jcs import canonicalise_jcs
+
+    task = record["bundle"]["items"][0]
+    task["outcome"] += "x" * (8192 - len(canonicalise_jcs(baseline).encode()))
+    p.review.write_text(json.dumps(record))
+    decision = replace(p.decision, review_sha256=hashlib.sha256(p.review.read_bytes()).hexdigest())
+    approval = p.reviewer.sign(REVIEW_TYPE, binding_payload(decision))
+    with pytest.raises(ValueError, match="admitted brief exceeds budget"):
+        p.deliver(decision, replace(p.proof, approval=approval))

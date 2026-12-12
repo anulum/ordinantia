@@ -22,6 +22,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Verify signed work reviews against operator-bound host decisions and revocations.
+
 - Route files and event batches to held receipts or separately reviewed task briefs.
 
 - Hold bounded Synapse event exports as a single receipt without forwarding payloads.
