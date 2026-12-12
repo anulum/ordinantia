@@ -17,6 +17,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Optional size-based selection between verified follow-up projections and deltas.
+
 - Incremental follow-up reports with checks for missing or rewritten history.
 
 - Offline follow-up for obligations, handovers, uncertain delivery and revision changes.

@@ -293,3 +293,39 @@ def test_missing_responsibility_cannot_become_resolution(tmp_path: Path) -> None
     data = _pending()
     data["as_of_utc"] = "2025-01-01T00:00:00Z"
     assert _run(tmp_path / "new", data, *args, code=4)["status"] == "invalid_input"
+
+
+def test_smallest_selects_complete_view_or_delta_without_losing_verification(
+    tmp_path: Path,
+) -> None:
+    """Compare both forms on a real handover, an unchanged queue and final resolution."""
+    from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+    from ordinantia.obligations import apply_queue_update
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    data = _pending()
+    prior = _run(old, data, "follow-up")
+    assert _run(new, data, "follow-up", "--smallest") == prior
+    args = ("follow-up", "--since-bundle", str(old))
+    for phase in ("unchanged", "moved", "resolved"):
+        if phase == "moved":
+            _add(data, "offer", "original", successor="next")
+            _add(data, "accept", "next")
+        if phase == "resolved":
+            _add(
+                data, "observe", "observer", operation="delivery-1", outcome="delivered", evidence=A
+            )
+            _add(data, "verify", "independent", evidence=B)
+        full = _run(new, data, "follow-up")
+        delta = _run(new, data, *args)
+        update = _run(new, data, *args, "--smallest")
+        assert delta["status"] == "delta"
+        assert update == (delta if phase == "unchanged" else full)
+        assert update == min((full, delta), key=lambda v: len(canonicalise_jcs(v).encode()))
+        assert apply_queue_update(prior, update, expected_digest=jcs_sha256(full)) == full
+        with pytest.raises(ValueError):
+            apply_queue_update(prior, update, expected_digest="0" * 64)
+    data["obligation_history"][REF]["events"][0]["evidence"] = B
+    assert _run(new, data, *args, "--smallest", code=4)["status"] == "invalid_input"
+    data["items"][0]["obligations"] = []
+    assert _run(new, data, *args, "--smallest", code=4)["status"] == "invalid_input"

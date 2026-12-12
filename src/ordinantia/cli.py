@@ -403,7 +403,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
 
                 if validate_work_bundle(prior) or validate_work_bundle(bundle):
                     raise ValueError("invalid work export")
-            payload = queue_projection(bundle, previous=prior)
+            payload = queue_projection(bundle, previous=prior, smallest=args.smallest)
             stream.write(canonicalise_jcs(payload) + "\n")
             return 0
         if args.work_command == "why":
@@ -515,6 +515,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     pending.add_argument("--bundle", required=True, type=Path)
     pending.add_argument("--since-bundle", type=Path, help="Previous complete tracked bundle.")
+    pending.add_argument(
+        "--smallest",
+        action="store_true",
+        help="After continuity checks, emit the smaller of the full projection and delta.",
+    )
     pending.add_argument("--json", action="store_true", default=True)
 
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")

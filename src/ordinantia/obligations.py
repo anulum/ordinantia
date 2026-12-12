@@ -15,7 +15,7 @@ from datetime import datetime
 from graphlib import TopologicalSorter
 from typing import cast
 
-from ordinantia.jcs import jcs_sha256
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 
 type Record = dict[str, object]
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}")
@@ -250,8 +250,10 @@ def _queue(rows: list[Record]) -> Record:
     }
 
 
-def queue_projection(bundle: Record, *, previous: Record | None = None) -> Record:
-    """Project open obligations or the changes between two complete scoped exports."""
+def queue_projection(
+    bundle: Record, *, previous: Record | None = None, smallest: bool = False
+) -> Record:
+    """Project open work, optionally choosing the smaller encoding after continuity checks."""
     rows = follow_up(bundle)
     result = _queue(rows)
     if previous is None:
@@ -264,7 +266,7 @@ def queue_projection(bundle: Record, *, previous: Record | None = None) -> Recor
         _require(
             set(cast(list[str], row["fulfils"])).issubset(cast(list[str], new[key]["fulfils"]))
         )
-    return {
+    delta: Record = {
         "command": "follow-up",
         "mode": "offline",
         "status": "delta",
@@ -275,6 +277,18 @@ def queue_projection(bundle: Record, *, previous: Record | None = None) -> Recor
         "changed": [v for k, v in new.items() if v["open"] and old.get(k) != v],
         "resolved": [k for k, v in old.items() if v["open"] and not new[k]["open"]],
     }
+    if smallest:
+        # Both wire forms use the same trailing newline. Prefer a self-contained tie.
+        return min((result, delta), key=lambda row: len(canonicalise_jcs(row).encode("utf-8")))
+    return delta
+
+
+def apply_queue_update(previous: Record, update: Record, *, expected_digest: str) -> Record:
+    """Verify either wire form against an independently supplied current queue digest."""
+    if update["status"] == "projection":
+        _require(jcs_sha256(update) == expected_digest)
+        return update
+    return apply_queue_delta(previous, update, expected_digest=expected_digest)
 
 
 def apply_queue_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:

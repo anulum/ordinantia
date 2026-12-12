@@ -121,8 +121,25 @@ removed fulfilment links and rewritten observations require fresh review.
 Use `ordinantia.obligations.apply_queue_delta` with the previous full
 projection, the delta and an independently obtained `expected_digest`
 of the current full projection. If verification fails, refresh the
-authorised snapshot. The delta reduces transport and context size.
-It still requires local processing of both inputs.
+authorised snapshot. Comparing both exports requires local processing.
+
+A small queue can cost more bytes to describe as a change than to resend.
+Use the following command when the consumer supports both formats.
+
+```sh
+ordinantia follow-up --bundle current.json --since-bundle previous.json --smallest
+```
+
+The same option is available under `synapse work follow-up`. After all
+comparison checks succeed, the shorter canonical UTF-8 response wins.
+A tie or an initial read returns a complete `projection`. Otherwise the
+status identifies either a `projection` or a `delta`. An invalid comparison
+still fails. Without this option a comparison always returns a delta.
+
+For either form, call `ordinantia.obligations.apply_queue_update` with
+the previous full queue, the received object and an independent trusted
+`expected_digest` of the current full queue. Replace the prior view only
+after successful verification. Always recheck access before delivery.
 
 ## Boundary
 
