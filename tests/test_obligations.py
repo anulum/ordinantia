@@ -247,3 +247,49 @@ def test_returning_agent_cannot_change_roles_or_reuse_an_operation() -> None:
     _add(data, "attempt", "original", operation="delivery-1")
     with pytest.raises(ValueError):
         follow_up(data)
+
+
+def test_incremental_delivery_and_stale_history(tmp_path: Path) -> None:
+    """Rebuild a queue after a handover and reject dropped or altered observations."""
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.obligations import apply_queue_delta
+
+    previous = tmp_path / "previous"
+    current = tmp_path / "current"
+    data = _pending()
+    prior = _run(previous, data, "follow-up")
+    args = ("follow-up", "--since-bundle", str(previous))
+    assert _run(current, data, *args)["changed"] == []
+    _add(data, "offer", "original", successor="next")
+    _add(data, "accept", "next")
+    moved = _run(current, data, *args)
+    full = _run(current, data, "follow-up")
+    assert apply_queue_delta(prior, moved, expected_digest=jcs_sha256(full)) == full
+    with pytest.raises(ValueError):
+        apply_queue_delta(full, moved, expected_digest=jcs_sha256(full))
+    with pytest.raises(ValueError):
+        apply_queue_delta(prior, dict(moved, changed=[]), expected_digest=jcs_sha256(full))
+    _add(data, "observe", "observer", operation="delivery-1", outcome="delivered", evidence=A)
+    _add(data, "verify", "independent", evidence=B)
+    resolved = _run(current, data, *args)
+    assert resolved["resolved"] == [REF]
+    closed = _run(current, data, "follow-up")
+    assert apply_queue_delta(prior, resolved, expected_digest=jcs_sha256(closed)) == closed
+    data["obligation_history"][REF]["events"][0]["evidence"] = B
+    assert _run(current, data, *args, code=4)["status"] == "invalid_input"
+    data["items"][0]["obligations"] = []
+    assert _run(current, data, *args, code=4)["status"] == "invalid_input"
+
+
+def test_missing_responsibility_cannot_become_resolution(tmp_path: Path) -> None:
+    """Shrinking an export must never clear a pending operation."""
+    data = _pending()
+    prev = tmp_path / "old"
+    _run(prev, data, "follow-up")
+    args = ("follow-up", "--since-bundle", str(prev))
+    data["items"][1]["fulfils"] = []
+    for part in [data, dict(data, items=[], obligation_history={})]:
+        assert _run(tmp_path / "new", part, *args, code=4)["status"] == "invalid_input"
+    data = _pending()
+    data["as_of_utc"] = "2025-01-01T00:00:00Z"
+    assert _run(tmp_path / "new", data, *args, code=4)["status"] == "invalid_input"

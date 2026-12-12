@@ -17,6 +17,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Incremental follow-up reports with checks for missing or rewritten history.
+
 - Offline follow-up for obligations, handovers, uncertain delivery and revision changes.
 - Programme completion checks resolve obligations through the work items that fulfil them.
 

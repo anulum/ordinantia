@@ -220,3 +220,73 @@ def follow_up(bundle: Record) -> list[Record]:
         rows.append(row)
     dependencies.prepare()
     return rows
+
+
+def _continuity(previous: Record, current: Record) -> None:
+    """Refuse a lost responsibility, a clock rollback or a rewritten history."""
+    _require(_instant(previous, "as_of_utc") <= _instant(current, "as_of_utc"))
+    older = cast(dict[str, Record], previous["obligation_history"])
+    newer = cast(dict[str, Record], current["obligation_history"])
+    _require(older.keys() <= newer.keys())
+    for key, before in older.items():
+        after = newer[key]
+        _require(
+            before["owner"] == after["owner"]
+            and before["initial_revision"] == after["initial_revision"]
+        )
+        history = {e["seq"]: jcs_sha256(e) for e in cast(list[Record], after["events"])}
+        for event in cast(list[Record], before["events"]):
+            _require(history.get(event["seq"]) == jcs_sha256(event))
+
+
+def _queue(rows: list[Record]) -> Record:
+    return {
+        "command": "follow-up",
+        "mode": "offline",
+        "status": "projection",
+        "permitted_effects": [],
+        "open": [row for row in rows if row["open"]],
+        "total": len(rows),
+    }
+
+
+def queue_projection(bundle: Record, *, previous: Record | None = None) -> Record:
+    """Project open obligations or the changes between two complete scoped exports."""
+    rows = follow_up(bundle)
+    result = _queue(rows)
+    if previous is None:
+        return result
+    prior = follow_up(previous)
+    _continuity(previous, bundle)
+    old = {str(row["id"]): row for row in prior}
+    new = {str(row["id"]): row for row in rows}
+    for key, row in old.items():
+        _require(
+            set(cast(list[str], row["fulfils"])).issubset(cast(list[str], new[key]["fulfils"]))
+        )
+    return {
+        "command": "follow-up",
+        "mode": "offline",
+        "status": "delta",
+        "permitted_effects": [],
+        "base": jcs_sha256(_queue(prior)),
+        "digest": jcs_sha256(result),
+        "total": len(rows),
+        "changed": [v for k, v in new.items() if v["open"] and old.get(k) != v],
+        "resolved": [k for k, v in old.items() if v["open"] and not new[k]["open"]],
+    }
+
+
+def apply_queue_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
+    """Reconstruct exactly the trusted full open queue without mutating its predecessor."""
+    _require(delta["status"] == "delta" and delta["base"] == jcs_sha256(previous))
+    _require(delta["digest"] == expected_digest)
+    index = {str(row["id"]): row for row in cast(list[Record], previous["open"])}
+    for key in cast(list[str], delta["resolved"]):
+        del index[key]
+    for row in cast(list[Record], delta["changed"]):
+        index[str(row["id"])] = row
+    result = _queue([index[key] for key in sorted(index)])
+    result["total"] = delta["total"]
+    _require(jcs_sha256(result) == expected_digest)
+    return result

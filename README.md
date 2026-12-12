@@ -113,6 +113,17 @@ Verify identity, chronology, source completeness and evidence against
 the authoritative store. Retain the history and refresh the observation
 time on each export. Without history only work coverage is evaluated.
 
+After the first handover, include `--since-bundle previous.json` to send
+only changed open rows and IDs resolved since the prior export. Both
+exports must pass validation and cover the same authorised scope with
+complete histories. Earlier timestamps, deleted responsibilities,
+removed fulfilment links and rewritten observations require fresh review.
+Use `ordinantia.obligations.apply_queue_delta` with the previous full
+projection, the delta and an independently obtained `expected_digest`
+of the current full projection. If verification fails, refresh the
+authorised snapshot. The delta reduces transport and context size.
+It still requires local processing of both inputs.
+
 ## Boundary
 
 Ordinantia owns the work-graph schemas, offline validation rules, compliance
