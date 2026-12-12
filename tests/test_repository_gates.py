@@ -454,6 +454,9 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         b"<!-- safe comment --><?pi note?><g><rect/></g>tail text</svg>"
     )
 
+    (img_repo / "docs/assets/svg_split.svg").write_bytes(
+        b"<svg><desc>Ink<!-- split -->scape 1.3</desc></svg>"
+    )
     img_issues = validate_source_provenance(img_repo)
     flagged = {(i.path, i.code) for i in img_issues}
     expected_flagged = {
@@ -505,6 +508,7 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
         "docs/assets/svg_bad_utf8.svg",
         "docs/assets/svg_latin1_decl.svg",
         "docs/assets/svg_charref_vendor.svg",
+        "docs/assets/svg_split.svg",
         "docs/assets/svg_attr_charref.svg",
         "docs/assets/svg_comment_vendor.svg",
         "docs/assets/xmp_charref_illus.xmp",
@@ -872,6 +876,38 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
         == 0
     )
     assert json.loads(out_json.getvalue())["status"] == "pass"
+
+    # A Git tree may contain links, which must never become files in the API snapshot.
+    target = (
+        subprocess.check_output(
+            ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+            input=b"__init__.py",
+        )
+        .decode()
+        .strip()
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"120000,{target},src/demo/alias.py",
+        ],
+        check=True,
+    )
+    tree = subprocess.check_output(["git", "-C", str(repo), "write-tree"], text=True).strip()
+    linked = subprocess.check_output(
+        ["git", "-C", str(repo), "commit-tree", tree, "-p", base_sha, "-m", "add source link"],
+        text=True,
+    ).strip()
+    assert check_api_breaks(repo, base=linked, package="demo") == (
+        2,
+        ("base_source_export_failed",),
+    )
+    subprocess.run(["git", "-C", str(repo), "restore", "--staged", "src/demo/alias.py"], check=True)
 
     # 2. All-zero base resolves via merge-base against default_branch
     assert check_api_breaks(repo, base="0" * 40, package="demo", default_branch="main") == (0, ())

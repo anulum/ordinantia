@@ -98,7 +98,10 @@ def _export_base_src(root: Path, commit: str, dest: Path) -> bool:
     if proc is None:
         return False
     with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
-        archive.extractall(dest, filter="data")
+        for member in archive:
+            if not (member.isdir() or member.isfile()):
+                return False
+            archive.extract(member, dest, filter="data")
     return True
 
 

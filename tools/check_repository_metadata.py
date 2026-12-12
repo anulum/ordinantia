@@ -117,7 +117,7 @@ class MetadataIssue:
     code: str
 
 
-def _load_unique_json(path: Path) -> tuple[dict[str, object] | None, str | None]:
+def _load_unique_json(path: Path) -> dict[str, object] | str:
     """Parse a JSON object while refusing duplicate keys and non-finite numbers."""
 
     def _pairs(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -135,10 +135,10 @@ def _load_unique_json(path: Path) -> tuple[dict[str, object] | None, str | None]
         raw = path.read_text(encoding="utf-8")
         parsed = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_reject_const)
     except (OSError, ValueError):
-        return None, "invalid_json"
+        return "invalid_json"
     if not isinstance(parsed, dict):
-        return None, "json_not_object"
-    return parsed, None
+        return "json_not_object"
+    return parsed
 
 
 def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
@@ -203,11 +203,10 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         (".zenodo.json", SPDX_LICENCE, False),
         ("codemeta.json", f"https://spdx.org/licenses/{SPDX_LICENCE}", True),
     ):
-        doc, err = _load_unique_json(root / rel)
-        if err is not None:
-            issues.append(MetadataIssue(rel, err))
+        doc = _load_unique_json(root / rel)
+        if isinstance(doc, str):
+            issues.append(MetadataIssue(rel, doc))
             continue
-        assert doc is not None
         if doc.get("license") != expected_lic:
             issues.append(MetadataIssue(rel, "wrong_licence"))
         if version and doc.get("version") != version:
@@ -215,11 +214,10 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         if check_repo and doc.get("codeRepository") != PUBLIC_REMOTE:
             issues.append(MetadataIssue(rel, "wrong_repository_url"))
 
-    dom, derr = _load_unique_json(root / "repository-domain.json")
-    if derr is not None:
-        issues.append(MetadataIssue("repository-domain.json", derr))
+    dom = _load_unique_json(root / "repository-domain.json")
+    if isinstance(dom, str):
+        issues.append(MetadataIssue("repository-domain.json", dom))
     else:
-        assert dom is not None
         vp = dom.get("validation_profile")
         expected_vp = {
             "id": "gotm.enterprise-repository-tier0.local-scaffold",
@@ -236,8 +234,8 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         ):
             issues.append(MetadataIssue("repository-domain.json", "descriptor_mismatch"))
 
-    schema_doc, serr = _load_unique_json(root / "schemas/repository-domain.schema.json")
-    if serr is not None or schema_doc is None or schema_doc.get("type") != "object":
+    schema_doc = _load_unique_json(root / "schemas/repository-domain.schema.json")
+    if isinstance(schema_doc, str) or schema_doc.get("type") != "object":
         issues.append(MetadataIssue("schemas/repository-domain.schema.json", "invalid_schema"))
 
     return tuple(issues)

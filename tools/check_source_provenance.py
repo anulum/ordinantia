@@ -16,7 +16,6 @@ import re
 import struct
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -24,6 +23,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, TextIO
+
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 MIN_SPDX_END_YEAR: Final[int] = 2026
 HASH_HEADER_PREFIX = (
@@ -448,23 +450,21 @@ def _extract_xml_asset_metadata_bytes(path: Path) -> bytes:
     upper = text.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
         return _FAIL_CLOSED_SENTINEL
-    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
     try:
-        root_elem = ET.fromstring(text, parser=parser)
-    except ET.ParseError:
+        root_elem = ET.fromstring(text, forbid_dtd=True)
+    except (ET.ParseError, DefusedXmlException):
         return _FAIL_CLOSED_SENTINEL
     parts: list[str] = []
     has_xmp_source = False
     for elem in root_elem.iter():
-        if isinstance(elem.tag, str):
-            parts.append(elem.tag)
-            if elem.tag == "source" or elem.tag.endswith("}source"):
+        parts.append(elem.tag)
+        if elem.tag == "source" or elem.tag.endswith("}source"):
+            has_xmp_source = True
+        for attr_k, attr_v in elem.attrib.items():
+            parts.append(attr_k)
+            parts.append(attr_v)
+            if attr_k == "source" or attr_k.endswith("}source"):
                 has_xmp_source = True
-            for attr_k, attr_v in elem.attrib.items():
-                parts.append(attr_k)
-                parts.append(attr_v)
-                if attr_k == "source" or attr_k.endswith("}source"):
-                    has_xmp_source = True
         if elem.text:
             parts.append(elem.text)
         if elem.tail:
