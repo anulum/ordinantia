@@ -32,6 +32,25 @@ dependencies on Python 3.12 and the latest compatible releases on Python
 the source has stayed unchanged. These fresh resolutions are compatibility
 checks. Release installations use the reviewed runtime lock.
 
+The Python 3.16 preview exercises the standard-library execution model
+and condition language. Full wheel support requires compatible binary
+dependencies. The condition tests compare generated interval and override
+expressions with a direct Boolean calculation after serialisation.
+
+## Recovery and mutation checks
+
+Run `python -m pytest tests/test_model_mutations.py` to check a clean model,
+each disabled guard and each source mutation. Every mutation must produce a
+trace that violates its expected invariant. The replay test compares the
+model's log transitions with the flush, apply, crash and recover rules.
+
+With the pinned Lean toolchain installed, run
+`cd specs/lean && lean -DwarningAsError=true Replay.lean`. The proof covers
+the log projection for arbitrary trace lengths, assuming fresh sequence
+numbers. The applied log is a duplicate-free prefix of the durable log.
+They coincide when the hub is online with no pending write. This result
+covers the model and makes no claim about storage hardware or a live hub.
+
 ## Standard pack interoperability
 
 The test extra installs the producer's test dependencies. The consumer reads
