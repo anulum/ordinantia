@@ -35,7 +35,13 @@ from ordinantia.crypto import (
     sign_hybrid_dsse,
 )
 from ordinantia.jcs import jcs_sha256
-from ordinantia.paired_release import Candidate, DistributionPin, PairDecision, verify_pair
+from ordinantia.paired_release import (
+    Candidate,
+    DistributionPin,
+    PairDecision,
+    verify_pair,
+    verify_rendered_pair,
+)
 
 type Record = dict[str, Any]
 
@@ -505,3 +511,78 @@ def test_wheel_metadata(tmp_path: Path) -> None:
                 other,
                 current=_fixed(PairDecision(pin, selection, "otel", "test", _sha(b""))),
             )
+
+
+def test_rendered_pair(tmp_path: Path) -> None:
+    """Require both fresh six-file renders and refuse a withdrawal during rendering."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    public, pin = _member(pilot, gate, "engine", "public")
+    private, consumer = _member(pilot, gate, "client", "private")
+    lock = (
+        f'[[packages]]\nname="engine"\nversion="1.0.0"\n'
+        f'wheels=[{{hashes={{sha256="{pin.wheel_sha256}"}}}}]\n'
+    ).encode()
+    private = replace(private, lock=lock)
+    decision = PairDecision(pin, consumer, "otel", "test", _sha(lock))
+
+    def signed_files(candidate: Candidate, selected: DistributionPin) -> dict[str, bytes]:
+        verifier = ReleaseVerifier(
+            candidate.root,
+            candidate.chain,
+            candidate.revocations,
+            lambda: selected.release,
+        )
+        _, raw = verifier(candidate.envelope)
+        return {
+            **candidate.surfaces,
+            "conformance.intoto.json": raw,
+        }
+
+    expected = {
+        pin.release.repository: signed_files(public, pin),
+        consumer.release.repository: signed_files(private, consumer),
+    }
+    calls: list[ReleaseDecision] = []
+
+    def render(release: ReleaseDecision) -> dict[str, bytes]:
+        calls.append(release)
+        return expected[release.repository].copy()
+
+    assert (
+        verify_rendered_pair(public, private, current=_fixed(decision), render=render) == decision
+    )
+    assert calls == [pin.release, consumer.release]
+    for release in calls.copy():
+        files = expected[release.repository]
+        for key, value in files.items():
+            files[key] = value + b" "
+            with pytest.raises(ValueError, match="regenerated release"):
+                verify_rendered_pair(public, private, current=_fixed(decision), render=render)
+            files[key] = value
+
+    with pytest.raises(ValueError, match="regenerated release"):
+        verify_rendered_pair(public, private, current=_fixed(decision), render=lambda _: {})
+
+    calls.clear()
+    with pytest.raises(ValueError, match="pair decision changed"):
+        verify_rendered_pair(
+            public, private, current=lambda: None if len(calls) == 2 else decision, render=render
+        )
+
+    missing: Any = None
+    with pytest.raises(ValueError, match="independent renderer"):
+        verify_rendered_pair(public, private, current=_fixed(decision), render=missing)
+
+    for target in (public, private):
+        changed = dict(target.surfaces)
+        provider = replace(public, surfaces=changed) if target is public else public
+        client = replace(private, surfaces=changed) if target is private else private
+
+        def mutate(item: ReleaseDecision, files: dict[str, bytes] = changed) -> dict[str, bytes]:
+            if item == consumer.release:
+                files["README.md"] += b" "
+            return render(item)
+
+        with pytest.raises(ValueError, match="surfaces changed"):
+            verify_rendered_pair(provider, client, current=_fixed(decision), render=mutate)

@@ -111,7 +111,12 @@ def _check_surfaces(subjects: Sequence[Document], surfaces: Mapping[str, bytes])
         names.remove(name)
 
 
-def _check_member(candidate: Candidate, pin: DistributionPin, visibility: str) -> _Package:
+type Renderer = Callable[[ReleaseDecision], Mapping[str, bytes]]
+
+
+def _check_member(
+    candidate: Candidate, pin: DistributionPin, visibility: str, render: Renderer | None
+) -> tuple[_Package, dict[str, bytes]]:
     if (_digest(candidate.manifest), _digest(candidate.wheel)) != (
         pin.manifest_sha256,
         pin.wheel_sha256,
@@ -125,7 +130,12 @@ def _check_member(candidate: Candidate, pin: DistributionPin, visibility: str) -
     predicate = statement["predicate"]
     if predicate["visibility"] != visibility:
         raise ValueError("wrong release audience")
-    _check_surfaces(statement["subject"], dict(candidate.surfaces))
+    surfaces = dict(candidate.surfaces)
+    _check_surfaces(statement["subject"], surfaces)
+    if render is not None:
+        expected = dict(render(pin.release))
+        if expected != {**surfaces, "conformance.intoto.json": payload}:
+            raise ValueError("regenerated release evidence differs")
     package = _package(candidate.wheel, predicate)
     project = tomllib.loads(candidate.manifest.decode())["project"]
     if (project["name"], project["version"], project["license"]) != (
@@ -134,7 +144,7 @@ def _check_member(candidate: Candidate, pin: DistributionPin, visibility: str) -
         predicate["license"],
     ):
         raise ValueError("manifest and wheel disagree")
-    return package
+    return package, surfaces
 
 
 def _pins(requirements: Sequence[str], name: str) -> list[str]:
@@ -217,14 +227,36 @@ def verify_pair(
     provider: Candidate, consumer: Candidate, *, current: Callable[[], PairDecision | None]
 ) -> PairDecision:
     """Check one cohort and withhold both results if any evidence or authorisation changes."""
+    return _verify_pair(provider, consumer, current, None)
+
+
+def verify_rendered_pair(
+    provider: Candidate,
+    consumer: Candidate,
+    *,
+    current: Callable[[], PairDecision | None],
+    render: Renderer,
+) -> PairDecision:
+    """Compare both authenticated releases with fresh host output under one decision."""
+    if not callable(render):
+        raise ValueError("independent renderer required")
+    return _verify_pair(provider, consumer, current, render)
+
+
+def _verify_pair(
+    provider: Candidate,
+    consumer: Candidate,
+    current: Callable[[], PairDecision | None],
+    render: Renderer | None,
+) -> PairDecision:
     decision = current()
     if (
         decision is None
         or decision.provider.release.repository == decision.consumer.release.repository
     ):
         raise ValueError("distinct release decisions required")
-    public = _check_member(provider, decision.provider, "public")
-    private = _check_member(consumer, decision.consumer, "private")
+    public, public_files = _check_member(provider, decision.provider, "public", render)
+    private, private_files = _check_member(consumer, decision.consumer, "private", render)
     if public.name == private.name:
         raise ValueError("distinct distributions required")
     _dependencies(public, private, consumer.manifest, decision)
@@ -236,4 +268,6 @@ def verify_pair(
     )
     if current() != decision or datetime.now(UTC) >= expires:
         raise ValueError("pair decision changed")
+    if dict(provider.surfaces) != public_files or dict(consumer.surfaces) != private_files:
+        raise ValueError("release surfaces changed during verification")
     return decision

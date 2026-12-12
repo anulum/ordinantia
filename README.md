@@ -219,8 +219,19 @@ one wheel matching the provider version and exact artifact digest.
 This profile requires the Fleet v3 compatibility record inside the wheel.
 Its product requirement, test window and versioned capability declarations
 must agree with the selected Core release.
-First verify each release with the renderer. Keep the private consumer
-and the combined result inside the private release environment.
+For a release host, call `verify_rendered_pair(provider, consumer,
+current=current, render=render)`. The host supplies a trusted renderer
+that takes a `ReleaseDecision`, selects the corresponding independent
+checkout by repository and revision, and returns fresh bytes from
+`rigor_foundry.addendum_g.generate`. Use the host's reviewed inputs.
+Never derive expected files from the candidate. The adapter compares all
+five files and the signed `conformance.intoto.json` byte for byte for
+each project before returning a single decision. Any rendering error or
+disagreement stops the check. Use the exact verified bytes downstream.
+
+The lower-level `verify_pair` requires prior independent verification
+of both releases. Keep the private consumer and the combined result
+inside the private release environment. Neither call authorises publication.
 
 Pass a trusted function returning the current `PairDecision` or `None`.
 Pin each statement, manifest and wheel from independently authenticated
