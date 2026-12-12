@@ -35,6 +35,31 @@ def _offline_status(root: Path) -> tuple[int, dict[str, object]]:
     return (0 if exists else 2), payload
 
 
+def _offline_registries(
+    directory: Path | None, *, synthetic: bool
+) -> tuple[int, dict[str, object]]:
+    """Check the selected registry without substituting examples for real data."""
+    from ordinantia.registries import (
+        SYNTHETIC_REGISTRY_DIR,
+        resolve_registry_dir,
+        validate_registries,
+    )
+
+    try:
+        root = SYNTHETIC_REGISTRY_DIR if synthetic else resolve_registry_dir(directory)
+        issues = validate_registries(root)
+    except (OSError, ValueError) as exc:
+        issues = (str(exc),)
+    return (2 if issues else 0), {
+        "command": "validate-registries",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "refused" if issues else "ok",
+        "issues": list(issues),
+    }
+
+
 def _offline_validate(
     root: Path,
     *,
@@ -353,6 +378,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     subcmd = getattr(args, "work_command", None)
     if subcmd == "status":
         code, payload = _offline_status(Path(args.root))
+    elif subcmd == "validate-registries":
+        code, payload = _offline_registries(args.registry_dir, synthetic=args.synthetic)
     elif subcmd == "validate":
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
@@ -402,6 +429,16 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     status_cmd.add_argument("--offline", action="store_true", default=True)
     status_cmd.add_argument("--root", default=".", help="Work directory or repository root.")
     status_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    registries = sub.add_parser("validate-registries", help="Check registry consistency offline.")
+    source = registries.add_mutually_exclusive_group()
+    source.add_argument("--synthetic", action="store_true", help="Use packaged examples.")
+    source.add_argument(
+        "--registry-dir", type=Path, help="Use this directory over ORDINANTIA_REGISTRY_DIR."
+    )
+    registries.add_argument(
+        "--json", action="store_true", help="Show all validation issues as JSON."
+    )
 
     val_cmd = sub.add_parser("validate", help="Validate local work-graph definitions offline.")
     val_cmd.add_argument("--offline", action="store_true", default=True)

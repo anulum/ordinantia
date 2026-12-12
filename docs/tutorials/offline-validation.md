@@ -20,8 +20,12 @@ Ordinantia ships a purely synthetic example registry (`ALPHA` and `BETA`) for
 local testing while keeping live ecosystem registries outside this repository:
 
 ```bash
-python3 -m ordinantia.cli validate-registries --synthetic --json
+ordinantia validate-registries --synthetic --json
 ```
+
+With the plugin installed in the Synapse environment, the equivalent command is
+`synapse work validate-registries --synthetic --json`. The example data is only
+selected with `--synthetic`.
 
 When validating an external private registry directory, supply it explicitly at
 runtime via `--registry-dir /path/to/registries` or `ORDINANTIA_REGISTRY_DIR`.
@@ -32,7 +36,7 @@ Run the offline `VAL-01..VAL-33` validator and `CPM-Submodular-WSJF` priority
 checks against a JSON work-graph bundle:
 
 ```bash
-python3 -m ordinantia.cli validate --bundle path/to/bundle.json --json
+ordinantia validate --bundle path/to/bundle.json --json
 ```
 
 A clean bundle exits with status `0`; any cycle, missing cross-vendor review,

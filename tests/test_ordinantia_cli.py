@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from ordinantia import __version__
 from ordinantia.cli import add_synapse_parsers, main
 
@@ -84,3 +86,30 @@ def test_cli_import_stays_lightweight_with_zero_heavy_modules() -> None:
     info = json.loads(proc.stdout)
     assert info["heavy"] == []
     assert info["added"] < 35
+
+
+def test_registry_cli_sources_and_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate installed examples or an explicit external registry without fallback."""
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    command = ["validate-registries", "--json"]
+    monkeypatch.delenv("ORDINANTIA_REGISTRY_DIR", raising=False)
+    out = io.StringIO()
+    assert main(command, stdout=out) == 2
+    assert "ORDINANTIA_REGISTRY_DIR" in json.loads(out.getvalue())["issues"][0]
+    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(tmp_path))
+    assert main(command) == 2
+    (tmp_path / "namespaces.json").write_text("{}", encoding="utf-8")
+    out = io.StringIO()
+    assert main(command, stdout=out) == 2
+    assert "VAL-02" in json.loads(out.getvalue())["issues"][0]
+    (tmp_path / "namespaces.json").write_text("{", encoding="utf-8")
+    assert main(command) == 2
+    explicit = ["--registry-dir", str(SYNTHETIC_REGISTRY_DIR)]
+    assert main([*command, *explicit]) == 0
+    assert main([*command, *explicit, "--synthetic"]) == 4
+    out = io.StringIO()
+    assert main([*command, "--synthetic"], stdout=out) == 0
+    assert json.loads(out.getvalue())["issues"] == []
+    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(SYNTHETIC_REGISTRY_DIR))
+    assert main(command) == 0
