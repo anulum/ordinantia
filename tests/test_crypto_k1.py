@@ -197,6 +197,17 @@ def test_pqc_backend_floor_and_pinned_liboqs_verifier(tmp_path: Path) -> None:
         )
     assert fail_lib.freed == [42]
 
+    # A restrictive creation mask must never be relaxed on the caller's behalf.
+    previous_mask = os.umask(0o177)
+    try:
+        with pytest.raises(CryptoBackendError, match="private directory"):
+            verify_mldsa_via_pinned_liboqs(
+                fake_so, pin, "ml-dsa-65", pk65, b"m", sig65, cdll_loader=_never_called
+            )
+    finally:
+        os.umask(previous_mask)
+    assert not loader_calls
+
     # R2: confirm cdll_loader receives a private 0700 copy of the exact hashed bytes
     loaded_paths: list[Path] = []
     ok_lib = _StubLibOqs(handle=99, verify_rc=0)

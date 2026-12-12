@@ -564,11 +564,18 @@ def test_sqlite_reads_named_fields_in_sqlite_identifier_order(tmp_path: Path, ta
     scratch.mkdir()
     conn = sqlite3.connect(db)
     try:
-        conn.execute(f'CREATE TABLE "{table}" (other TEXT, "Title" TEXT, "ID" TEXT, "State" TEXT)')
+        conn.execute(
+            f'CREATE TABLE "{table}" (other TEXT, "Title" TEXT, "ID" TEXT, "State" TEXT, '
+            "label TEXT GENERATED ALWAYS AS (other || ' combined') VIRTUAL)"
+        )
         conn.executemany(
             "INSERT INTO work_items VALUES (?, ?, ?, ?)",
             [("unrelated", "First", "W1", "held"), ("ignored", "Second", "W2", "done")],
         )
+        # Invalid UTF-8 would fail decoding if an unrequested column reached Python.
+        conn.execute("UPDATE work_items SET other=CAST(X'ff' AS TEXT)")
+        with pytest.raises(sqlite3.OperationalError, match="decode"):
+            conn.execute("SELECT other FROM work_items").fetchone()
         conn.commit()
     finally:
         conn.close()

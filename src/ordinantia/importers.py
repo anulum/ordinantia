@@ -108,9 +108,48 @@ def redact_sensitive_text(text: str) -> tuple[str, int]:
     return redacted, n_sec + n_pii
 
 
-def _quote_sql_ident(identifier: str) -> str:
-    """Quote a SQLite identifier safely using double-quotes with doubled embedded quotes."""
-    return '"' + identifier.replace('"', '""') + '"'
+_TASK_QUERIES: Final = {
+    "tasks": "SELECT * FROM main.tasks",
+    "work_items": "SELECT * FROM main.work_items",
+    "items": "SELECT * FROM main.items",
+}
+
+
+def _task_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    id_col: str,
+    title_col: str,
+    state_col: str | None,
+) -> Iterator[tuple[str, str, str]]:
+    """Let SQLite return only the selected fields, even for arbitrary legacy names."""
+    fields = {id_col, title_col}
+    if state_col is not None:
+        fields.add(state_col)
+
+    def authorise(
+        action: int,
+        source: str | None,
+        column: str | None,
+        database: str | None,
+        trigger: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_READ:
+            if database == "main" and source == table and column in fields and trigger is None:
+                return sqlite3.SQLITE_OK
+            # SQLite substitutes NULL before converting any unselected field to Python.
+            return sqlite3.SQLITE_IGNORE
+        return sqlite3.SQLITE_OK if action == sqlite3.SQLITE_SELECT else sqlite3.SQLITE_DENY
+
+    conn.set_authorizer(authorise)
+    try:
+        cursor = conn.execute(_TASK_QUERIES[table.lower()])
+        positions = {item[0]: index for index, item in enumerate(cursor.description)}
+        for row in cursor:
+            state = str(row[positions[state_col]]) if state_col is not None else "ready"
+            yield str(row[positions[id_col]]), str(row[positions[title_col]]), state
+    finally:
+        conn.set_authorizer(None)
 
 
 def _deterministic_uuidv7_changeset_id(seed_hex: str) -> str:
@@ -338,15 +377,14 @@ def scan_sqlite_tasks_readonly(
         digest = _digest_sqlite_with_wal(db_path.resolve())
         # SQLite folds ASCII identifiers. Keep original spellings for the projection.
         tables = {
-            str(row[0])
+            str(row[0]): str(row[1])
             for row in conn.execute(
-                "SELECT lower(name) FROM main.sqlite_master WHERE type='table' "
+                "SELECT lower(name), name FROM main.sqlite_master WHERE type='table' "
                 "AND name COLLATE NOCASE IN ('tasks', 'work_items', 'items')"
             )
         }
-        target_table = next((t for t in ("tasks", "work_items", "items") if t in tables), None)
+        target_table = next((tables[t] for t in _TASK_QUERIES if t in tables), None)
         if target_table is not None:
-            q_table = _quote_sql_ident(target_table)
             columns = {
                 str(row[0]): str(row[1])
                 for row in conn.execute(
@@ -358,21 +396,16 @@ def scan_sqlite_tasks_readonly(
             id_col = columns.get("id", cols[0])
             title_col = columns.get("title", cols[1] if len(cols) > 1 else id_col)
             state_col = columns.get("status", columns.get("state"))
-            q_id = _quote_sql_ident(id_col)
-            q_title = _quote_sql_ident(title_col)
-            select_sql = (
-                f"SELECT {q_id}, {q_title}, {_quote_sql_ident(state_col)} FROM {q_table}"
-                if state_col
-                else f"SELECT {q_id}, {q_title}, 'ready' FROM {q_table}"
-            )
-            for row in conn.execute(select_sql):
-                clean_title, n_red = redact_sensitive_text(str(row[1]))
+            for legacy_id, title, state in _task_rows(
+                conn, target_table, id_col, title_col, state_col
+            ):
+                clean_title, n_red = redact_sensitive_text(title)
                 redactions += n_red
                 candidates.append(
                     ImportedCandidate(
-                        legacy_id=str(row[0]),
+                        legacy_id=legacy_id,
                         title=clean_title[:160],
-                        state=str(row[2]),
+                        state=state,
                         source_path=db_path.name,
                         source_sha256=digest,
                         tracked=False,

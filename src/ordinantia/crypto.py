@@ -16,7 +16,7 @@ import hmac
 import json
 import os
 import re
-import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -238,9 +238,15 @@ def verify_mldsa_via_pinned_liboqs(
         raise CryptoBackendError(
             f"liboqs SHA-256 pin mismatch: expected {expected_sha256.lower()}, got {actual_sha256}"
         )
-    priv_dir = Path(tempfile.mkdtemp(prefix="ordinantia_liboqs_"))
-    try:
-        os.chmod(priv_dir, 0o700)
+    with tempfile.TemporaryDirectory(prefix="ordinantia_liboqs_") as directory:
+        priv_dir = Path(directory)
+        info = priv_dir.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o777 != 0o700
+        ):
+            raise CryptoBackendError("liboqs requires a private directory with owner-only access")
         priv_lib = priv_dir / "liboqs.so"
         out_fd = os.open(
             priv_lib,
@@ -286,8 +292,6 @@ def verify_mldsa_via_pinned_liboqs(
             lib.OQS_SIG_free(sig_handle)
         if rc != 0:
             raise CryptoVerificationError(f"liboqs {algorithm} verification failed (rc={rc})")
-    finally:
-        shutil.rmtree(priv_dir, ignore_errors=True)
 
 
 def parse_utc_timestamp(value: str) -> datetime:
