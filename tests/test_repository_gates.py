@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 import check_source_provenance as prov_mod
 from check_api_breaks import check_api_breaks
@@ -53,6 +55,36 @@ def _copy_repo(tmp_path: Path) -> Path:
         ),
     )
     return dest
+
+
+def test_runtime_lock_covers_project_dependencies_and_matches_development_hashes() -> None:
+    """Keep the scanner input aligned with the runtime and verified test artefacts."""
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    lock = tomllib.loads((REPO_ROOT / "pylock.toml").read_text())
+    assert lock["requires-python"] == project["requires-python"]
+    versions = {canonicalize_name(p["name"]): p["version"] for p in lock["packages"]}
+    for raw in project["dependencies"]:
+        req = Requirement(raw)
+        name = canonicalize_name(req.name)
+        assert name in versions, f"Missing runtime dependency {name}"
+        assert versions[name] in req.specifier
+
+    dev = (REPO_ROOT / "requirements-dev.txt").read_text()
+    pins = {
+        fields[0]: set(fields[1:])
+        for line in dev.replace("\\\n", " ").splitlines()
+        if (fields := line.split()) and "==" in fields[0]
+    }
+    for package in lock["packages"]:
+        pin = f"{package['name']}=={package['version']}"
+        assert pin in pins, f"Missing development pin {pin}"
+        artefacts = [*package.get("wheels", [])]
+        if "sdist" in package:
+            artefacts.append(package["sdist"])
+        assert artefacts
+        for artefact in artefacts:
+            digest = artefact["hashes"]["sha256"]
+            assert f"--hash=sha256:{digest}" in pins[pin], pin
 
 
 def test_all_gates_pass_on_live_ordinantia_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
