@@ -19,7 +19,7 @@ from typing import Final, cast
 
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import jcs_sha256
-from ordinantia.obligations import follow_up
+from ordinantia.obligations import _TOKEN, follow_up
 from ordinantia.registries import (
     load_namespaces,
     load_owners,
@@ -591,6 +591,12 @@ def _check_obligations(
     findings: list[ValidationFinding],
 ) -> None:
     """Resolve obligation sub-IDs through fulfils, even across namespaces."""
+    records = cast(list[dict[str, object]], bundle.get("items", []))
+    if not all(isinstance(i.get("id"), str) and _TOKEN.fullmatch(str(i["id"])) for i in records):
+        findings.append(ValidationFinding("VAL-02", "bundle", "malformed work item ID"))
+        return
+    if len(items) != len(records):
+        return
     try:
         rows = follow_up({"items": [], **bundle})
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -635,8 +641,8 @@ def validate_work_bundle(
     frozen_digests = cast(dict[str, str], bundle.get("frozen_artefacts", {}))
 
     _check_val01_acyclic(items, findings)
-    _check_obligations(bundle, items_by_id, findings)
     _check_val02_ids_refs(bundle, items, known_ns, findings)
+    _check_obligations(bundle, items_by_id, findings)
     for item in items:
         _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, findings)
 

@@ -32,6 +32,12 @@ with `requires-python = ">=3.12"` and CI verification up to Python 3.15.
 
 ## Release host
 
+This profile requires a Synapse Fleet consumer wheel containing
+`synapse_fleet/core_compatibility.json` with schema
+`synapse-fleet.core-compatibility.v3`. The Fleet version, Core requirement,
+test window and every capability declaration must agree with the selected
+builds. Other consumer profiles need their own verifier.
+
 The host selects two revisions and their exact build inputs. It supplies
 the current decision and a renderer to
 `ordinantia.paired_release.verify_rendered_pair`. Only the host imports

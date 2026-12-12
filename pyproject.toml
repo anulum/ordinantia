@@ -6,7 +6,7 @@
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — package and tooling configuration
 [build-system]
-requires = ["setuptools>=75.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]

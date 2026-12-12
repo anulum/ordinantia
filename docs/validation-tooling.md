@@ -30,24 +30,31 @@ check fails the job. Review the site with a keyboard and screen reader as well.
 
 ## Check a release pair
 
+This profile requires a Synapse Fleet consumer wheel containing
+`synapse_fleet/core_compatibility.json` with schema
+`synapse-fleet.core-compatibility.v3`. The Fleet version, Core requirement,
+test window and every capability declaration must agree with the selected
+builds. Other consumer profiles need their own verifier.
+
 Run this Python code inside an isolated release host with both packages
 installed. Supply two `Candidate` objects, a function returning the current
 `PairDecision` or `None`, and a host-owned mapping named `sources`.
 Each key is a repository and full revision. Its value holds an independent,
 read-only checkout and the reviewed generator input for that revision.
-Keep candidate files out of this mapping.
+Keep candidate files out of this mapping. The example requires a
+RIGOR-FOUNDRY build with the revision-aware Addendum G renderer.
+The published consumer used for CI standard-pack checks does not
+yet qualify this local integration.
 
 ```python
 from ordinantia.paired_release import verify_rendered_pair
-from rigor_foundry.addendum_g import generate, inspect_repository
+from rigor_foundry.addendum_g import generate
 
 
 def check_pair(provider, consumer, current, sources):
     def render(release):
         checkout, inputs = sources[release.repository, release.revision]
-        if inspect_repository(checkout)["revision"] != release.revision:
-            raise ValueError("checkout revision changed")
-        return generate(checkout, inputs)
+        return generate(checkout, inputs, revision=release.revision)
 
     return verify_rendered_pair(provider, consumer, current=current, render=render)
 ```

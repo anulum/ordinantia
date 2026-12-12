@@ -540,21 +540,24 @@ def test_rendered_pair(tmp_path: Path) -> None:
         }
 
     expected = {
-        pin.release.repository: signed_files(public, pin),
-        consumer.release.repository: signed_files(private, consumer),
+        (pin.release.repository, pin.release.revision): signed_files(public, pin),
+        (consumer.release.repository, consumer.release.revision): signed_files(private, consumer),
     }
     calls: list[ReleaseDecision] = []
 
     def render(release: ReleaseDecision) -> dict[str, bytes]:
         calls.append(release)
-        return expected[release.repository].copy()
+        return expected[release.repository, release.revision].copy()
 
     assert (
         verify_rendered_pair(public, private, current=_fixed(decision), render=render) == decision
     )
     assert calls == [pin.release, consumer.release]
+    with pytest.raises(KeyError):
+        render(replace(pin.release, revision="b" * 40))
+    calls.pop()
     for release in calls.copy():
-        files = expected[release.repository]
+        files = expected[release.repository, release.revision]
         for key, value in files.items():
             files[key] = value + b" "
             with pytest.raises(ValueError, match="regenerated release"):
@@ -586,3 +589,17 @@ def test_rendered_pair(tmp_path: Path) -> None:
 
         with pytest.raises(ValueError, match="surfaces changed"):
             verify_rendered_pair(provider, client, current=_fixed(decision), render=mutate)
+
+    for field in ("root", "revocations"):
+        state = dict(getattr(public, field))
+        altered = (
+            replace(public, root=state) if field == "root" else replace(public, revocations=state)
+        )
+
+        def drift(item: ReleaseDecision, source: Record = state) -> dict[str, bytes]:
+            if item == consumer.release:
+                source["changed"] = True
+            return render(item)
+
+        with pytest.raises(ValueError, match="pair trust state changed"):
+            verify_rendered_pair(altered, private, current=_fixed(decision), render=drift)

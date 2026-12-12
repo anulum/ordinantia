@@ -10,7 +10,7 @@ ORDINANTIA — repository foundation
 
 # Ordinantia
 
-[![Public main coverage (pending publication)](https://codecov.io/gh/anulum/ordinantia/branch/main/graph/badge.svg)](https://codecov.io/gh/anulum/ordinantia)
+Public coverage reporting is pending hosted validation.
 
 Ordinantia is the standalone Unified Work Graph, task architecture, workflow
 compilation, and execution governance package for the ANULUM ecosystem. It

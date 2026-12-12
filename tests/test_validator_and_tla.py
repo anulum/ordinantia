@@ -580,3 +580,11 @@ def test_model_command_and_specification() -> None:
     assert "PendingWalOnlineApplyEnabled ==" in tla_text
     assert "RECURSIVE ReachFrom" in tla_text
     assert r"\E i \in Items, s \in Seats, ok \in BOOLEAN : VerifyAndLand(i, s, ok)" in tla_text
+
+
+@pytest.mark.parametrize("ids", [["A-1", "A-1"], ["bad id"], [None]])
+def test_bad_item_identity_precedes_obligations(ids: list[str | None]) -> None:
+    """Invalid identity cannot establish a distinct obligation failure."""
+    findings = validate_work_bundle({"items": [{"id": key} for key in ids]})
+    assert "VAL-02" in {f.rule for f in findings}
+    assert "VAL-18" not in {f.rule for f in findings}

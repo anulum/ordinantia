@@ -112,3 +112,29 @@ the sample count. A single observation has no estimate and returns `null`.
 This calculation assumes independent repetitions under stable conditions.
 Shared machine load, timer overhead and correlated observations can affect
 the result. It describes local repeatability only.
+
+## Reproduce a release wheel
+
+Start in a clean checkout with the validation environment activated.
+Install the hashed development requirements before building. Keep the
+output directory private. Normalise permissions inside the build subshell
+before extracting the source and running the locked backend.
+
+```bash
+set -euo pipefail
+uv pip install --require-hashes -r requirements-dev.txt
+out=$(mktemp -d)
+(
+  umask 0022
+  export SOURCE_DATE_EPOCH
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+  mkdir "$out/source"
+  git archive HEAD | tar -xf - -C "$out/source"
+  uv build --no-build-isolation --python "$VIRTUAL_ENV/bin/python" --wheel "$out/source" --out-dir "$out"
+  python tools/normalize_wheel.py "$out"/*.whl
+)
+sha256sum "$out"/*.whl
+```
+
+Repeat with the same interpreter and tools. Compare both wheels byte for
+byte. The validation job also checks that each packaged file has mode 0644.

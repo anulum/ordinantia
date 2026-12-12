@@ -62,14 +62,23 @@ jobs:
           uv pip install --python "$tools/bin/python" --require-hashes -r requirements-dev.txt
           (
             set -euo pipefail
+            umask 0022
             SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
             export SOURCE_DATE_EPOCH
             for build in primary repeat; do
               dir="$RUNNER_TEMP/$build"
               mkdir -p "$dir/source"
               git archive HEAD | tar -xf - -C "$dir/source"
-              uv build --wheel "$dir/source" --out-dir "$dir/wheels"
+              uv build --no-build-isolation --python "$tools/bin/python" --wheel "$dir/source" --out-dir "$dir/wheels"
+              python tools/normalize_wheel.py "$dir"/wheels/*.whl
             done
+            python - "$RUNNER_TEMP"/primary/wheels/*.whl <<'PYTHON'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as wheel:
+              for item in wheel.infolist():
+                  if (item.external_attr >> 16) & 0o7777 != 0o644:
+                      raise SystemExit(f"Unexpected permissions on {item.filename}")
+          PYTHON
             cmp "$RUNNER_TEMP"/primary/wheels/*.whl "$RUNNER_TEMP"/repeat/wheels/*.whl
             sha256sum "$RUNNER_TEMP"/primary/wheels/*.whl
           )
@@ -119,7 +128,7 @@ jobs:
           github.event.repository.visibility == 'public' &&
           github.ref == 'refs/heads/main' &&
           matrix.python-version == '3.12'
-        run: python -m coverage xml -o coverage.xml
+        run: '"$RUNNER_TEMP/ordinantia-validation/bin/python" -m coverage xml -o coverage.xml'
       - name: Publish public main coverage
         if: >-
           github.event_name == 'push' &&

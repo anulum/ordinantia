@@ -23,6 +23,7 @@ from email.parser import BytesParser
 from ordinantia.admission import Document
 from ordinantia.conformance import ReleaseDecision, ReleaseVerifier
 from ordinantia.crypto import parse_utc_timestamp
+from ordinantia.jcs import jcs_sha256
 
 
 @dataclass(frozen=True)
@@ -126,7 +127,7 @@ def _check_member(
         candidate.root, candidate.chain, candidate.revocations, lambda: pin.release
     )
     _, payload = verify(candidate.envelope)
-    statement = json.loads(payload)
+    statement = json.loads(payload, object_pairs_hook=_unique)
     predicate = statement["predicate"]
     if predicate["visibility"] != visibility:
         raise ValueError("wrong release audience")
@@ -270,4 +271,10 @@ def _verify_pair(
         raise ValueError("pair decision changed")
     if dict(provider.surfaces) != public_files or dict(consumer.surfaces) != private_files:
         raise ValueError("release surfaces changed during verification")
+    for candidate, pin in ((provider, decision.provider), (consumer, decision.consumer)):
+        if (jcs_sha256(candidate.root), jcs_sha256(candidate.revocations)) != (
+            pin.release.root_digest,
+            pin.release.revocations_digest,
+        ):
+            raise ValueError("pair trust state changed")
     return decision

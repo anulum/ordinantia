@@ -12,10 +12,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import runpy
 import shutil
 import struct
 import subprocess
+import sys
 import tomllib
+import zipfile
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +41,7 @@ from check_source_provenance import (
 from check_source_provenance import main as prov_main
 from check_workflow_policy import main as wf_main
 from check_workflow_policy import validate_workflow_policy
+from normalize_wheel import normalize
 from preflight import main as preflight_main
 from preflight import run_preflight
 
@@ -1035,7 +1039,10 @@ def test_public_coverage_delivery_scope() -> None:
     steps = ci["jobs"]["validation"]["steps"]
     validation, export, publish = steps[-3:]
     assert "--cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100" in validation["run"]
-    assert export["run"] == "python -m coverage xml -o coverage.xml"
+    assert (
+        export["run"]
+        == '"$RUNNER_TEMP/ordinantia-validation/bin/python" -m coverage xml -o coverage.xml'
+    )
     assert (
         export["if"]
         == publish["if"]
@@ -1051,5 +1058,53 @@ def test_public_coverage_delivery_scope() -> None:
     assert publish["with"]["fail_ci_if_error"] is True
     assert (
         "codecov.io/gh/anulum/ordinantia/branch/main/graph/badge.svg"
-        in (REPO_ROOT / "README.md").read_text()
+        not in (REPO_ROOT / "README.md").read_text()
     )
+
+
+def test_locked_release_build_and_dependency_review() -> None:
+    """Check the release pipeline against the reviewed action and toolchain."""
+    workflows = REPO_ROOT / ".github/workflows"
+    review = (workflows / "dependency-review.yml").read_text()
+    assert "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec" in review
+    ci = yaml.safe_load((workflows / "ci.yml").read_text())
+    build = ci["jobs"]["validation"]["steps"][-3]["run"]
+    assert build.index("umask 0022") < build.index("git archive") < build.index("uv build")
+    assert 'uv build --no-build-isolation --python "$tools/bin/python"' in build
+    assert "python tools/normalize_wheel.py" in build
+    assert "item.external_attr" in build and "0o644" in build
+    (backend,) = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["build-system"][
+        "requires"
+    ]
+    assert backend.startswith("setuptools==")
+    assert backend in (REPO_ROOT / "requirements-dev.in").read_text().splitlines()
+    assert backend + " " in (REPO_ROOT / "requirements-dev.txt").read_text()
+
+
+def test_release_permissions_preserve_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Canonicalise pure files only and preserve every byte covered by RECORD."""
+    wheel = tmp_path / "package.whl"
+    outputs = set()
+    for mode in (0o600, 0o644, 0o664, 0o755):
+        with zipfile.ZipFile(wheel, "w") as archive:
+            entry = zipfile.ZipInfo("module.py")
+            entry.external_attr = (0o100000 | mode) << 16
+            archive.writestr(entry, b"content")
+            record = zipfile.ZipInfo("example.dist-info/RECORD")
+            record.external_attr = 0o100664 << 16
+            archive.writestr(record, b"record")
+        original = wheel.read_bytes()
+        if mode == 0o755:
+            with pytest.raises(ValueError, match="unexpected wheel member mode"):
+                normalize(wheel)
+            assert wheel.read_bytes() == original
+            continue
+        monkeypatch.setattr(sys, "argv", ["normalize_wheel.py", str(wheel)])
+        runpy.run_path(str(REPO_ROOT / "tools/normalize_wheel.py"), run_name="__main__")
+        with zipfile.ZipFile(wheel) as result:
+            assert [result.read(i) for i in result.infolist()] == [b"content", b"record"]
+            assert all(i.external_attr >> 16 == 0o100644 for i in result.infolist())
+        outputs.add(wheel.read_bytes())
+    assert len(outputs) == 1
