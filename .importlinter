@@ -28,6 +28,7 @@ layers =
     cli | dry_run
     context
     generators | validator | importers | crypto
+    obligations
     scanner
     standard_packs
     condition_dsl

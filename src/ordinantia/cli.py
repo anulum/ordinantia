@@ -79,14 +79,22 @@ def _offline_validate(
     if not exists:
         issues.append({"rule": "VAL-00", "detail": "root directory does not exist"})
     if bundle_path is not None:
+        from ordinantia.context import read_record
         from ordinantia.validator import validate_work_bundle
 
-        raw = json.loads(bundle_path.read_text(encoding="utf-8"))
-        findings = validate_work_bundle(
-            cast(dict[str, object], raw),
-            registry_dir=registry_dir,
-        )
-        issues.extend(f.to_dict() for f in findings)
+        try:
+            findings = validate_work_bundle(read_record(bundle_path), registry_dir=registry_dir)
+            issues.extend(f.to_dict() for f in findings)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OSError,
+            RecursionError,
+            OverflowError,
+        ):
+            issues.append({"rule": "VAL-00", "detail": "invalid bundle or registry input"})
     payload: dict[str, object] = {
         "command": "validate",
         "mode": "offline",
@@ -382,10 +390,23 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
-    from ordinantia.context import brief
+    from ordinantia.context import brief, read_record
     from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.obligations import follow_up
 
     try:
+        if args.work_command == "follow-up":
+            rows = follow_up(read_record(Path(args.bundle)))
+            payload: dict[str, object] = {
+                "command": "follow-up",
+                "mode": "offline",
+                "status": "projection",
+                "permitted_effects": [],
+                "open": [row for row in rows if row["open"]],
+                "total": len(rows),
+            }
+            stream.write(canonicalise_jcs(payload) + "\n")
+            return 0
         if args.work_command == "why":
             code, payload = _offline_why(str(args.item_id), Path(args.bundle))
         else:
@@ -427,7 +448,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd in {"why", "brief"}:
+    elif subcmd in {"why", "brief", "follow-up"}:
         return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
@@ -489,6 +510,12 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     val_cmd.add_argument("--bundle", default=None, help="JSON work bundle to check (VAL-01..33).")
     val_cmd.add_argument("--registry-dir", default=None, help="Runtime registry directory.")
     val_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    pending = sub.add_parser(
+        "follow-up", help="List unresolved obligations without executing effects."
+    )
+    pending.add_argument("--bundle", required=True, type=Path)
+    pending.add_argument("--json", action="store_true", default=True)
 
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
     brief_cmd.add_argument("item_id")

@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — responsibility and delivery regression tests
+"""Check independent verification, handover and delivery under replay."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ordinantia.cli import main
+from ordinantia.obligations import follow_up
+from ordinantia.validator import validate_work_bundle
+
+REF = "CASE-1/ob-01"
+A, B = "a" * 64, "b" * 64
+type Data = dict[str, Any]
+
+
+def _bundle() -> Data:
+    """Create one completed work item and a still accountable programme."""
+    ref = {"provider": "vendor-a", "session_id": "sess-01", "model_id": "model-a"}
+    receipt = {
+        "segments": [{"host": "node", "transcripts": [ref]}],
+        "reviews": [{"transcripts": [dict(ref, provider="vendor-b", session_id="sess-02")]}],
+        "trailers_match_receipt": True,
+    }
+    parent: Data = {
+        "id": "CASE-1",
+        "kind": "container",
+        "state": "ready",
+        "owner_group": "CASE",
+        "origin_kind": "changeset",
+        "obligations": [REF],
+        "children": ["JOB-2"],
+        "receipt": receipt,
+    }
+    child: Data = {
+        "id": "JOB-2",
+        "kind": "decision",
+        "state": "done",
+        "owner_group": "JOB",
+        "origin_kind": "intake",
+        "class": "feature",
+        "severity": "S2",
+        "intake": "case:2",
+        "estimate_hours": 1,
+        "receipt": receipt,
+        "fulfils": [REF],
+    }
+    case = {
+        "owner": "original",
+        "initial_revision": A,
+        "current_revision": A,
+        "due_utc": "2026-10-25T01:00:00Z",
+        "events": [],
+    }
+    return {
+        "items": [parent, child],
+        "obligation_history": {REF: case},
+        "as_of_utc": "2026-10-25T00:59:59Z",
+    }
+
+
+def _add(data: Data, kind: str, actor: str, **fields: str) -> None:
+    case = data["obligation_history"][REF]
+    events = case["events"]
+    events.append(
+        dict(
+            seq=len(events) + 1, actor=actor, kind=kind, revision=case["current_revision"], **fields
+        )
+    )
+    if kind == "revise":
+        case["current_revision"] = fields["replacement"]
+
+
+def _read(data: Data) -> Data:
+    rows = follow_up(data)
+    assert len(rows) == 1
+    return rows[0]
+
+
+def _run(path: Path, data: Data, *args: str, code: int = 0) -> Data:
+    path.write_text(json.dumps(data))
+    stream = io.StringIO()
+    assert main([*args, "--bundle", str(path)], stdout=stream) == code
+    return dict(json.loads(stream.getvalue()))
+
+
+def _pending() -> Data:
+    data = _bundle()
+    _add(data, "approve", "reviewer", evidence="1" * 64)
+    _add(data, "attempt", "original", operation="delivery-1")
+    return data
+
+
+def test_revised_annex_handover_and_late_confirmation(tmp_path: Path) -> None:
+    """A changed annex cannot erase an earlier effect or inherit its approval."""
+    data = _pending()
+    _add(data, "revise", "original", replacement=B)
+    _add(data, "offer", "original", successor="next")
+    assert _read(data)["owner"] == "original"
+    assert not _read(data)["escalate"]
+    _add(data, "accept", "next")
+    data["as_of_utc"] = "2026-10-25T01:00:00Z"
+    path = tmp_path / "bundle"
+    pending = _run(path, data, "follow-up")
+    assert pending["permitted_effects"] == []
+    (row,) = pending["open"]
+    assert row["owner"] == "next" and row["escalate"]
+    assert row["approval"] is None and row["unknown_effects"] == ["delivery-1"]
+    assert row["remaining_condition"] == "reconcile"
+    for item in ["CASE-1", "JOB-2"]:
+        assert _run(path, data, "brief", item)["snapshot"]["follow_up"] == [row]
+    _add(
+        data, "observe", "observer", operation="delivery-1", outcome="delivered", evidence="2" * 64
+    )
+    assert _read(data)["remaining_condition"] == "correct_prior_delivery"
+    assert not _read(data)["unknown_effects"]
+    data["items"][0]["state"] = "done"
+    assert [i.rule for i in validate_work_bundle(data)] == ["VAL-18"]
+    assert _run(path, data, "follow-up")["open"] == [_read(data)]
+
+
+def test_verified_close_and_later_reopening(tmp_path: Path) -> None:
+    """Verify current evidence, then invalidate only the affected decision."""
+    data = _bundle()
+    assert _read(data)["remaining_condition"] == "review"
+    _add(data, "offer", "original", successor="next")
+    assert _read(data)["remaining_condition"] == "acknowledge_handover"
+    _add(data, "accept", "next")
+    _add(data, "approve", "reviewer", evidence="1" * 64)
+    assert _read(data)["remaining_condition"] == "await_evidence"
+    _add(data, "attempt", "next", operation="delivery-1")
+    _add(data, "observe", "observer", operation="delivery-1", outcome="absent", evidence="2" * 64)
+    _add(data, "attempt", "next", operation="delivery-2")
+    _add(
+        data, "observe", "observer", operation="delivery-2", outcome="delivered", evidence="3" * 64
+    )
+    assert _read(data)["remaining_condition"] == "verify"
+    _add(data, "verify", "independent", evidence="4" * 64)
+    data["items"][0]["state"] = "done"
+    assert not validate_work_bundle(data)
+    assert _run(tmp_path / "bundle", data, "follow-up")["open"] == []
+    data["items"][1]["state"] = "ready"
+    assert _read(data)["remaining_condition"] == "complete_work"
+    data["items"][1]["state"] = "done"
+    _add(data, "revise", "next", replacement=B)
+    assert _read(data)["open"] and _read(data)["verification"] is None
+
+
+def test_coverage_resolves_fulfils_instead_of_treating_subids_as_items() -> None:
+    """All fulfilling items must be done, including cross-namespace children."""
+    data = _bundle()
+    del data["obligation_history"]
+    parent, child = data["items"]
+    parent["state"] = "done"
+    assert not validate_work_bundle(data)
+    data["items"].append(dict(child, id="JOB-3", state="ready"))
+    assert [v.rule for v in validate_work_bundle(data)] == ["VAL-18"]
+    child["fulfils"] = ["CASE-1/ob-99"]
+    assert [v.rule for v in validate_work_bundle(data)] == ["VAL-18"]
+
+
+def test_duplicate_delivery_reports_collapse_and_gaps_fail(tmp_path: Path) -> None:
+    """A repeated observation is idempotent, a changed sequence is inadmissible."""
+    data = _pending()
+    events = data["obligation_history"][REF]["events"]
+    before = _read(data)
+    events.extend([events[-1]] * 100)
+    assert _read(data) == before
+    events.append(dict(events[-1], operation="changed"))
+    assert _run(tmp_path / "bad", data, "follow-up", code=4)["status"] == "invalid_input"
+    events[:] = [events[1]]
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+@pytest.mark.parametrize(
+    ("kind", "actor", "fields"),
+    [
+        ("attempt", "original", {"operation": "another"}),
+        ("observe", "original", {"operation": "delivery-1", "outcome": "absent", "evidence": A}),
+        ("accept", "uninvited", {}),
+        ("revise", "original", {"replacement": A}),
+        ("verify", "independent", {"evidence": B}),
+        ("other", "original", {}),
+    ],
+)
+def test_illegal_transitions(kind: str, actor: str, fields: dict[str, str]) -> None:
+    """Reject duplicate attempts, uninvited owners and unsupported closure."""
+    data = _pending()
+    _add(data, kind, actor, **fields)
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+def test_ambiguous_owner_and_circular_fulfilment_are_rejected(tmp_path: Path) -> None:
+    """Neither a copied responsibility nor a circular pair counts as independent work."""
+    data = _bundle()
+    parent, child = data["items"]
+    child["obligations"] = [REF]
+    with pytest.raises(ValueError):
+        follow_up(data)
+    del data["obligation_history"]
+    child["obligations"] = ["JOB-2/ob-01"]
+    parent["fulfils"] = child["obligations"]
+    with pytest.raises(ValueError):
+        follow_up(data)
+    path = tmp_path / "ambiguous"
+    path.write_text('{"items":[],"items":[]}')
+    stream = io.StringIO()
+    assert main(["validate", "--bundle", str(path), "--json"], stdout=stream) == 2
+    assert json.loads(stream.getvalue())["issues"][0]["rule"] == "VAL-00"
+
+
+def test_no_silent_history_loss_or_role_transfer_to_approver() -> None:
+    """Incomplete histories and conflicted transfers need explicit reconciliation."""
+    data = _pending()
+    _add(data, "offer", "original", successor="reviewer")
+    with pytest.raises(ValueError):
+        follow_up(data)
+    data["obligation_history"].clear()
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+def test_returning_agent_cannot_change_roles_or_reuse_an_operation() -> None:
+    """Return custody after a pause and reject reuse of a reconciled operation ID."""
+    data = _pending()
+    _add(data, "offer", "original", successor="next")
+    _add(data, "accept", "next")
+    _add(data, "observe", "observer", operation="delivery-1", outcome="absent", evidence="2" * 64)
+    _add(data, "revise", "next", replacement=B)
+    _add(data, "approve", "reviewer", evidence="3" * 64)
+    _add(data, "offer", "next", successor="original")
+    _add(data, "accept", "original")
+    assert _read(data)["owner"] == "original"
+    _add(data, "attempt", "original", operation="delivery-1")
+    with pytest.raises(ValueError):
+        follow_up(data)

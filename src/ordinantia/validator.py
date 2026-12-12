@@ -19,6 +19,7 @@ from typing import Final, cast
 
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import jcs_sha256
+from ordinantia.obligations import follow_up
 from ordinantia.registries import (
     load_namespaces,
     load_owners,
@@ -479,10 +480,9 @@ def _check_item_rules(
             out.append(ValidationFinding("VAL-17", item_id, f"invalid UTC timestamp in {ts_field}"))
 
     # VAL-18: executable 100% rule (container closes only when all children/obligations done)
-    if kind == "container" and state == "done":
+    if kind in {"container", "programme"} and state == "done":
         children = cast(list[str], item.get("children", []))
-        obligations = cast(list[str], item.get("obligations", []))
-        for child_id in (*children, *obligations):
+        for child_id in children:
             child = items_by_id.get(child_id)
             if child is None or child.get("state") != "done":
                 out.append(
@@ -585,6 +585,30 @@ def explain_priority(
     }
 
 
+def _check_obligations(
+    bundle: dict[str, object],
+    items: dict[str, dict[str, object]],
+    findings: list[ValidationFinding],
+) -> None:
+    """Resolve obligation sub-IDs through fulfils, even across namespaces."""
+    try:
+        rows = follow_up({"items": [], **bundle})
+    except (KeyError, ValueError, TypeError, AttributeError):
+        findings.append(
+            ValidationFinding("VAL-18", "bundle", "invalid obligation history or links")
+        )
+        return
+    for row in rows:
+        key = str(row["parent"])
+        parent = items[key]
+        if (
+            parent.get("kind") in {"container", "programme"}
+            and parent.get("state") == "done"
+            and row["open"]
+        ):
+            findings.append(ValidationFinding("VAL-18", key, f"unresolved obligation {row['id']}"))
+
+
 def validate_work_bundle(
     bundle: dict[str, object],
     *,
@@ -611,6 +635,7 @@ def validate_work_bundle(
     frozen_digests = cast(dict[str, str], bundle.get("frozen_artefacts", {}))
 
     _check_val01_acyclic(items, findings)
+    _check_obligations(bundle, items_by_id, findings)
     _check_val02_ids_refs(bundle, items, known_ns, findings)
     for item in items:
         _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, findings)

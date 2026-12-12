@@ -70,6 +70,49 @@ edges point from consumers to prerequisites. Treat retrieval matches as
 suggestions. Check exact IDs and revisions against the authorised source
 before reuse. Delete obsolete projections when the scope changes.
 
+## Following obligations after a handover
+
+Run `ordinantia follow-up --bundle current.json` or
+`synapse work follow-up --bundle current.json` on an authorised, complete
+offline export. Both print the same JSON view of outstanding work. The
+view remains readable when a programme was marked done too early. Run
+`validate` separately before trusting completion or acting on any record.
+An empty queue alone proves neither delivery nor approval.
+
+Declare sub-IDs such as `CASE-1/ob-01` in the parent’s `obligations`.
+Each responsible work item lists the sub-IDs it `fulfils`. Coverage needs
+at least one such item per obligation and every one must be done. The
+normal child checks still apply. Cyclic or foreign declarations fail.
+
+For delivery tracking supply `as_of_utc` and an `obligation_history` map
+covering every declared sub-ID. Keep the authoritative history outside
+the CLI. Use UTC times with second precision and a trailing Z. Each map
+entry has an initial `owner`, a `due_utc`, the `initial_revision` and
+`current_revision` of the complete subject including annexes, and an
+ordered `events` array. Revisions and evidence references use lowercase
+SHA-256 hex. Store no document bodies here.
+
+Each observation carries a contiguous integer `seq` starting at 1, the
+`actor`, the current `revision` before the observation and a `kind`.
+Exact repeats are idempotent. Conflicting repeats and gaps fail.
+
+| Kind | Extra fields | Meaning |
+| --- | --- | --- |
+| approve | evidence | Record a separate approver’s evidence for this revision |
+| attempt | operation | Remember an observed attempt until its result is established |
+| offer, accept | successor on offer | Retain custody until the named successor accepts |
+| revise | replacement | Invalidate old approval and verification while preserving uncertain delivery |
+| observe | operation, outcome, evidence | An independent observer reports delivered or absent for the original operation |
+| verify | evidence | A separate verifier confirms delivery of the current revision |
+
+Each actor keeps one role within the history. A prior delivery of a
+superseded revision remains open for corrective review. An overdue item
+escalates without disappearing. The projection cannot send, retry, sign
+or transfer a live lease. It checks structure and consistency only.
+Verify identity, chronology, source completeness and evidence against
+the authoritative store. Retain the history and refresh the observation
+time on each export. Without history only work coverage is evaluated.
+
 ## Boundary
 
 Ordinantia owns the work-graph schemas, offline validation rules, compliance

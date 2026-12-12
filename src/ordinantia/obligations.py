@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — accountable follow-up after task completion
+"""Replay scoped offline observations without authorising or repeating effects."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from graphlib import TopologicalSorter
+from typing import cast
+
+from ordinantia.jcs import jcs_sha256
+
+type Record = dict[str, object]
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}")
+_ID = re.compile(r"[A-Z]{2,8}-[1-9][0-9]*/ob-[0-9]{2}")
+
+
+def _require(ok: bool) -> None:
+    """Reject ambiguous observations without echoing their contents."""
+    if not ok:
+        raise ValueError("invalid obligation history")
+
+
+def _token(record: Record, key: str) -> str:
+    value = record[key]
+    _require(isinstance(value, str) and _TOKEN.fullmatch(value) is not None)
+    return str(value)
+
+
+def _digest(record: Record, key: str) -> str:
+    value = _token(record, key)
+    _require(re.fullmatch("[0-9a-f]{64}", value) is not None)
+    return value
+
+
+def _instant(record: Record, key: str) -> datetime:
+    value = _token(record, key)
+    _require(
+        re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value) is not None
+    )
+    return datetime.fromisoformat(value)
+
+
+@dataclass
+class _Case:
+    """One obligation survives changes of owner, subject and delivery status."""
+
+    owner: str
+    revision: str
+    successor: str = ""
+    approval: str = ""
+    verification: str = ""
+    pending: str = ""
+    delivered: str = ""
+    attempts: dict[str, str] = field(default_factory=dict)
+    revisions: set[str] = field(default_factory=set)
+    roles: dict[str, str] = field(default_factory=dict)
+
+    def bind(self, actor: str, role: str) -> None:
+        """Allow the same person to repeat a role without switching sides."""
+        _require(self.roles.setdefault(actor, role) == role)
+
+    def handover(self, kind: str, actor: str, event: Record) -> None:
+        if kind == "offer":
+            _require(actor == self.owner and not self.successor)
+            self.successor = _token(event, "successor")
+            _require(self.successor != self.owner)
+            self.bind(self.successor, "owner")
+        else:
+            _require(actor == self.successor)
+            self.owner, self.successor = actor, ""
+
+    def observe(self, actor: str, event: Record) -> None:
+        operation = _token(event, "operation")
+        _require(operation == self.pending)
+        outcome = _token(event, "outcome")
+        _require(outcome in {"delivered", "absent"})
+        _digest(event, "evidence")
+        self.bind(actor, "observer")
+        self.pending = ""
+        if outcome == "delivered":
+            self.delivered = self.attempts[operation]
+
+    def update(self, kind: str, actor: str, event: Record) -> None:
+        if kind == "revise":
+            _require(actor == self.owner)
+            revision = _digest(event, "replacement")
+            _require(revision not in self.revisions)
+            self.revisions.add(revision)
+            self.revision, self.approval, self.verification = revision, "", ""
+        elif kind == "approve":
+            self.bind(actor, "approver")
+            _require(not self.approval)
+            self.approval = _digest(event, "evidence")
+        elif kind == "attempt":
+            operation = _token(event, "operation")
+            _require(actor == self.owner and bool(self.approval) and not self.successor)
+            _require(not self.pending and not self.delivered and operation not in self.attempts)
+            self.pending = operation
+            self.attempts[operation] = self.revision
+        else:
+            _require(kind == "verify")
+            self.bind(actor, "verifier")
+            _require(
+                self.delivered == self.revision and not self.verification and bool(self.approval)
+            )
+            _require(not self.successor)
+            self.verification = _digest(event, "evidence")
+
+    def apply(self, event: Record) -> None:
+        actor, kind = _token(event, "actor"), _token(event, "kind")
+        _require(_digest(event, "revision") == self.revision)
+        if kind in {"offer", "accept"}:
+            self.handover(kind, actor, event)
+        elif kind == "observe":
+            self.observe(actor, event)
+        else:
+            self.update(kind, actor, event)
+
+    def next_step(self) -> str:
+        if self.pending:
+            return "reconcile"
+        if self.delivered and self.delivered != self.revision:
+            return "correct_prior_delivery"
+        if self.successor:
+            return "acknowledge_handover"
+        if self.verification:
+            return "verified"
+        if self.delivered:
+            return "verify"
+        return "await_evidence" if self.approval else "review"
+
+
+def _project(record: Record, as_of: datetime, used: set[str], work_done: bool) -> Record:
+    owner = _token(record, "owner")
+    case = _Case(owner, _digest(record, "initial_revision"), roles={owner: "owner"})
+    case.revisions.add(case.revision)
+    seen: dict[int, str] = {}
+    events = record["events"]
+    _require(isinstance(events, list))
+    for event in cast(list[Record], events):
+        seq = event["seq"]
+        _require(type(seq) is int)
+        number = cast(int, seq)
+        fingerprint = jcs_sha256(event)
+        if number in seen:
+            _require(seen[number] == fingerprint)
+            continue
+        _require(number == len(seen) + 1)
+        case.apply(event)
+        seen[number] = fingerprint
+    _require(case.revision == _digest(record, "current_revision"))
+    _require(used.isdisjoint(case.attempts))
+    used.update(case.attempts)
+    step = case.next_step()
+    if step == "verified" and not work_done:
+        step = "complete_work"
+    return {
+        "owner": case.owner,
+        "successor": case.successor or None,
+        "revision": case.revision,
+        "approval": case.approval or None,
+        "verification": case.verification or None,
+        "unknown_effects": [case.pending] if case.pending else [],
+        "remaining_condition": step,
+        "due_utc": record["due_utc"],
+        "escalate": _instant(record, "due_utc") <= as_of and step != "verified",
+        "history_digest": jcs_sha256(list(seen.values())),
+    }
+
+
+def _links(items: list[Record], key: str) -> dict[str, set[str]]:
+    result: dict[str, set[str]] = {}
+    for item in items:
+        links = item.get(key, [])
+        _require(isinstance(links, list))
+        for ref in cast(list[str], links):
+            _require(_ID.fullmatch(ref) is not None)
+            item_id = _token(item, "id")
+            owners = result.setdefault(ref, set())
+            _require(item_id not in owners)
+            owners.add(item_id)
+    return result
+
+
+def follow_up(bundle: Record) -> list[Record]:
+    """Return one row per declared responsibility, including unassigned or overdue work."""
+    items = cast(list[Record], bundle["items"])
+    _require(isinstance(items, list))
+    by_id = {_token(row, "id"): row for row in items}
+    _require(len(by_id) == len(items))
+    declared = _links(items, "obligations")
+    fulfils = _links(items, "fulfils")
+    records = cast(dict[str, Record], bundle.get("obligation_history", {}))
+    _require(isinstance(records, dict) and records.keys() <= declared.keys())
+    _require(fulfils.keys() <= declared.keys())
+    if "obligation_history" in bundle:
+        _require(records.keys() == declared.keys())
+    dependencies: TopologicalSorter[str] = TopologicalSorter()
+    used: set[str] = set()
+    rows: list[Record] = []
+    for ref in sorted(declared):
+        parent = ref.split("/")[0]
+        children = sorted(fulfils.get(ref, ()))
+        _require(declared[ref] == {parent} and parent not in children)
+        dependencies.add(parent, *children)
+        complete = bool(children) and all(by_id[k].get("state") == "done" for k in children)
+        row: Record = {"id": ref, "parent": parent, "fulfils": children, "work_done": complete}
+        if ref in records:
+            row.update(_project(records[ref], _instant(bundle, "as_of_utc"), used, complete))
+            complete = complete and row["remaining_condition"] == "verified"
+        row["open"] = not complete
+        rows.append(row)
+    dependencies.prepare()
+    return rows

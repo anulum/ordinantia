@@ -17,6 +17,9 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Offline follow-up for obligations, handovers, uncertain delivery and revision changes.
+- Programme completion checks resolve obligations through the work items that fulfil them.
+
 - Scoped entity and relation exports for offline retrieval.
 
 - Bounded offline task briefs, reviewed skill references and digest-checked handover deltas.

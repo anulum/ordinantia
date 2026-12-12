@@ -65,7 +65,7 @@ def test_handover(tmp_path: Path) -> None:
     prior = tmp_path / "prior"
     prior.write_text(json.dumps(result))
     assert _call(path, "--previous", str(prior))["replace"] == {}
-    parent = dict(task, id="AGENTIC-1", edges=[], legacy_ids=[])
+    parent = dict(task, id="AGENTIC-1", edges=[], legacy_ids=[], obligations=[])
     path.write_text(json.dumps({"items": [parent, task]}))
     delta = _call(path, "--previous", str(prior))
     assert set(delta["replace"]) == {"dependencies"}
@@ -147,8 +147,8 @@ def test_skill_catalogue(tmp_path: Path) -> None:
 def test_scoped_graph(tmp_path: Path) -> None:
     """Emit exact, reproducible graph files after budget checks only."""
     task = json.loads(ITEM.read_text())
-    parent = dict(task, id="AGENTIC-1", legacy_ids=[], edges=[])
-    sibling = dict(task, id="AGENTIC-2", legacy_ids=[])
+    parent = dict(task, id="AGENTIC-1", legacy_ids=[], obligations=[], edges=[])
+    sibling = dict(task, id="AGENTIC-2", legacy_ids=[], obligations=[])
     path = tmp_path / "bundle"
     path.write_text(json.dumps({"items": [task, parent, sibling]}))
     out = tmp_path / "index"

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TypedDict, cast
 
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.obligations import follow_up
 from ordinantia.schema_validation import validate_instance
 from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
 
@@ -114,6 +115,8 @@ def _snapshot(bundle: Record, item_id: str) -> Record:
         "references",
         "edges",
         "obligations",
+        "fulfils",
+        "due",
         "standing_envelope",
         "data_classification",
         "write_scope",
@@ -123,7 +126,12 @@ def _snapshot(bundle: Record, item_id: str) -> Record:
         "kind",
         "class",
     )
+    linked = set(cast(list[str], item.get("fulfils", [])))
+    obligations = [
+        row for row in follow_up(bundle) if row["parent"] == item_id or row["id"] in linked
+    ]
     return {
+        **({"follow_up": obligations} if obligations else {}),
         "task": {key: item[key] for key in keys if key in item},
         "revision": jcs_sha256(item),
         "constraints": jcs_sha256({k: v for k, v in bundle.items() if k != "items"}),
