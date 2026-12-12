@@ -22,6 +22,9 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Check a pair of signed release statements against exact wheels,
+  manifests and runtime, optional and test dependency pins.
+
 - Verify signed conformance statements against the host's pinned release
   decision, signing delegation and current withdrawals.
 

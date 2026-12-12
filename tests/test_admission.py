@@ -10,7 +10,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import zipfile
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +35,7 @@ from ordinantia.crypto import (
     sign_hybrid_dsse,
 )
 from ordinantia.jcs import jcs_sha256
+from ordinantia.paired_release import Candidate, DistributionPin, PairDecision, verify_pair
 
 type Record = dict[str, Any]
 
@@ -315,3 +319,189 @@ def test_release(tmp_path: Path) -> None:
     current = replace(decision, revocations_digest=jcs_sha256(withdrawal))
     with pytest.raises(ValueError, match="withdrawal"):
         replace(verifier, revocations=withdrawal)(signed)
+
+
+def _sha(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _member(
+    pilot: Pilot,
+    gate: Signer,
+    name: str,
+    visibility: str,
+    *,
+    version: str = "1.0.0",
+    metadata_name: str | None = None,
+    dependencies: str = "1.0.0",
+    padding: int = 0,
+    contract_override: bytes | None = None,
+) -> tuple[Candidate, DistributionPin]:
+    requirements = (
+        f"Requires-Dist: engine=={dependencies}\n"
+        f'Requires-Dist: engine[otel]=={dependencies}; extra == "otel"\n'
+        if visibility == "private"
+        else ""
+    )
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(
+            f"{name}-{version}.dist-info/METADATA",
+            f"Metadata-Version: 2.4\nName: {metadata_name or name}\nVersion: {version}\n"
+            f"License-Expression: MIT\n{requirements}\n" + " " * padding,
+        )
+        if visibility == "private":
+            record = json.dumps(
+                dict(
+                    schema_version="synapse-fleet.core-compatibility.v3",
+                    fleet_version=version,
+                    product_core=dict(version="1.0.0", requirement="engine==1.0.0"),
+                    test_window=dict(current="1.0.0"),
+                    capability_support=[dict(released_core_version="1.0.0")],
+                )
+            ).encode()
+            archive.writestr("synapse_fleet/core_compatibility.json", contract_override or record)
+    wheel = output.getvalue()
+    manifest = f'[project]\nname="{name}"\nversion="{version}"\nlicense="MIT"\n'.encode()
+    if visibility == "private":
+        manifest += b'dependencies=["engine==1.0.0","other>=2"]\n'
+        manifest += b'[project.optional-dependencies]\notel=["engine[otel]==1.0.0"]\n'
+        manifest += b'[dependency-groups]\ntest=["engine==1.0.0"]\n'
+    surfaces = {
+        key: key.encode()
+        for key in (
+            "README.md",
+            "COMPLIANCE.md",
+            "PRACTICES.md",
+            "software.jsonld",
+            "discoverability.json",
+        )
+    }
+    repo = f"{visibility}/{name}"
+    statement = json.loads(STATEMENT)
+    statement["predicate"].update(
+        project=name, repository=repo, visibility=visibility, license="MIT", version=version
+    )
+    statement["subject"] = [
+        dict(name=key, digest={"sha256": _sha(value)}) for key, value in surfaces.items()
+    ]
+    raw = json.dumps(statement).encode()
+    decision = ReleaseDecision(
+        pilot.name,
+        repo,
+        "a" * 40,
+        _sha(raw),
+        gate.stem,
+        pilot.decision.root_digest,
+        pilot.decision.revocations_digest,
+        pilot.decision.anchor,
+        pilot.at(300),
+    )
+    return Candidate(
+        pilot.proof.root,
+        [pilot.certificate(gate)],
+        pilot.proof.revocations,
+        json.dumps(gate.sign(MEDIA, raw)).encode(),
+        manifest,
+        wheel,
+        surfaces,
+    ), DistributionPin(decision, _sha(manifest), _sha(wheel))
+
+
+def _fixed(decision: PairDecision) -> Callable[[], PairDecision]:
+    return lambda: decision
+
+
+def test_pair(tmp_path: Path) -> None:
+    """Withhold a pair if the provider, consumer or current decision changes."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    public, pin = _member(pilot, gate, "engine", "public")
+    private, consumer = _member(pilot, gate, "client", "private")
+    lock = (
+        f'[[packages]]\nname="engine"\nversion="1.0.0"\n'
+        f'wheels=[{{hashes={{sha256="{pin.wheel_sha256}"}}}}]\n'
+    ).encode()
+    private = replace(private, lock=lock)
+    decision = PairDecision(pin, consumer, "otel", "test", _sha(lock))
+    with pytest.raises(ValueError, match="unexpected consumer lock"):
+        verify_pair(public, replace(private, lock=b""), current=_fixed(decision))
+    for data, reason in [
+        (lock.replace(b"1.0.0", b"1.0.1"), "locked provider"),
+        (lock.replace(pin.wheel_sha256.encode(), b"0" * 64), "locked provider"),
+        (lock + b'marker="other"\n', "unconditional"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            verify_pair(
+                public,
+                replace(private, lock=data),
+                current=_fixed(replace(decision, consumer_lock_sha256=_sha(data))),
+            )
+    assert verify_pair(public, private, current=lambda: decision) == decision
+    with zipfile.ZipFile(io.BytesIO(private.wheel)) as archive:
+        record = archive.read("synapse_fleet/core_compatibility.json")
+    for altered, reason in [
+        (b'{"version":0,"version":1}', "ambiguous compatibility"),
+        (b" " * 1048577, "oversized compatibility"),
+        (record.replace(b"engine==1.0.0", b"engine==0.9.0"), "packaged compatibility"),
+        (
+            record.replace(
+                b'"released_core_version": "1.0.0"', b'"released_core_version": "0.9.0"'
+            ),
+            "capability release",
+        ),
+    ]:
+        candidate, selection = _member(pilot, gate, "client", "private", contract_override=altered)
+        with pytest.raises(ValueError, match=reason):
+            verify_pair(
+                public,
+                replace(candidate, lock=lock),
+                current=_fixed(replace(decision, consumer=selection)),
+            )
+    changes = iter((decision, None))
+    with pytest.raises(ValueError, match="pair decision changed"):
+        verify_pair(public, private, current=lambda: next(changes))
+    with pytest.raises(ValueError, match="distinct release"):
+        verify_pair(public, private, current=lambda: None)
+    with pytest.raises(ValueError, match="audience"):
+        verify_pair(
+            private, public, current=lambda: PairDecision(consumer, pin, "otel", "test", _sha(lock))
+        )
+    with pytest.raises(ValueError, match="build inputs"):
+        verify_pair(public, replace(private, wheel=private.wheel + b" "), current=lambda: decision)
+    for surfaces in ({}, {**public.surfaces, "README.md": b"other"}):
+        with pytest.raises(ValueError, match="surface"):
+            verify_pair(replace(public, surfaces=surfaces), private, current=lambda: decision)
+    for source, problem in [
+        (b'name="client"', "manifest"),
+        (b'dependencies=["engine==', "runtime"),
+        (b"engine[otel]==", "optional"),
+        (b'test=["engine==', "test pin"),
+    ]:
+        data = private.manifest.replace(
+            source, source.replace(b"client", b"other") if b"client" in source else source + b"9"
+        )
+        changed = replace(decision, consumer=replace(consumer, manifest_sha256=_sha(data)))
+        with pytest.raises(ValueError, match=problem):
+            verify_pair(public, replace(private, manifest=data), current=_fixed(changed))
+
+
+def test_wheel_metadata(tmp_path: Path) -> None:
+    """Require the exact release profile even when a different wheel has a trusted digest."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    public, pin = _member(pilot, gate, "engine", "public")
+    for (other, selection), problem in [
+        (_member(pilot, gate, "client", "private", dependencies="0.9.0"), "wheel pin"),
+        (_member(pilot, gate, "client", "private", metadata_name="wrong"), "distribution does not"),
+        (_member(pilot, gate, "client", "private", padding=4194304), "oversized"),
+        (_member(pilot, gate, "client", "private", version="1.0.0a1"), "three-part"),
+        (_member(pilot, gate, "bad_name", "private"), "noncanonical"),
+        (_member(pilot, gate, "engine", "private"), "distinct distributions"),
+    ]:
+        with pytest.raises(ValueError, match=problem):
+            verify_pair(
+                public,
+                other,
+                current=_fixed(PairDecision(pin, selection, "otel", "test", _sha(b""))),
+            )

@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — paired offline release verification
+"""Check two exact distributions under a single revocable host decision."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import tomllib
+import zipfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.parser import BytesParser
+
+from ordinantia.admission import Document
+from ordinantia.conformance import ReleaseDecision, ReleaseVerifier
+from ordinantia.crypto import parse_utc_timestamp
+
+
+@dataclass(frozen=True)
+class DistributionPin:
+    """Independent host selection of a release and the corresponding build evidence."""
+
+    release: ReleaseDecision
+    manifest_sha256: str
+    wheel_sha256: str
+
+
+@dataclass(frozen=True)
+class PairDecision:
+    """Select an exact public dependency and its private consumer."""
+
+    provider: DistributionPin
+    consumer: DistributionPin
+    extra: str
+    test_group: str
+    consumer_lock_sha256: str
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Supply public trust evidence and immutable bytes from one build."""
+
+    root: Document
+    chain: Sequence[Document]
+    revocations: Document
+    envelope: bytes
+    manifest: bytes
+    wheel: bytes
+    surfaces: Mapping[str, bytes]
+    lock: bytes = b""
+
+
+@dataclass(frozen=True)
+class _Package:
+    name: str
+    version: str
+    requirements: tuple[str, ...]
+
+
+def _digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _package(wheel: bytes, predicate: Document) -> _Package:
+    with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+        (info,) = [
+            entry for entry in archive.infolist() if entry.filename.endswith(".dist-info/METADATA")
+        ]
+        if info.file_size > 4_194_304:
+            raise ValueError("oversized distribution metadata")
+        metadata = BytesParser().parsebytes(archive.read(info), headersonly=True)
+    (name,) = metadata.get_all("Name", [])
+    (version,) = metadata.get_all("Version", [])
+    (expression,) = metadata.get_all("License-Expression", [])
+    if (name, version, expression) != (
+        predicate["project"],
+        predicate["version"],
+        predicate["license"],
+    ):
+        raise ValueError("distribution does not match statement")
+    if metadata.defects or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        raise ValueError("noncanonical distribution metadata")
+    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2}", version):
+        raise ValueError("expected a three-part release version")
+    return _Package(name, version, tuple(metadata.get_all("Requires-Dist", [])))
+
+
+def _check_surfaces(subjects: Sequence[Document], surfaces: Mapping[str, bytes]) -> None:
+    names = {
+        "COMPLIANCE.md",
+        "PRACTICES.md",
+        "README.md",
+        "discoverability.json",
+        "software.jsonld",
+    }
+    if len(subjects) != len(names) or set(surfaces) != names:
+        raise ValueError("incomplete release surfaces")
+    for item in subjects:
+        name = str(item["name"])
+        if name not in names or item["digest"] != {"sha256": _digest(surfaces[name])}:
+            raise ValueError("inconsistent release surface")
+        names.remove(name)
+
+
+def _check_member(candidate: Candidate, pin: DistributionPin, visibility: str) -> _Package:
+    if (_digest(candidate.manifest), _digest(candidate.wheel)) != (
+        pin.manifest_sha256,
+        pin.wheel_sha256,
+    ):
+        raise ValueError("unexpected build inputs")
+    verify = ReleaseVerifier(
+        candidate.root, candidate.chain, candidate.revocations, lambda: pin.release
+    )
+    _, payload = verify(candidate.envelope)
+    statement = json.loads(payload)
+    predicate = statement["predicate"]
+    if predicate["visibility"] != visibility:
+        raise ValueError("wrong release audience")
+    _check_surfaces(statement["subject"], dict(candidate.surfaces))
+    package = _package(candidate.wheel, predicate)
+    project = tomllib.loads(candidate.manifest.decode())["project"]
+    if (project["name"], project["version"], project["license"]) != (
+        package.name,
+        package.version,
+        predicate["license"],
+    ):
+        raise ValueError("manifest and wheel disagree")
+    return package
+
+
+def _pins(requirements: Sequence[str], name: str) -> list[str]:
+    found = []
+    for requirement in requirements:
+        token = re.match(r"\s*([A-Za-z0-9_.-]+)", requirement)
+        if token and re.sub(r"[-_.]+", "-", token[1]).lower() == name:
+            found.append(requirement)
+    return sorted(found)
+
+
+def _dependencies(
+    provider: _Package, consumer: _Package, manifest: bytes, decision: PairDecision
+) -> None:
+    name = provider.name
+    base = f"{name}=={provider.version}"
+    extra = decision.extra
+    optional = f"{name}[{extra}]=={provider.version}"
+    data = tomllib.loads(manifest.decode())
+    project = data["project"]
+    if _pins(project["dependencies"], name) != [base]:
+        raise ValueError("runtime pin mismatch")
+    if _pins(project["optional-dependencies"][extra], name) != [optional]:
+        raise ValueError("optional pin mismatch")
+    if _pins(data["dependency-groups"][decision.test_group], name) != [base]:
+        raise ValueError("test pin mismatch")
+    if _pins(consumer.requirements, name) != sorted([base, f'{optional}; extra == "{extra}"']):
+        raise ValueError("wheel pin mismatch")
+
+
+def _check_lock(provider: _Package, lock: bytes, decision: PairDecision) -> None:
+    if _digest(lock) != decision.consumer_lock_sha256:
+        raise ValueError("unexpected consumer lock")
+    packages = tomllib.loads(lock.decode())["packages"]
+    (entry,) = [
+        item for item in packages if re.sub(r"[-_.]+", "-", item["name"]).lower() == provider.name
+    ]
+    (wheel,) = entry["wheels"]
+    if (
+        entry["version"] != provider.version
+        or wheel["hashes"]["sha256"] != decision.provider.wheel_sha256
+    ):
+        raise ValueError("locked provider mismatch")
+    if set(entry) - {"name", "version", "wheels"}:
+        raise ValueError("expected unconditional wheel-only provider")
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("ambiguous compatibility record")
+    return result
+
+
+def _compatibility(provider: _Package, consumer: _Package, wheel: bytes) -> None:
+    """Check the Fleet v3 compatibility record actually packaged in the wheel."""
+    with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+        (info,) = [
+            entry
+            for entry in archive.infolist()
+            if entry.filename == "synapse_fleet/core_compatibility.json"
+        ]
+        if info.file_size > 1048576:
+            raise ValueError("oversized compatibility record")
+        contract = json.loads(archive.read(info).decode(), object_pairs_hook=_unique)
+    if (
+        contract["schema_version"] != "synapse-fleet.core-compatibility.v3"
+        or contract["fleet_version"] != consumer.version
+        or contract["product_core"]
+        != {"version": provider.version, "requirement": f"{provider.name}=={provider.version}"}
+        or contract["test_window"]["current"] != provider.version
+    ):
+        raise ValueError("packaged compatibility mismatch")
+    for capability in contract["capability_support"]:
+        if capability["released_core_version"] not in (None, provider.version):
+            raise ValueError("capability release mismatch")
+
+
+def verify_pair(
+    provider: Candidate, consumer: Candidate, *, current: Callable[[], PairDecision | None]
+) -> PairDecision:
+    """Check one cohort and withhold both results if any evidence or authorisation changes."""
+    decision = current()
+    if (
+        decision is None
+        or decision.provider.release.repository == decision.consumer.release.repository
+    ):
+        raise ValueError("distinct release decisions required")
+    public = _check_member(provider, decision.provider, "public")
+    private = _check_member(consumer, decision.consumer, "private")
+    if public.name == private.name:
+        raise ValueError("distinct distributions required")
+    _dependencies(public, private, consumer.manifest, decision)
+    _check_lock(public, consumer.lock, decision)
+    _compatibility(public, private, consumer.wheel)
+    expires = min(
+        parse_utc_timestamp(pin.release.expires_utc)
+        for pin in (decision.provider, decision.consumer)
+    )
+    if current() != decision or datetime.now(UTC) >= expires:
+        raise ValueError("pair decision changed")
+    return decision
