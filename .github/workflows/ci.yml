@@ -112,6 +112,28 @@ jobs:
               --typeguard-collection-check-strategy=ALL_ITEMS
           fi
 
+      - name: Export complete coverage after validation
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'anulum/ordinantia' &&
+          github.event.repository.visibility == 'public' &&
+          github.ref == 'refs/heads/main' &&
+          matrix.python-version == '3.12'
+        run: python -m coverage xml -o coverage.xml
+      - name: Publish public main coverage
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'anulum/ordinantia' &&
+          github.event.repository.visibility == 'public' &&
+          github.ref == 'refs/heads/main' &&
+          matrix.python-version == '3.12'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./coverage.xml
+          disable_search: true
+          fail_ci_if_error: true
+
   compatibility:
     name: ${{ matrix.lane }} (Python ${{ matrix.python }})
     runs-on: ${{ matrix.runner }}

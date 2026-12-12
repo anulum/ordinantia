@@ -1027,3 +1027,29 @@ def test_owner_brand_marks_reuse_override_and_kit_digests() -> None:
     )
     for rel in expected_digests:
         assert rel in emblem_text, rel
+
+
+def test_public_coverage_delivery_scope() -> None:
+    """Only a successful public main push can export the full Python coverage report."""
+    ci = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    steps = ci["jobs"]["validation"]["steps"]
+    validation, export, publish = steps[-3:]
+    assert "--cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100" in validation["run"]
+    assert export["run"] == "python -m coverage xml -o coverage.xml"
+    assert (
+        export["if"]
+        == publish["if"]
+        == (
+            "github.event_name == 'push' && github.repository == 'anulum/ordinantia' && "
+            "github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && "
+            "matrix.python-version == '3.12'"
+        )
+    )
+    assert publish["uses"].startswith("codecov/codecov-action@")
+    assert publish["with"]["files"] == "./coverage.xml"
+    assert publish["with"]["disable_search"] is True
+    assert publish["with"]["fail_ci_if_error"] is True
+    assert (
+        "codecov.io/gh/anulum/ordinantia/branch/main/graph/badge.svg"
+        in (REPO_ROOT / "README.md").read_text()
+    )
