@@ -14,7 +14,6 @@ import json
 import os
 import re
 import struct
-import subprocess
 import sys
 import zlib
 from collections.abc import Mapping, Sequence
@@ -26,6 +25,17 @@ from typing import Final, TextIO
 
 from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
+from dulwich.diff_tree import tree_changes
+from dulwich.errors import (
+    FileFormatException,
+    NotGitRepository,
+    ObjectMissing,
+    WrongObjectException,
+)
+from dulwich.graph import find_merge_base
+from dulwich.objectspec import parse_commit, parse_object
+from dulwich.porcelain import status
+from dulwich.repo import Repo
 
 MIN_SPDX_END_YEAR: Final[int] = 2026
 HASH_HEADER_PREFIX = (
@@ -195,40 +205,6 @@ def _validate_license_sidecar_year(lines: Sequence[str], *, active_year: int) ->
     return year
 
 
-def _parse_porcelain_z(raw: bytes) -> frozenset[str]:
-    """Parse ``git status --porcelain=v1 -z`` bytes, consuming rename/copy original paths."""
-    tokens = raw.split(b"\0")
-    touched: set[str] = set()
-    idx = 0
-    while idx < len(tokens):
-        entry = tokens[idx]
-        idx += 1
-        if len(entry) < 4:
-            continue
-        xy = entry[:2]
-        path = entry[3:].decode("utf-8", "strict")
-        if b"R" in xy or b"C" in xy:
-            idx += 1
-        if xy not in {b"D ", b" D", b"DD"}:
-            touched.add(path)
-    return frozenset(touched)
-
-
-def _run_git_bytes(root: Path, args: Sequence[str]) -> bytes | None:
-    """Run ``git -C <root> <args>`` and return stdout bytes, or None on any failure."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
 def _detect_git_touched_paths(
     root: Path,
     *,
@@ -252,38 +228,40 @@ def _detect_git_touched_paths(
         return frozenset(), ()
 
     touched: set[str] = set()
-    if clean_base:
-        rev_out = _run_git_bytes(
-            root,
-            ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{clean_base}^{{commit}}"],
-        )
-        if rev_out is None:
-            return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
-        resolved_base = rev_out.decode("utf-8", "strict").strip()
-        diff_out = _run_git_bytes(
-            root,
-            [
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "--diff-filter=AM",
-                f"{resolved_base}...HEAD",
-            ],
-        )
-        if diff_out is None:
-            return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
-        for raw_path in diff_out.split(b"\0"):
-            if raw_path:
-                touched.add(raw_path.decode("utf-8", "strict"))
-
-    status_out = _run_git_bytes(
-        root,
-        ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
-    )
-    if status_out is None:
-        return frozenset(), (ProvenanceIssue(".", "git_status_failed"),)
-    touched.update(_parse_porcelain_z(status_out))
+    failure = "git_diff_failed" if clean_base else "git_status_failed"
+    try:
+        with Repo(root) as repo:
+            if not (Path(repo.controldir()) / "HEAD").is_file():
+                return frozenset(), (ProvenanceIssue(".", failure),)
+            if clean_base:
+                head = parse_commit(repo, repo.head())
+                base = parse_commit(repo, parse_object(repo, clean_base).id)
+                bases = find_merge_base(repo, [base.id, head.id])
+                if not bases:
+                    return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
+                common = parse_commit(repo, bases[0])
+                for delta in tree_changes(repo.object_store, common.tree, head.tree):
+                    if delta.new is not None:
+                        touched.add(delta.new.path.decode("utf-8"))
+            failure = "git_status_failed"
+            state = status(repo, untracked_files="all", optional_locks=False)
+            for group in (
+                state.staged["add"],
+                state.staged["modify"],
+                state.unstaged,
+                state.untracked,
+            ):
+                touched.update(Path(path.decode("utf-8")).as_posix() for path in group)
+    except (
+        OSError,
+        KeyError,
+        ValueError,
+        NotGitRepository,
+        FileFormatException,
+        WrongObjectException,
+        ObjectMissing,
+    ):
+        return frozenset(), (ProvenanceIssue(".", failure),)
     return frozenset(touched), ()
 
 

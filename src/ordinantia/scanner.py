@@ -13,11 +13,16 @@ import fnmatch
 import hashlib
 import os
 import re
-import subprocess
+import stat
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Final, cast
+
+from dulwich.errors import NotGitRepository
+from dulwich.object_store import iter_tree_contents
+from dulwich.objectspec import parse_commit
+from dulwich.repo import Repo
 
 from ordinantia.jcs import jcs_sha256
 from ordinantia.standard_packs import load_standards_registry
@@ -126,29 +131,65 @@ _ROW_CONTENT_RULES: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], bool
 }
 
 
-def _git_head_files(git_dir: Path) -> list[str]:
-    """List committed file paths at ``HEAD`` using immutable Git object reads only."""
-    done = subprocess.run(
-        ["git", f"--git-dir={git_dir}", "ls-tree", "-r", "--name-only", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        return []
-    return [line for line in done.stdout.splitlines() if line]
+def _committed_rows(
+    git_dir: Path,
+    row_ids: Sequence[str],
+    head_files: Sequence[str] | None = None,
+    blob_cache: dict[str, bytes] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Index only regular files from a single commit, keyed by practice and path."""
+    root = git_dir.parent if git_dir.name == ".git" and git_dir.is_file() else git_dir
+    try:
+        repo = Repo(root)
+    except (NotGitRepository, OSError):
+        return {}
+    with repo:
+        try:
+            commit = parse_commit(repo, repo.head())
+        except KeyError:
+            return {}
+        rows: dict[str, dict[str, str]] = {code: {} for code in row_ids}
+        selected = None if head_files is None else set(head_files)
+        for entry in iter_tree_contents(repo.object_store, commit.tree):
+            if not stat.S_ISREG(entry.mode):
+                continue
+            rel = entry.path.decode("utf-8", errors="surrogateescape")
+            if selected is not None and rel not in selected:
+                continue
+            matches = {
+                code
+                for code in rows
+                if code in _ROW_PATH_REGEXES and _ROW_PATH_REGEXES[code].search(rel)
+            }
+            rules = {
+                code: rule
+                for code in rows
+                if (rule := _ROW_CONTENT_RULES.get(code)) is not None and rule[0].search(rel)
+            }
+            if not matches and not rules:
+                continue
+            raw = repo.object_store.get_raw(entry.sha)[1]
+            if blob_cache is not None:
+                blob_cache[rel] = raw
+            for code, (_, needle, strip_spdx) in rules.items():
+                text = raw.decode("utf-8", errors="replace")
+                if strip_spdx:
+                    text = "\n".join(
+                        line
+                        for line in text.splitlines()
+                        if "spdx-license-identifier" not in line.lower()
+                    )
+                if needle.search(text):
+                    matches.add(code)
+            digest = hashlib.sha256(raw).hexdigest()
+            for code in matches:
+                rows[code][rel] = digest
+        return rows
 
 
-def _git_head_blob(git_dir: Path, rel_path: str, cache: dict[str, bytes]) -> bytes:
-    """Read raw bytes of committed ``HEAD:<rel_path>`` from immutable Git objects."""
-    if rel_path not in cache:
-        done = subprocess.run(
-            ["git", f"--git-dir={git_dir}", "show", f"HEAD:{rel_path}"],
-            capture_output=True,
-            check=False,
-        )
-        cache[rel_path] = done.stdout
-    return cache[rel_path]
+def _row_artifacts(rows: dict[str, dict[str, str]], codes: Sequence[str]) -> list[dict[str, str]]:
+    by_path = {path: digest for code in codes for path, digest in rows.get(code, {}).items()}
+    return [{"path": path, "sha256": by_path[path]} for path in sorted(by_path)]
 
 
 def resolve_git_head_row_artifacts(
@@ -158,40 +199,27 @@ def resolve_git_head_row_artifacts(
     head_files: Sequence[str] | None = None,
     blob_cache: dict[str, bytes] | None = None,
 ) -> list[dict[str, str]]:
-    """Resolve committed ``HEAD`` artefact paths and SHA-256 digests proving ``row_ids`` (E1)."""
-    files = list(head_files) if head_files is not None else _git_head_files(git_dir)
-    if not files:
-        return []
-    cache = blob_cache if blob_cache is not None else {}
-    matched: set[str] = set()
-    for code in row_ids:
-        path_re = _ROW_PATH_REGEXES.get(code)
-        if path_re is not None:
-            for rel in files:
-                if path_re.search(rel):
-                    matched.add(rel)
-        content_rule = _ROW_CONTENT_RULES.get(code)
-        if content_rule is not None:
-            cand_re, needle_re, strip_spdx = content_rule
-            for rel in files:
-                if not cand_re.search(rel):
-                    continue
-                text = _git_head_blob(git_dir, rel, cache).decode("utf-8", errors="replace")
-                if strip_spdx:
-                    text = "\n".join(
-                        ln
-                        for ln in text.splitlines()
-                        if "spdx-license-identifier" not in ln.lower()
-                    )
-                if needle_re.search(text):
-                    matched.add(rel)
-    return [
-        {
-            "path": rel,
-            "sha256": hashlib.sha256(_git_head_blob(git_dir, rel, cache)).hexdigest(),
-        }
-        for rel in sorted(matched)
-    ]
+    """Resolve evidence from regular files at one Git commit.
+
+    Parameters
+    ----------
+    git_dir : Path
+        Git directory or linked worktree pointer.
+    row_ids : Sequence[str]
+        Practice identifiers to match.
+    head_files : Sequence[str], optional
+        Restrict the search to these paths in the selected commit.
+    blob_cache : dict[str, bytes], optional
+        Receives the raw contents read during the scan. Previously cached
+        bytes cannot establish the identity of an object in this commit.
+
+    Returns
+    -------
+    list of dict
+        Unique evidence paths and SHA-256 digests, sorted by path.
+    """
+    rows = _committed_rows(git_dir, row_ids, head_files, blob_cache)
+    return _row_artifacts(rows, tuple(rows))
 
 
 def _extract_reuse_patterns(reuse_toml_text: str) -> tuple[str, ...]:
@@ -314,8 +342,12 @@ def scan_repository_evidence(
     effective_git_dir: Path | None = git_dir
     if effective_git_dir is None and repo_root is not None and (repo_root / ".git").exists():
         effective_git_dir = repo_root / ".git"
-    head_files = _git_head_files(effective_git_dir) if effective_git_dir is not None else []
-    blob_cache: dict[str, bytes] = {}
+    active_rows = [code for code, status in row_map.items() if status == "y"]
+    committed = (
+        _committed_rows(effective_git_dir, active_rows)
+        if effective_git_dir is not None and active_rows
+        else {}
+    )
 
     rel_set: frozenset[str] = frozenset()
     config_parts: list[str] = []
@@ -446,16 +478,7 @@ def scan_repository_evidence(
                     resolved_arts = (
                         list(explicit_arts)
                         if explicit_arts is not None
-                        else (
-                            resolve_git_head_row_artifacts(
-                                effective_git_dir,
-                                mapped_rows,
-                                head_files=head_files,
-                                blob_cache=blob_cache,
-                            )
-                            if effective_git_dir is not None
-                            else []
-                        )
+                        else _row_artifacts(committed, mapped_rows)
                     )
                     if not resolved_arts:
                         raise ValueError(

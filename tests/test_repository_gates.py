@@ -25,7 +25,6 @@ import yaml
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-import check_source_provenance as prov_mod
 from check_api_breaks import check_api_breaks
 from check_api_breaks import main as api_main
 from check_commit_message import AUTHORSHIP
@@ -33,7 +32,6 @@ from check_commit_message import main as commit_main
 from check_repository_metadata import main as meta_main
 from check_repository_metadata import validate_repository_metadata
 from check_source_provenance import (
-    _parse_porcelain_z,
     current_spdx_end_year,
     validate_source_provenance,
 )
@@ -636,6 +634,7 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     committed = repo / "tools/probe_committed.py"
     committed_2026 = py_orig
     committed.write_text(committed_2026, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "rm", "-q", ".editorconfig"], check=True)
     subprocess.run(["git", "-C", str(repo), "add", "tools/probe_committed.py"], check=True)
     subprocess.run(
         ["git", "-C", str(repo), "commit", "-q", "-m", "add committed 2026 probe"], check=True
@@ -671,13 +670,9 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     )
     shutil.rmtree(probe_pkg)
 
-    # B3: Porcelain -z parser consumes rename/copy orig_path cleanly; real git mv caught in 2027
-    parsed = _parse_porcelain_z(
-        b"R  tools/moved.py\0tools/preflight.py\0"
-        b"C  tools/copied.py\0tools/orig.py\0"
-        b"D  tools/deleted.py\0"
-    )
-    assert parsed == frozenset({"tools/moved.py", "tools/copied.py"})
+    # Exercise the destination of a real rename and a staged copy.
+    shutil.copyfile(repo / "tools/preflight.py", repo / "tools/copied.py")
+    subprocess.run(["git", "-C", str(repo), "add", "tools/copied.py"], check=True)
     subprocess.run(
         ["git", "-C", str(repo), "mv", "src/ordinantia/__init__.py", "src/ordinantia/moved_mod.py"],
         check=True,
@@ -686,7 +681,8 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     assert any(
         i.path == "src/ordinantia/moved_mod.py" and i.code == "stale_header_year" for i in mv_issues
     )
-    assert not any("init" in i.path and i.path.startswith("it") for i in mv_issues)
+    assert any(i.path == "tools/copied.py" and i.code == "stale_header_year" for i in mv_issues)
+    assert not any(i.path == "src/ordinantia/__init__.py" for i in mv_issues)
     subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "HEAD"], check=True)
 
     # B4: Git failures & option-injection hardening (--base starting with '-') fail closed
@@ -722,28 +718,22 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         )
     ] == ["git_diff_failed"]
 
-    def _rev_ok_diff_fail(_root: Path, args: list[str]) -> bytes | None:
-        return f"{base_sha}\n".encode() if args[0] == "rev-parse" else None
-
-    with monkeypatch.context() as mp:
-        mp.setattr(prov_mod, "_run_git_bytes", _rev_ok_diff_fail)
-        assert [
-            i.code
-            for i in validate_source_provenance(repo, now_utc=start_2027, base_ref=base_sha, env={})
-        ] == ["git_diff_failed"]
+    unrelated = subprocess.check_output(
+        ["git", "-C", str(repo), "commit-tree", "HEAD^{tree}", "-m", "unrelated root"],
+        text=True,
+    ).strip()
+    assert [
+        i.code
+        for i in validate_source_provenance(repo, now_utc=start_2027, base_ref=unrelated, env={})
+    ] == ["git_diff_failed"]
 
     broken = _copy_repo(tmp_path / "broken_git")
     (broken / ".git").write_text("gitdir: /nonexistent/broken/gitdir\n", encoding="utf-8")
     assert [i.code for i in validate_source_provenance(broken, env={})] == ["git_status_failed"]
 
-    def _raise_oserror(*_args: object, **_kwargs: object) -> object:
-        raise FileNotFoundError("git binary missing")
-
     with monkeypatch.context() as mp:
-        mp.setattr(subprocess, "run", _raise_oserror)
-        assert [i.code for i in validate_source_provenance(repo, now_utc=start_2027, env={})] == [
-            "git_status_failed"
-        ]
+        mp.setenv("PATH", "")
+        assert validate_source_provenance(repo, now_utc=start_2027, base_ref="HEAD", env={}) == ()
 
 
 def test_workflow_policy_gate_catches_missing_extra_write_timeout_and_unpinned(
@@ -909,6 +899,24 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
     )
     subprocess.run(["git", "-C", str(repo), "restore", "--staged", "src/demo/alias.py"], check=True)
 
+    # A source root must be a directory and all names must be portable.
+    def tree_with(item: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "mktree"], input=item, text=True
+        ).strip()
+
+    bad_name = tree_with(f"100644 blob {target}\tbad:name.py\n")
+    for tree_entry in (f"100644 blob {target}", f"040000 tree {bad_name}"):
+        bad_root = tree_with(f"{tree_entry}\tsrc\n")
+        bad_src = subprocess.check_output(
+            ["git", "-C", str(repo), "commit-tree", bad_root, "-m", "invalid source root"],
+            text=True,
+        ).strip()
+        assert check_api_breaks(repo, base=bad_src, package="demo") == (
+            2,
+            ("base_source_export_failed",),
+        )
+
     # 2. All-zero base resolves via merge-base against default_branch
     assert check_api_breaks(repo, base="0" * 40, package="demo", default_branch="main") == (0, ())
     assert check_api_breaks(
@@ -969,16 +977,10 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
     assert check_api_breaks(repo, base=base_sha, package="demo") == (2, ("missing_changelog",))
     (repo / "CHANGELOG.md").write_text(changelog_base, encoding="utf-8")
 
-    # 6. subprocess OSError + CLI --help / unknown flag
-    def _raise_oserror(*_args: object, **_kwargs: object) -> object:
-        raise FileNotFoundError("git binary missing")
-
+    # 6. Read the baseline without an external Git binary.
     with monkeypatch.context() as mp:
-        mp.setattr(subprocess, "run", _raise_oserror)
-        assert check_api_breaks(repo, base=base_sha, package="demo") == (
-            2,
-            ("invalid_base_revision",),
-        )
+        mp.setenv("PATH", "")
+        assert check_api_breaks(repo, base="HEAD", package="demo") == (1, ("demo.legacy",))
 
     assert api_main(["--help"], stdout=io.StringIO()) == 0
     assert api_main(["--unknown-flag"], stdout=io.StringIO()) == 4

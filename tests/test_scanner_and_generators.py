@@ -15,6 +15,7 @@ import io
 import json
 import re
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -1869,3 +1870,90 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         == 2
     )
     assert json.loads(cli_bad_pub.getvalue())["status"] == "refused"
+
+
+def test_committed_evidence_ignores_unverified_cache_and_missing_paths(tmp_path: Path) -> None:
+    """Only regular tracked blobs can prove a practice, including non-ASCII paths."""
+    repo = tmp_path / "evidence"
+    (repo / "dáta").mkdir(parents=True)
+    (repo / ".editorconfig").write_bytes(b"committed")
+    (repo / "dáta/py.typed").write_bytes(b"typed")
+    (repo / "REUSE.toml").write_bytes(b"unrequested")
+    _init_git_repo(repo)
+    (repo / ".editorconfig").write_bytes(b"working tree")
+    cache = {".editorconfig": b"stale"}
+    actual = resolve_git_head_row_artifacts(
+        repo / ".git",
+        ("F34", "F21", "C01"),
+        head_files=[".editorconfig", "llms.txt", "dáta/py.typed"],
+        blob_cache=cache,
+    )
+    assert actual == [
+        {"path": ".editorconfig", "sha256": hashlib.sha256(b"committed").hexdigest()},
+        {"path": "dáta/py.typed", "sha256": hashlib.sha256(b"typed").hexdigest()},
+    ]
+    assert cache[".editorconfig"] == b"committed"
+    assert resolve_git_head_row_artifacts(repo / ".git", ("C01",)) == actual[1:]
+
+
+def test_evidence_stays_on_one_commit_during_a_real_branch_update(tmp_path: Path) -> None:
+    """Advance HEAD after inventory but before resolving the first row."""
+    repo = tmp_path / "changes"
+    repo.mkdir()
+    (repo / ".editorconfig").write_bytes(b"initial")
+    _init_git_repo(repo)
+    (repo / ".editorconfig").write_bytes(b"next")
+    subprocess.run(["git", "-C", str(repo), "add", ".editorconfig"], check=True)
+
+    class AdvancingRows(list[str]):
+        def __iter__(self) -> Iterator[str]:
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo),
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "advance",
+                ],
+                check=True,
+            )
+            return super().__iter__()
+
+    initial = resolve_git_head_row_artifacts(repo / ".git", AdvancingRows(["F34"]))
+    assert initial[0]["sha256"] == hashlib.sha256(b"initial").hexdigest()
+    assert resolve_git_head_row_artifacts(repo / ".git", ("F34",))[0]["sha256"] == (
+        hashlib.sha256(b"next").hexdigest()
+    )
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_packed_evidence_in_linked_worktrees(tmp_path: Path, object_format: str) -> None:
+    """Read a packed regular file through a linked checkout and ignore link objects."""
+    repo = tmp_path / "packed"
+    worktree = tmp_path / "linked"
+    subprocess.run(["git", "init", "-q", f"--object-format={object_format}", str(repo)], check=True)
+    assert not resolve_git_head_row_artifacts(repo / ".git", ("F34",))
+    git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    target = (
+        subprocess.check_output([*git, "hash-object", "-w", "--stdin"], input=b".editorconfig")
+        .decode()
+        .strip()
+    )
+    (repo / ".editorconfig").write_bytes(b"unchanged")
+    subprocess.run([*git, "add", ".editorconfig"], check=True)
+    subprocess.run(
+        [*git, "update-index", "--add", "--cacheinfo", f"120000,{target},llms.txt"], check=True
+    )
+    subprocess.run([*git, "commit", "-q", "-m", "evidence"], check=True)
+    subprocess.run([*git, "gc", "--quiet"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+    for checkout in (repo, worktree):
+        assert resolve_git_head_row_artifacts(checkout / ".git", ("F34", "F21")) == [
+            {"path": ".editorconfig", "sha256": hashlib.sha256(b"unchanged").hexdigest()}
+        ]

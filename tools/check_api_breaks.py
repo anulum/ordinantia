@@ -10,18 +10,37 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import re
-import subprocess
+import stat
 import sys
-import tarfile
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final, TextIO
 
 import griffe
+from dulwich.errors import (
+    FileFormatException,
+    NotGitRepository,
+    ObjectMissing,
+    WrongObjectException,
+)
+from dulwich.graph import find_merge_base
+from dulwich.object_store import iter_tree_contents, tree_lookup_path
+from dulwich.objects import Commit
+from dulwich.objectspec import parse_commit, parse_object
+from dulwich.repo import Repo
+
+_GIT_ERRORS = (
+    OSError,
+    KeyError,
+    ValueError,
+    NotGitRepository,
+    FileFormatException,
+    WrongObjectException,
+    ObjectMissing,
+)
 
 _IDENT_RE: Final[re.Pattern[str]] = re.compile(
     r"`([A-Za-z_][A-Za-z0-9_.]*)`"
@@ -59,49 +78,42 @@ def _declared_breaking_identifiers(changelog_path: Path) -> frozenset[str] | Non
     return frozenset(declared)
 
 
-def _run_git(root: Path, args: Sequence[str]) -> subprocess.CompletedProcess[bytes] | None:
-    """Run ``git -C <root> <args>`` and return CompletedProcess, or None on any failure."""
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return proc if proc.returncode == 0 else None
-
-
-def _resolve_base_commit(root: Path, base: str, default_branch: str) -> str | None:
-    """Resolve ``base`` (or merge-base for all-zeros) to a verified commit SHA."""
+def _resolve_base_commit(repo: Repo, base: str, default_branch: str) -> Commit | None:
+    """Resolve an explicit base, or use a common ancestor for a zero push base."""
     clean = base.strip()
-    clean_branch = default_branch.strip()
-    if not clean or clean.startswith("-") or not clean_branch or clean_branch.startswith("-"):
+    branch = default_branch.strip()
+    if not clean or clean.startswith("-") or not branch or branch.startswith("-"):
         return None
     if set(clean) == {"0"}:
-        mb = _run_git(root, ["merge-base", "--end-of-options", clean_branch, "HEAD"])
-        if mb is None:
-            return None
-        clean = mb.stdout.decode("utf-8", "strict").strip()
-    rev = _run_git(
-        root,
-        ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{clean}^{{commit}}"],
-    )
-    if rev is None:
-        return None
-    return rev.stdout.decode("utf-8", "strict").strip()
+        ancestor = parse_commit(repo, parse_object(repo, branch).id)
+        bases = find_merge_base(repo, [ancestor.id, repo.head()])
+        return parse_commit(repo, bases[0]) if bases else None
+    return parse_commit(repo, parse_object(repo, clean).id)
 
 
-def _export_base_src(root: Path, commit: str, dest: Path) -> bool:
-    """Export ``src`` from ``commit`` via ``git archive`` into ``dest``."""
-    proc = _run_git(root, ["archive", "--format=tar", commit, "src"])
-    if proc is None:
-        return False
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
-        for member in archive:
-            if not (member.isdir() or member.isfile()):
+def _export_base_src(repo: Repo, commit: Commit, dest: Path) -> bool:
+    """Materialise only regular files from the selected commit's source tree."""
+    store = repo.object_store
+    try:
+        mode, tree = tree_lookup_path(store.__getitem__, commit.tree, b"src")
+        if not stat.S_ISDIR(mode):
+            return False
+        for entry in iter_tree_contents(store, tree):
+            if not stat.S_ISREG(entry.mode):
                 return False
-            archive.extract(member, dest, filter="data")
+            relative = entry.path.decode("utf-8")
+            if (
+                "\\" in relative
+                or ":" in relative
+                or any(part in {"", ".", ".."} for part in relative.split("/"))
+            ):
+                return False
+            target = dest / "src" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(store.get_raw(entry.sha)[1])
+    except _GIT_ERRORS:
+        return False
     return True
 
 
@@ -121,13 +133,17 @@ def check_api_breaks(
     declared = _declared_breaking_identifiers(root / "CHANGELOG.md")
     if declared is None:
         return 2, ("missing_changelog",)
-    commit = _resolve_base_commit(root, base, default_branch)
-    if commit is None:
-        return 2, ("invalid_base_revision",)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_root = Path(tmp)
-        if not _export_base_src(root, commit, tmp_root):
-            return 2, ("base_source_export_failed",)
+        try:
+            with Repo(root) as repo:
+                commit = _resolve_base_commit(repo, base, default_branch)
+                if commit is None:
+                    return 2, ("invalid_base_revision",)
+                if not _export_base_src(repo, commit, tmp_root):
+                    return 2, ("base_source_export_failed",)
+        except _GIT_ERRORS:
+            return 2, ("invalid_base_revision",)
         try:
             old_pkg = griffe.load(
                 package,
