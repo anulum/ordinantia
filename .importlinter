@@ -26,6 +26,7 @@ containers =
 exhaustive = true
 layers =
     cli | dry_run
+    conformance
     admission
     context
     generators | validator | importers | crypto

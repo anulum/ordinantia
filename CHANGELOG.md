@@ -22,6 +22,9 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Verify signed conformance statements against the host's pinned release
+  decision, signing delegation and current withdrawals.
+
 - Verify signed work reviews against operator-bound host decisions and revocations.
 
 - Route files and event batches to held receipts or separately reviewed task briefs.

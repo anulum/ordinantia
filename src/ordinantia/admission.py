@@ -83,12 +83,27 @@ def _active(decision: HostDecision | None) -> HostDecision:
     return decision
 
 
-def _check_horizon(decision: HostDecision, proof: ReviewEvidence, listing: Record) -> None:
-    """Do not outlive a verified certificate or cross a scheduled withdrawal."""
-    deadline = parse_utc_timestamp(decision.expires_utc)
-    stems = {proof.root["root_stem"]}
-    limits = [parse_utc_timestamp(str(proof.root["not_after_utc"]))]
-    for envelope in (*proof.recipient_chain, *proof.reviewer_chain):
+def verify_window(
+    root: Document,
+    revocations: Document,
+    certificates: Sequence[Document],
+    anchor: AnchoredTime,
+    expires_utc: str,
+) -> None:
+    """Require global withdrawals and certificate lifetimes covering the host decision."""
+    root_key = cast(Document, root["root_key_bundle"])
+    signed_list = verify_hybrid_dsse(revocations, root_key, expected_role="root")
+    listing = json.loads(signed_list.payload)
+    if (
+        listing["delegation_scope"] != "*"
+        or parse_utc_timestamp(listing["issued_at_utc"]) > anchor.datetime_utc
+    ):
+        raise ValueError("current global list required")
+
+    deadline = parse_utc_timestamp(expires_utc)
+    stems = {root["root_stem"]}
+    limits = [parse_utc_timestamp(str(root["not_after_utc"]))]
+    for envelope in certificates:
         cert = json.loads(decode_strict_base64(str(envelope["payload"]), field_name="payload"))
         limits.append(parse_utc_timestamp(cert["not_after_utc"]))
         stems.add(cert["subject_stem"])
@@ -123,16 +138,13 @@ def _verify(decision: HostDecision, proof: ReviewEvidence) -> None:
 
     leaf(proof.recipient_chain, "committer_seat", decision.recipient_stem)
     reviewer = leaf(proof.reviewer_chain, "reviewer", decision.reviewer_stem)
-    root_key = cast(Document, proof.root["root_key_bundle"])
-    signed_list = verify_hybrid_dsse(proof.revocations, root_key, expected_role="root")
-    listing = json.loads(signed_list.payload)
-    if (
-        listing["delegation_scope"] != "*"
-        or parse_utc_timestamp(listing["issued_at_utc"]) > decision.anchor.datetime_utc
-    ):
-        raise ValueError("current global list required")
-
-    _check_horizon(decision, proof, listing)
+    verify_window(
+        proof.root,
+        proof.revocations,
+        (*proof.recipient_chain, *proof.reviewer_chain),
+        decision.anchor,
+        decision.expires_utc,
+    )
     approval = verify_hybrid_dsse(proof.approval, reviewer, expected_role="reviewer")
     if approval.payload_type != REVIEW_TYPE or approval.payload != binding_payload(decision):
         raise ValueError("review binding mismatch")

@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey, MLDSA87PrivateKey
 
 from ordinantia.admission import REVIEW_TYPE, HostDecision, ReviewEvidence, admit, binding_payload
+from ordinantia.conformance import ReleaseDecision, ReleaseVerifier
 from ordinantia.crypto import (
     CUSTODY_SCOPE_NOTICE,
     DELEGATION_PAYLOAD_TYPE,
@@ -240,3 +241,77 @@ def test_proof_metadata_counts_towards_delivery_budget(tmp_path: Path) -> None:
     approval = p.reviewer.sign(REVIEW_TYPE, binding_payload(decision))
     with pytest.raises(ValueError, match="admitted brief exceeds budget"):
         p.deliver(decision, replace(p.proof, approval=approval))
+
+
+MEDIA = "application/vnd.in-toto+json"
+STATEMENT = json.dumps(
+    {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": "https://anulum.li/attestations/conformance/v1",
+        "predicate": {"repository": "example/sample", "revision": "a" * 40},
+    }
+).encode()
+
+
+def test_release(tmp_path: Path) -> None:
+    """Require the independent host pins and a stable, scoped decision."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    signed = json.dumps(gate.sign(MEDIA, STATEMENT)).encode()
+    decision = ReleaseDecision(
+        pilot.name,
+        "example/sample",
+        "a" * 40,
+        hashlib.sha256(STATEMENT).hexdigest(),
+        gate.stem,
+        pilot.decision.root_digest,
+        pilot.decision.revocations_digest,
+        pilot.decision.anchor,
+        pilot.at(300),
+    )
+    current: ReleaseDecision | None = decision
+    verifier = ReleaseVerifier(
+        pilot.proof.root, [pilot.certificate(gate)], pilot.proof.revocations, lambda: current
+    )
+    assert verifier(signed) == (MEDIA, STATEMENT)
+    with pytest.raises(ValueError, match="ambiguous"):
+        verifier(b'{"payload":"","payload":""}')
+    with pytest.raises(ValueError, match="media"):
+        verifier(json.dumps(gate.sign("text/plain", STATEMENT)).encode())
+    with pytest.raises(ValueError):
+        verifier(json.dumps(pilot.reviewer.sign(MEDIA, STATEMENT)).encode())
+    other = STATEMENT.replace(b"Statement/v1", b"Statement/v2")
+    current = replace(decision, statement_sha256=hashlib.sha256(other).hexdigest())
+    with pytest.raises(ValueError, match="statement type"):
+        verifier(json.dumps(gate.sign(MEDIA, other)).encode())
+    for candidate in (
+        None,
+        replace(decision, expires_utc=pilot.at(-1)),
+        replace(decision, scope="*"),
+        replace(decision, scope="TEST/else"),
+        replace(decision, revision="b" * 40),
+        replace(decision, repository="example/other"),
+        replace(decision, signer_stem=pilot.reviewer.stem),
+        replace(decision, root_digest=""),
+        replace(decision, revocations_digest=""),
+        replace(decision, statement_sha256=""),
+    ):
+        current = candidate
+        with pytest.raises(ValueError):
+            verifier(signed)
+    decisions = iter((decision, replace(decision, expires_utc=pilot.at(301))))
+    with pytest.raises(ValueError, match="decision changed"):
+        replace(verifier, current=lambda: next(decisions))(signed)
+    withdrawal = pilot.revocations(
+        entries=(
+            dict(
+                revoked_stem=gate.stem,
+                revoked_scope=pilot.name,
+                reason="withdrawn",
+                effective_at_utc=pilot.at(30),
+            ),
+        )
+    )
+    current = replace(decision, revocations_digest=jcs_sha256(withdrawal))
+    with pytest.raises(ValueError, match="withdrawal"):
+        replace(verifier, revocations=withdrawal)(signed)
