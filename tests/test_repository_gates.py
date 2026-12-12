@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -55,6 +56,34 @@ def _copy_repo(tmp_path: Path) -> Path:
         ),
     )
     return dest
+
+
+def test_security_audit_installs_tools_and_blocks_on_every_lock() -> None:
+    """Keep all dependency inventories and independent scanners blocking on each change."""
+    workflow = REPO_ROOT / ".github/workflows/security-audit.yml"
+    policy = yaml.safe_load(workflow.read_text())
+    assert policy["on"]["push"] == policy["on"]["pull_request"] == {}
+    job = policy["jobs"]["audit"]
+    assert not job.get("continue-on-error") and "if" not in job
+    steps = job["steps"]
+    assert all(not step.get("continue-on-error") for step in steps)
+    install = next(step for step in steps if step.get("id") == "tools")
+    assert "--require-hashes -r requirements-dev.txt" in install["run"]
+    assert "sha256sum --check --strict" in install["run"]
+    scans = steps[steps.index(install) + 1 :]
+    assert "if" not in scans[0]
+    assert (
+        scans[0]["run"] == "osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt"
+    )
+    assert {step["run"].strip() for step in scans[1:]} == {
+        "bandit -r src tools -q",
+        "osemgrep scan --experimental --metrics off --config p/default "
+        "--config p/python --config p/security-audit --error --jobs 2 src tools",
+        "actionlint",
+        "zizmor --offline .github/workflows",
+    }
+    for check in scans[1:]:
+        assert check["if"] == "${{ !cancelled() && steps.tools.outcome == 'success' }}"
 
 
 def test_runtime_lock_covers_project_dependencies_and_matches_development_hashes() -> None:

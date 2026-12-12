@@ -24,10 +24,55 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
-      - name: Run Bandit, Semgrep, OSV-Scanner and Zizmor
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+      - name: Install verified audit tools
+        id: tools
+        shell: bash
         run: |
-          bandit -r src tools -q
-          semgrep scan --config auto --error src tools
-          osv-scanner scan --lockfile=pylock.toml
-          actionlint
-          zizmor --offline .github/workflows
+          set -euo pipefail
+          audit="$RUNNER_TEMP/ordinantia-audit"
+          mkdir "$audit"
+          uv venv --python 3.13 "$audit/venv"
+          uv pip install --python "$audit/venv/bin/python" --require-hashes -r requirements-dev.txt
+          uv pip check --python "$audit/venv/bin/python"
+          cd "$audit"
+          download() {
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+              --connect-timeout 10 --max-time 120 --retry 2 --output "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum --check --strict
+          }
+          download actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          tar -xzf actionlint.tar.gz actionlint
+          download osv-scanner \
+            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
+            fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+          # Use the native engine and its bundled libraries without the Python CLI.
+          download semgrep.whl \
+            https://files.pythonhosted.org/packages/0b/79/02f1fcff3b474a5f46d3502f51c894bf4f1d99e401061474b0bf4cb723f0/semgrep-1.189.0-cp310.cp311.cp312.cp313.cp314.cp315.py310.py311.py312.py313.py314.py315-none-manylinux_2_34_x86_64.whl \
+            9e811f0c93b0ca03a3c7400aa9ba9626ff665ca077172070a0d0f97c45f88739
+          engine=semgrep-1.189.0.data/purelib/semgrep/bin
+          unzip -p semgrep.whl "$engine/semgrep-core" > osemgrep
+          unzip -jq semgrep.whl "$engine/libs/*" -d libs
+          chmod 755 actionlint osv-scanner osemgrep
+          ./osemgrep scan --experimental --version
+          printf '%s\n' "$audit" "$audit/venv/bin" >> "$GITHUB_PATH"
+      - name: Audit runtime and development locks
+        run: osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt
+      - name: Check Python with Bandit
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: bandit -r src tools -q
+      - name: Scan Python and security rules with Semgrep
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: >-
+          osemgrep scan --experimental --metrics off --config p/default
+          --config p/python --config p/security-audit --error --jobs 2 src tools
+      - name: Lint workflows
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: actionlint
+      - name: Audit workflow permissions
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: zizmor --offline .github/workflows
