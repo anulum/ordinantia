@@ -13,6 +13,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Final, cast
 
@@ -209,31 +210,34 @@ def _is_valid_transcript_ref(entry: object) -> bool:
     )
 
 
-def _check_val01_acyclic(items: list[dict[str, object]], out: list[ValidationFinding]) -> None:
-    """VAL-01: Blocking edges are acyclic (constrains_only & remediates excluded)."""
-    adj: dict[str, list[str]] = {}
+def dependency_graph(items: list[dict[str, object]]) -> dict[str, set[str]]:
+    """Map each consumer to unique prerequisites across schema and offline edge forms."""
+    graph: dict[str, set[str]] = {}
     for item in items:
         src = str(item.get("id", ""))
+        graph.setdefault(src, set())
         for edge in cast(list[dict[str, object]], item.get("edges", [])):
-            if edge.get("kind") in {"constrains_only", "remediates"}:
-                continue
-            adj.setdefault(src, []).append(str(edge.get("target", "")))
-    visiting: set[str] = set()
-    visited: set[str] = set()
+            kind = edge["kind"]
+            target = str(edge["target"])
+            if kind == "blocks":
+                graph.setdefault(target, set()).add(src)
+            elif kind not in {"constrains_only", "remediates"}:
+                graph[src].add(target)
+    return graph
 
-    def dfs(node: str) -> bool:
-        visiting.add(node)
-        for nxt in adj.get(node, ()):
-            if nxt in visiting or (nxt not in visited and dfs(nxt)):
-                return True
-        visiting.remove(node)
-        visited.add(node)
-        return False
 
-    for node in sorted(adj):
-        if node not in visited and dfs(node):
-            out.append(ValidationFinding("VAL-01", node, "blocking edge cycle detected"))
-            return
+def _check_val01_acyclic(items: list[dict[str, object]], out: list[ValidationFinding]) -> None:
+    """VAL-01: Detect blocking cycles without consuming the Python stack."""
+    try:
+        TopologicalSorter(dependency_graph(items)).prepare()
+    except CycleError as exc:
+        out.append(ValidationFinding("VAL-01", min(exc.args[1]), "blocking edge cycle detected"))
+
+
+def _estimate(item: dict[str, object]) -> object:
+    """Resolve the offline estimate or the nested schema estimate."""
+    requirements = cast(dict[str, object], item.get("requires") or {})
+    return item.get("estimate_hours", requirements.get("estimate_hours"))
 
 
 def _check_val02_ids_refs(
@@ -405,7 +409,7 @@ def _check_item_rules(
         if kind != "review":
             required_keys.append("severity")
         for req_k in required_keys:
-            if item.get(req_k) is None:
+            if (_estimate(item) if req_k == "estimate_hours" else item.get(req_k)) is None:
                 out.append(ValidationFinding("VAL-13", item_id, f"missing required field {req_k}"))
     if kind == "request" and (not item.get("consumer_namespace") or not item.get("due_utc")):
         out.append(ValidationFinding("VAL-13", item_id, "request requires consumer and due date"))
@@ -548,49 +552,32 @@ def explain_priority(
     if item_id not in by_id:
         raise ValueError(f"unknown work item: {item_id}")
 
-    consumers: dict[str, list[str]] = {k: [] for k in by_id}
-    for it in items:
-        cid = str(it["id"])
-        for edge in cast(list[dict[str, object]], it.get("edges", [])):
-            if edge.get("kind") == "blocked_by":
-                target = str(edge.get("target", ""))
-                if target in consumers:
-                    consumers[target].append(cid)
+    if len(by_id) != len(items):
+        raise ValueError("duplicate work item")
+    consumers: dict[str, set[str]] = {k: set() for k in by_id}
+    for child, parents in dependency_graph(items).items():
+        if child in by_id:
+            for parent in parents.intersection(by_id):
+                consumers[parent].add(child)
 
-    memo_cod: dict[str, float] = {}
-    memo_band: dict[str, int] = {}
+    scores: dict[str, tuple[float, int, float, float]] = {}
+    for uid in TopologicalSorter(consumers).static_order():
+        item = by_id[uid]
+        severity = str(item.get("severity", "S2")).replace("P", "S", 1)
+        own = _SEV_COD.get(severity, 30.0) * float(cast(float, item.get("strategic_weight", 1.0)))
+        band = _BAND_ORDER.index(_SEV_BAND.get(severity, "P2"))
+        children = [scores[key] for key in sorted(consumers[uid])]
+        costs = [child[0] for child in children]
+        bonus = lambda_fan * math.log1p(math.fsum(costs))
+        floor = min([band, *(child[1] for child in children)])
+        scores[uid] = max([own, *costs]) + bonus, floor, bonus, own
 
-    def own_cod(uid: str) -> float:
-        sev = str(by_id[uid].get("severity", "S2"))
-        return _SEV_COD.get(sev, 30.0) * float(cast(float, by_id[uid].get("strategic_weight", 1.0)))
-
-    def own_band_idx(uid: str) -> int:
-        sev = str(by_id[uid].get("severity", "S2"))
-        return _BAND_ORDER.index(_SEV_BAND.get(sev, "P2"))
-
-    def compute(uid: str) -> tuple[float, int, float]:
-        if uid in memo_cod:
-            return memo_cod[uid], memo_band[uid], 0.0
-        direct = consumers.get(uid, [])
-        max_cod = own_cod(uid)
-        min_band = own_band_idx(uid)
-        direct_sum = 0.0
-        for child in direct:
-            c_cod, c_band, _ = compute(child)
-            max_cod = max(max_cod, c_cod)
-            min_band = min(min_band, c_band)
-            direct_sum += c_cod
-        fan_bonus = lambda_fan * math.log1p(direct_sum)
-        eff = max_cod + fan_bonus
-        memo_cod[uid] = eff
-        memo_band[uid] = min_band
-        return eff, min_band, fan_bonus
-
-    eff_cod, band_idx, fan_bonus = compute(item_id)
-    est = max(0.25, float(cast(float, by_id[item_id].get("estimate_hours", 1.0))))
+    eff_cod, band_idx, fan_bonus, own_cost = scores[item_id]
+    estimate = _estimate(by_id[item_id])
+    est = max(0.25, float(cast(float, 1.0 if estimate is None else estimate)))
     return {
         "item_id": item_id,
-        "own_cod": round(own_cod(item_id), 4),
+        "own_cod": round(own_cost, 4),
         "effective_cod": round(eff_cod, 4),
         "fan_out_bonus": round(fan_bonus, 4),
         "inherited_band": _BAND_ORDER[band_idx],

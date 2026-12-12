@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — public brief and priority regression checks
+"""Exercise bounded handovers and work-graph scoring through public interfaces."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ordinantia.cli import main
+from ordinantia.context import apply_delta
+from ordinantia.jcs import jcs_sha256
+from ordinantia.validator import explain_priority, validate_work_bundle
+
+ITEM = Path(__file__).parent / "fixtures/positive/work_item.v1.json"
+
+
+def _call(path: Path, *args: str, code: int = 0, command: str = "brief") -> dict[str, Any]:
+    """Invoke the actual command parser with the packaged positive work item."""
+    stream = io.StringIO()
+    assert (
+        main([command, "AGENTIC-42", "--bundle", str(path), "--json", *args], stdout=stream) == code
+    )
+    return dict(json.loads(stream.getvalue()))
+
+
+def test_priority_chain() -> None:
+    """A deep chain with mirrored edges scores each consumer once without recursion."""
+    rows: list[dict[str, object]] = [
+        {"id": str(i), "edges": [{"kind": "blocks", "target": str(i + 1)}]} for i in range(1500)
+    ]
+    rows.append({"id": "1500", "severity": "P0"})
+    assert explain_priority("0", rows)["inherited_band"] == "P0"
+    rows[-1]["edges"] = [{"kind": "blocks", "target": "external"}]
+    first = explain_priority("0", rows)
+    assert first["inherited_band"] == "P0"
+    rows[-1]["edges"] = [{"kind": "depends_on", "target": "1499"}] * 2
+    assert explain_priority("0", rows[::-1]) == first
+    with pytest.raises(ValueError, match="duplicate"):
+        explain_priority("0", rows + rows[:1])
+
+
+def test_handover(tmp_path: Path) -> None:
+    """Pin a prior result, detect changed evidence and refuse partial mandatory context."""
+    path = tmp_path / "bundle"
+    task = json.loads(ITEM.read_text())
+    path.write_text(json.dumps({"items": [task]}))
+    result = _call(path)
+    view = result["snapshot"]
+    assert result["digest"] == jcs_sha256(view)
+    assert view["priority"]["wsjf_score"] == 30
+    assert view["item_schema_valid"] and view["dependencies"][0]["unresolved"]
+    assert not result["permitted_effects"]
+    assert _call(path, "--max-bytes", "5", code=3)["status"] == "budget_exceeded"
+    prior = tmp_path / "prior"
+    prior.write_text(json.dumps(result))
+    assert _call(path, "--previous", str(prior))["replace"] == {}
+    parent = dict(task, id="AGENTIC-1", edges=[], legacy_ids=[])
+    path.write_text(json.dumps({"items": [parent, task]}))
+    delta = _call(path, "--previous", str(prior))
+    assert set(delta["replace"]) == {"dependencies"}
+    assert jcs_sha256(view | delta["replace"]) == delta["digest"]
+    assert delta["base"] == result["digest"]
+    current = _call(path)
+    assert apply_delta(result, delta, expected_digest=current["digest"]) == current
+    with pytest.raises(ValueError, match="snapshot required"):
+        apply_delta(current, delta, expected_digest=current["digest"])
+    with pytest.raises(ValueError, match="stale"):
+        apply_delta(result, delta, expected_digest=result["digest"])
+    with pytest.raises(ValueError, match="stale"):
+        apply_delta(result, dict(delta, replace={}), expected_digest=current["digest"])
+    task["edges"].append({"kind": "depends_on", "target": "AGENTIC-2"})
+    parent["edges"].append({"kind": "depends_on", "target": "AGENTIC-2"})
+    path.write_text(json.dumps({"items": [task, parent]}))
+    assert len(_call(path)["snapshot"]["dependencies"]) == 2
+    view["task"]["title"] = "changed"
+    prior.write_text(json.dumps(result))
+    assert _call(path, "--previous", str(prior), code=4)["status"] == "invalid_input"
+
+
+def test_reject_invalid_graph(tmp_path: Path) -> None:
+    """Bad JSON, duplicate keys and cyclic dependencies do not escape as tracebacks."""
+    path = tmp_path / "bundle"
+    task = json.loads(ITEM.read_text())
+    task["edges"] = [{"kind": "blocked_by", "target": task["id"]}]
+    assert validate_work_bundle({"items": [task]})[0].rule == "VAL-01"
+    for text in ['{"items":[],"items":[]}', "[]", json.dumps({"items": [task]})]:
+        path.write_text(text)
+        for command in ("brief", "why"):
+            assert _call(path, code=4, command=command)["status"] == "invalid_input"
+
+
+def test_skill_catalogue(tmp_path: Path) -> None:
+    """Only pinned, compatible, intact procedures produce references."""
+    path = tmp_path / "bundle"
+    path.write_text(json.dumps({"items": [json.loads(ITEM.read_text())]}))
+    body = b"reviewed procedure"
+    digest = hashlib.sha256(body).hexdigest()
+    artifact = tmp_path / digest
+    artifact.write_bytes(body)
+    index = tmp_path / "catalogue"
+    entry = dict(
+        status="reviewed", runtimes=["local"], classes=["feature"], version="1", sha256=digest
+    )
+    entries = {
+        "selected": entry,
+        "withdrawn": dict(entry, status="revoked"),
+        "other": dict(entry, classes=["review"]),
+        "partial": dict(entry, runtimes="local"),
+    }
+    index.write_text(json.dumps(entries))
+    args = [
+        "--catalogue",
+        str(index),
+        "--runtime",
+        "local",
+        "--catalogue-digest",
+        jcs_sha256(entries),
+    ]
+    view = _call(path, *args)
+    assert view["snapshot"]["skills"] == [{"name": "selected", "version": "1", "sha256": digest}]
+    assert body.decode() not in json.dumps(view)
+    prior = tmp_path / "prior"
+    prior.write_text(json.dumps(view))
+    delta = _call(path, "--previous", str(prior))
+    assert apply_delta(view, delta, expected_digest=delta["digest"]) == _call(path)
+    assert delta["remove"] == ["catalogue"] and delta["replace"] == {"skills": []}
+    for invalid in [args[2:], args[:-1] + ["bad"]]:
+        assert _call(path, *invalid, code=4)["status"] == "invalid_input"
+    artifact.write_bytes(b"modified")
+    assert _call(path, *args, code=4)["status"] == "invalid_input"
+    entry["sha256"] = "invalid"
+    index.write_text(json.dumps(entries))
+    assert _call(path, *args[:-1], jcs_sha256(entries), code=4)["status"] == "invalid_input"

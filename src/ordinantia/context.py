@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — bounded offline work projections
+"""Build read-only task briefs and revision-bound handovers from scoped offline inputs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import TypedDict, cast
+
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.schema_validation import validate_instance
+from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
+
+type Record = dict[str, object]
+
+
+def _unique(pairs: list[tuple[str, object]]) -> Record:
+    """Reject ambiguous JSON before interpreting references or digests."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def read_record(path: Path) -> Record:
+    """Read one JSON object with unique keys and canonicalisable values."""
+    raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    if not isinstance(raw, dict):
+        raise ValueError("object required")
+    canonicalise_jcs(raw)
+    return cast(Record, raw)
+
+
+class _Skill(TypedDict):
+    """Pinned catalogue entry for one reviewed procedure."""
+
+    status: str
+    runtimes: list[str]
+    classes: list[str]
+    version: str
+    sha256: str
+
+
+def _matches(entry: _Skill, runtime: str, category: object) -> bool:
+    """Use exact list membership so partial names cannot match."""
+    return (
+        entry["status"] == "reviewed"
+        and isinstance(entry["runtimes"], list)
+        and runtime in entry["runtimes"]
+        and isinstance(entry["classes"], list)
+        and category in entry["classes"]
+    )
+
+
+def _skills(item: Record, path: Path, pin: str, runtime: str) -> list[Record]:
+    """Resolve reviewed local references without disclosing or executing skill bodies."""
+    catalogue = read_record(path)
+    if jcs_sha256(catalogue) != pin or not runtime:
+        raise ValueError("untrusted catalogue")
+    results: list[Record] = []
+    for name, entry in sorted(cast(dict[str, _Skill], catalogue).items()):
+        if not _matches(entry, runtime, item["class"]):
+            continue
+        digest = str(entry["sha256"])
+        body = path.parent / digest
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("invalid skill digest")
+        if body.is_symlink() or hashlib.sha256(body.read_bytes()).hexdigest() != digest:
+            raise ValueError("skill mismatch")
+        results.append({"name": name, "sha256": digest, "version": entry["version"]})
+    return results
+
+
+def _dependencies(items: list[Record], item_id: str) -> list[Record]:
+    """Bind prerequisites to their complete records, including transitive changes."""
+    graph = dependency_graph(items)
+    by_id = {str(row["id"]): row for row in items}
+    pending = list(graph[item_id])
+    visited: set[str] = set()
+    while pending:
+        key = pending.pop()
+        if key not in visited:
+            visited.add(key)
+            pending.extend(graph.get(key, ()))
+    return [
+        {"id": key, "state": by_id[key].get("state"), "digest": jcs_sha256(by_id[key])}
+        if key in by_id
+        else {"id": key, "unresolved": True}
+        for key in sorted(visited)
+    ]
+
+
+def _snapshot(bundle: Record, item_id: str) -> Record:
+    """Keep task requirements and evidence bindings independent of unrelated items."""
+    items = cast(list[Record], bundle["items"])
+    if validate_work_bundle(bundle):
+        raise ValueError("invalid bundle")
+    item = {str(row["id"]): row for row in items}[item_id]
+    keys = (
+        "id",
+        "title",
+        "outcome",
+        "state",
+        "owner_group",
+        "acceptance",
+        "references",
+        "edges",
+        "obligations",
+        "standing_envelope",
+        "data_classification",
+        "write_scope",
+        "requires",
+        "lane",
+        "definition_sha256",
+        "kind",
+        "class",
+    )
+    return {
+        "task": {key: item[key] for key in keys if key in item},
+        "revision": jcs_sha256(item),
+        "constraints": jcs_sha256({k: v for k, v in bundle.items() if k != "items"}),
+        "dependencies": _dependencies(items, item_id),
+        "priority": explain_priority(item_id, items),
+        "item_schema_valid": not validate_instance("work_item.v1", item),
+        "skills": [],
+    }
+
+
+def brief(
+    bundle: Path,
+    item_id: str,
+    *,
+    limit: int,
+    previous: Path | None = None,
+    catalogue: Path | None = None,
+    pin: str = "",
+    runtime: str = "",
+) -> tuple[int, Record]:
+    """Emit a complete bounded snapshot or a delta against an acknowledged local snapshot."""
+    snapshot = _snapshot(read_record(bundle), item_id)
+    result: Record = {
+        "command": "brief",
+        "mode": "offline",
+        "item_id": item_id,
+        "permitted_effects": [],
+        "status": "snapshot",
+    }
+    if catalogue is not None:
+        snapshot["skills"] = _skills(cast(Record, snapshot["task"]), catalogue, pin, runtime)
+        snapshot["catalogue"] = {"digest": pin, "runtime": runtime}
+    elif pin or runtime:
+        raise ValueError("catalogue required")
+    result["digest"] = jcs_sha256(snapshot)
+    if previous is None:
+        result["snapshot"] = snapshot
+    else:
+        base = read_record(previous)
+        old = cast(Record, base["snapshot"])
+        if base["digest"] != jcs_sha256(old) or cast(Record, old["task"])["id"] != item_id:
+            raise ValueError("invalid base")
+        result.update(
+            status="delta",
+            base=base["digest"],
+            replace={k: v for k, v in snapshot.items() if old.get(k) != v},
+            remove=sorted(old.keys() - snapshot.keys()),
+        )
+    if len(canonicalise_jcs(result).encode("utf-8")) + 1 > limit:
+        return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
+    return 0, result
+
+
+def apply_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
+    """Reconstruct a read-only snapshot using an independently trusted current digest."""
+    old = cast(Record, previous["snapshot"])
+    item_id = cast(Record, old["task"])["id"]
+    if (
+        delta["status"] != "delta"
+        or delta["item_id"] != item_id
+        or delta["base"] != previous["digest"]
+        or jcs_sha256(old) != previous["digest"]
+    ):
+        raise ValueError("snapshot required")
+    merged = dict(old)
+    for key in cast(list[str], delta["remove"]):
+        del merged[key]
+    merged.update(cast(Record, delta["replace"]))
+    if (
+        delta["digest"] != expected_digest
+        or jcs_sha256(merged) != expected_digest
+        or cast(Record, merged["task"])["id"] != item_id
+    ):
+        raise ValueError("stale or inconsistent delta")
+    return {
+        "command": "brief",
+        "mode": "offline",
+        "status": "snapshot",
+        "item_id": item_id,
+        "permitted_effects": [],
+        "snapshot": merged,
+        "digest": expected_digest,
+    }

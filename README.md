@@ -33,6 +33,35 @@ benchmarks, property-based tests, and local Tier 0 v2 governance gates.
 Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
 and package releases remain gated on separate owner authorisation.
 
+## Offline task briefs
+
+Run either entry point on a bundle already scoped to the reader. Both write
+compact JSON. Use a private directory for snapshots.
+
+```sh
+ordinantia brief "$item" --bundle current.json --max-bytes 8192 > first.json
+synapse work brief "$item" --bundle updated.json --previous first.json
+```
+
+The snapshot includes acceptance criteria, prerequisite revisions, unresolved
+references and priority. The item schema result covers the selected record.
+Bundle rules run separately. A brief grants no execution rights. Review the
+current rules, source evidence, approvals and lease before acting.
+
+For a delta, call `ordinantia.context.apply_delta(previous, delta,
+expected_digest=current_digest)` with parsed objects and a current digest
+obtained independently from the trusted producer. On mismatch fetch a fresh
+snapshot. Hashes identify content and confer no authority. Exit code 3 means
+the UTF-8 byte budget would be exceeded. Code 4 means invalid input. Discard
+the error response in either case. No partial task is returned.
+
+For local skill references, pass `--catalogue index.json`, its independently
+reviewed RFC 8785 SHA-256 via `--catalogue-digest` and an exact `--runtime`.
+Map each skill name to a version, status, arrays of runtimes and classes, and
+a lowercase sha256 field. Store each procedure beside the index under its
+digest. Only matching reviewed entries with intact files produce references.
+Refresh the pin on withdrawal. The command neither runs nor transmits bodies.
+
 ## Boundary
 
 Ordinantia owns the work-graph schemas, offline validation rules, compliance

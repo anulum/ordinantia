@@ -101,9 +101,10 @@ def _offline_validate(
 
 def _offline_why(item_id: str, bundle_path: Path) -> tuple[int, dict[str, object]]:
     """Explain CPM-Submodular-WSJF band and score for ``item_id`` from ``bundle_path``."""
+    from ordinantia.context import read_record
     from ordinantia.validator import explain_priority
 
-    raw = cast(dict[str, object], json.loads(bundle_path.read_text(encoding="utf-8")))
+    raw = read_record(bundle_path)
     items = cast(list[dict[str, object]], raw.get("items", []))
     explanation = explain_priority(item_id, items)
     payload: dict[str, object] = {
@@ -379,6 +380,41 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
         stream.write(f"ordinantia {payload['command']} ({payload['mode']}): {payload['status']}\n")
 
 
+def _project(args: argparse.Namespace, stream: TextIO) -> int:
+    """Return bounded, value-free errors for malformed work graphs."""
+    from ordinantia.context import brief
+    from ordinantia.jcs import canonicalise_jcs
+
+    try:
+        if args.work_command == "why":
+            code, payload = _offline_why(str(args.item_id), Path(args.bundle))
+        else:
+            code, payload = brief(
+                Path(args.bundle),
+                args.item_id,
+                limit=args.max_bytes,
+                previous=args.previous,
+                catalogue=args.catalogue,
+                pin=args.catalogue_digest,
+                runtime=args.runtime,
+            )
+            stream.write(canonicalise_jcs(payload) + "\n")
+            return code
+    except (
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        OSError,
+        RecursionError,
+        OverflowError,
+    ):
+        code = 4
+        payload = {"command": args.work_command, "mode": "offline", "status": "invalid_input"}
+    _emit(payload, as_json=args.json, stream=stream)
+    return code
+
+
 def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     """Execute one parsed ``status``, ``validate``, ``why`` or ``model-check`` subcommand."""
     subcmd = getattr(args, "work_command", None)
@@ -390,8 +426,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd == "why":
-        code, payload = _offline_why(str(args.item_id), Path(args.bundle))
+    elif subcmd in {"why", "brief"}:
+        return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
     elif subcmd == "import-scan":
@@ -452,6 +488,16 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     val_cmd.add_argument("--bundle", default=None, help="JSON work bundle to check (VAL-01..33).")
     val_cmd.add_argument("--registry-dir", default=None, help="Runtime registry directory.")
     val_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
+    brief_cmd.add_argument("item_id")
+    brief_cmd.add_argument("--bundle", required=True)
+    brief_cmd.add_argument("--previous", type=Path, help="Prior full JSON snapshot.")
+    brief_cmd.add_argument("--max-bytes", type=int, default=8192)
+    brief_cmd.add_argument("--catalogue", type=Path)
+    brief_cmd.add_argument("--catalogue-digest", default="")
+    brief_cmd.add_argument("--runtime", default="")
+    brief_cmd.add_argument("--json", action="store_true", default=True)
 
     why_cmd = sub.add_parser("why", help="Explain CPM-Submodular-WSJF band and score.")
     why_cmd.add_argument("item_id", help="Work-item identifier.")

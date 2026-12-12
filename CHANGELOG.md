@@ -17,6 +17,9 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Bounded offline task briefs, reviewed skill references and digest-checked handover deltas.
+- Priority scoring for nested estimates, mirrored dependencies and deep work graphs.
+
 - Standalone `ordinantia` CLI and `synapse work` plugin entry point with Tier 0 v2 local governance gates.
 - Seventeen Draft 2020-12 JSON Schema contracts (work-graph and registry records plus hybrid DSSE, key-bundle, root-trust, delegation, and revocation schemas), RFC 8785 JCS canonicalisation, and the RIGOR v1.1 condition DSL.
 - Runtime registry validator (`namespaces`, `repositories`, `lanes`, policies, role-based `OWNERS`) with purely synthetic packaged examples.

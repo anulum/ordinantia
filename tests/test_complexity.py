@@ -33,7 +33,6 @@ CEILINGS = {
     "src/ordinantia/scanner.py:scan_repository_evidence": 32,
     "src/ordinantia/standard_packs.py:load_standards_registry": 12,
     "src/ordinantia/validator.py:_check_item_rules": 60,
-    "src/ordinantia/validator.py:explain_priority": 11,
     "src/ordinantia/validator.py:validate_work_bundle": 37,
     "tools/check_repository_metadata.py:validate_repository_metadata": 29,
     "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
