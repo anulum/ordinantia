@@ -390,11 +390,20 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
-    from ordinantia.context import brief, intake, intake_events, read_record
+    from ordinantia.context import brief, intake, intake_events, read_record, receive
     from ordinantia.jcs import canonicalise_jcs
     from ordinantia.obligations import queue_projection
 
     try:
+        if args.work_command == "receive":
+            received = receive(
+                args.file if args.file is not None else sys.stdin.buffer,
+                review=args.review,
+                pin=args.review_sha256,
+                audience=args.audience,
+            )
+            stream.write(canonicalise_jcs(received) + "\n")
+            return 0
         if args.work_command == "intake-events":
             receipt = intake_events(sys.stdin.buffer)
             stream.write(canonicalise_jcs(receipt) + "\n")
@@ -459,7 +468,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd in {"why", "brief", "follow-up", "intake", "intake-events"}:
+    elif subcmd in {"why", "brief", "follow-up", "intake", "intake-events", "receive"}:
         return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
@@ -533,6 +542,15 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         help="After continuity checks, emit the smaller of the full projection and delta.",
     )
     pending.add_argument("--json", action="store_true", default=True)
+
+    receiver = sub.add_parser("receive", help="Hold input and check a separate operator review.")
+    route = receiver.add_mutually_exclusive_group(required=True)
+    route.add_argument("--file", type=Path)
+    route.add_argument("--events", action="store_true", help="Read a Synapse export on stdin.")
+    receiver.add_argument("--review", type=Path)
+    receiver.add_argument("--review-sha256")
+    receiver.add_argument("--audience")
+    receiver.set_defaults(json=True)
 
     events_cmd = sub.add_parser(
         "intake-events", help="Hold a bounded Synapse ingest JSONL batch from standard input."

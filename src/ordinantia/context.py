@@ -14,6 +14,7 @@ import json
 import re
 import tempfile
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, TypedDict, cast
 
@@ -153,7 +154,11 @@ def intake_events(source: BinaryIO) -> Record:
 
 def read_record(path: Path) -> Record:
     """Read one JSON object with unique keys and canonicalisable values."""
-    raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    return _decode_record(path.read_text(encoding="utf-8"))
+
+
+def _decode_record(text: str) -> Record:
+    raw = json.loads(text, object_pairs_hook=_unique)
     if not isinstance(raw, dict):
         raise ValueError("object required")
     _check_text(raw)
@@ -261,6 +266,80 @@ def _snapshot(bundle: Record, item_id: str) -> Record:
         "item_schema_valid": not validate_instance("work_item.v1", item),
         "skills": [],
     }
+
+
+def _review_snapshot(review: Record, receipt: Record, audience: str) -> Record:
+    """Only the separately pinned operator record may supply work fields."""
+    fields = {
+        "version",
+        "source_kind",
+        "source_sha256",
+        "audience",
+        "valid_from_utc",
+        "expires_utc",
+        "item_id",
+        "bundle",
+    }
+    if set(review) != fields or review["version"] != "reviewed-brief.v1":
+        raise ValueError("unknown review")
+    if (
+        review["source_kind"] != receipt["command"]
+        or review["source_sha256"] != receipt["source_sha256"]
+    ):
+        raise ValueError("wrong source")
+    if not audience.strip() or review["audience"] != audience:
+        raise ValueError("wrong audience")
+    snapshot = _snapshot(cast(Record, review["bundle"]), str(review["item_id"]))
+    if not snapshot["item_schema_valid"]:
+        raise ValueError("incomplete reviewed task")
+    return snapshot
+
+
+def _review_time(value: object) -> datetime:
+    """Use UTC and exact second precision without a caller-supplied clock."""
+    instant = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    if instant.strftime("%Y-%m-%dT%H:%M:%SZ") != value:
+        raise ValueError("invalid review time")
+    return instant
+
+
+def receive(
+    source: Path | BinaryIO,
+    *,
+    review: Path | None = None,
+    pin: str | None = None,
+    audience: str | None = None,
+) -> Record:
+    """Hold the input. Optionally attach an independently reviewed, read-only task."""
+    receipt = intake(source) if isinstance(source, Path) else intake_events(source)
+    if review is None and pin is None and audience is None:
+        return receipt
+    if review is None or pin is None or audience is None:
+        raise ValueError("incomplete review configuration")
+    data = _bounded(review)
+    if hashlib.sha256(data).hexdigest() != pin or pin == receipt["source_sha256"]:
+        raise ValueError("untrusted review")
+    record = _decode_record(data.decode("utf-8"))
+    snapshot = _review_snapshot(record, receipt, audience)
+    result: Record = {
+        "command": "receive",
+        "mode": "offline",
+        "status": "reviewed_brief",
+        "source": receipt,
+        "review_sha256": pin,
+        "audience": audience,
+        "expires_utc": record["expires_utc"],
+        "snapshot": snapshot,
+        "digest": jcs_sha256(snapshot),
+        "permitted_effects": [],
+    }
+    if len(canonicalise_jcs(result).encode("utf-8")) + 1 > 8192:
+        raise ValueError("reviewed brief exceeds budget")
+    start = _review_time(record["valid_from_utc"])
+    end = _review_time(record["expires_utc"])
+    if not start <= datetime.now(UTC) < end:
+        raise ValueError("inactive review")
+    return result
 
 
 def _write_graph(directory: Path, bundle: Record, snapshot: Record, digest: str) -> None:

@@ -22,6 +22,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Route files and event batches to held receipts or separately reviewed task briefs.
+
 - Hold bounded Synapse event exports as a single receipt without forwarding payloads.
 
 - Receipt-only external intake, separate pinned instruction references

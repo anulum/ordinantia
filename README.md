@@ -130,6 +130,37 @@ A receipt proves neither producer identity nor completeness. Keep source
 custody and cursor management separate. Do not advance a cursor based
 on this receipt. Avoid logging or displaying the raw producer stream.
 
+### Connecting a reviewed work record
+
+Use `receive --file FILE` for a document or `receive --events` for a finite
+Synapse export on standard input. Both `ordinantia` and `synapse work`
+return the original held receipt by default. The source cannot nominate
+a reviewer, route, audience or work item.
+
+A trusted launcher can add `--review RECORD --review-sha256 PIN --audience ID`.
+Configure all three outside the source and outside model control. The pin
+is the independently approved SHA-256 of the exact UTF-8 review file.
+The operator must verify the reviewer, current approval, audience identity
+and clock before invoking the command. A self-supplied pin proves no authority.
+
+Use exactly these fields in the review object.
+
+| Field | Value |
+| --- | --- |
+| version | `reviewed-brief.v1` |
+| source_kind | `intake` for files or `intake-events` for exports |
+| source_sha256 | Exact original byte digest from custody |
+| audience | The approved receiver ID |
+| valid_from_utc, expires_utc | Inclusive start and exclusive end in YYYY-MM-DDTHH:MM:SSZ |
+| item_id | The reviewed task in the separate bundle |
+| bundle | An independently prepared work bundle containing the complete task |
+
+Only a matching, current review returns a `reviewed_brief` with a snapshot
+from that bundle. The external source stays held even on success. The
+response must fit 8,192 bytes. Invalid reviews return code 4 without a
+partial task. Recheck expiry and withdrawal before reuse. No receipt
+authorises execution. Use a new review for a changed source or audience.
+
 ## Following obligations after a handover
 
 Run `ordinantia follow-up --bundle current.json` or
