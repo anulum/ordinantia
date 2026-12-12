@@ -1,0 +1,23 @@
+<!--
+SPDX-License-Identifier: AGPL-3.0-or-later
+Commercial license available
+© Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+© Code 2020–2026 Miroslav Šotek. All rights reserved.
+ORCID: 0009-0009-3560-0851
+Contact: www.anulum.li | protoscience@anulum.li
+ORDINANTIA — accessible documentation
+-->
+{% extends "base.html" %}
+
+{% block header %}
+  {{ super() | replace('role="dialog"', 'role="dialog" aria-label="Search documentation"') }}
+{% endblock %}
+
+{% block styles %}
+  {{ super() }}
+  <style>
+    .md-typeset a { text-decoration: underline; text-underline-offset: 0.15em; }
+    .md-footer-meta .md-copyright,
+    .md-footer-meta .md-copyright a { color: #fff; }
+  </style>
+{% endblock %}

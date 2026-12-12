@@ -24,8 +24,42 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
-      - name: Strict MkDocs build, lychee link check and pa11y accessibility audit
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26.14.0"
+      - name: Build the site with locked tools
+        shell: bash
         run: |
-          mkdocs build --strict --clean --config-file mkdocs.yml
-          lychee --offline .tool-cache/site
-          pa11y-ci --config .tool-cache/pa11y.json || true
+          set -euo pipefail
+          tools="$RUNNER_TEMP/ordinantia-docs"
+          uv venv --python 3.13 "$tools"
+          uv pip install --python "$tools/bin/python" --require-hashes -r requirements-dev.txt
+          "$tools/bin/mkdocs" build --strict --clean --config-file mkdocs.yml
+      - name: Check generated links offline
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8
+        with:
+          args: --offline --root-dir .tool-cache/site .tool-cache/site
+          fail: true
+      - name: Check every rendered page with Pa11y and axe
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUPPETEER_EXECUTABLE_PATH="$(command -v google-chrome)"
+          export PUPPETEER_EXECUTABLE_PATH
+          test -x "$PUPPETEER_EXECUTABLE_PATH"
+          npm ci --prefix .github/web-checks --ignore-scripts --no-fund
+          site=.tool-cache/site
+          test -s "$site/index.html"
+          python3 -m http.server 28671 --bind 127.0.0.1 --directory "$site" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || :' EXIT
+          base=http://127.0.0.1:28671
+          curl --fail --silent --retry 5 --retry-connrefused "$base/" -o /dev/null
+          kill -0 "$server"
+          shopt -s globstar
+          for page in "$site"/**/*.html; do
+            .github/web-checks/node_modules/.bin/pa11y --runner axe "$base/${page#"$site"/}"
+          done
