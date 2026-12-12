@@ -19,3 +19,7 @@ Systems** group (AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS).
 
 Read [Architecture](ARCHITECTURE.md), [validation tooling](validation-tooling.md),
 [threat model](THREAT_MODEL.md), and the [repository boundary decision](adr/0001-repository-boundary.md).
+
+For two builds that must work together, follow the
+[paired release check](validation-tooling.md#check-a-release-pair).
+It runs in the release host with independent inputs for each project.

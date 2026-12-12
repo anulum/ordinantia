@@ -29,3 +29,26 @@ transport and hub runtimes decoupled.
 
 Python support follows [SPEC 0](https://scientific-python.org/specs/spec-0000/)
 with `requires-python = ">=3.12"` and CI verification up to Python 3.15.
+
+## Release host
+
+The host selects two revisions and their exact build inputs. It supplies
+the current decision and a renderer to
+`ordinantia.paired_release.verify_rendered_pair`. Only the host imports
+RIGOR-FOUNDRY. The offline package receives a function that maps one
+release decision to six freshly generated files.
+
+| Stage | Independent input | Reason to withhold the pair |
+| --- | --- | --- |
+| Identify each build | Approved revision, manifest and wheel digests | A file belongs to another build |
+| Verify the statement | Trust root, delegation, revocations and validity window | The signer, scope or signed subject differs |
+| Reproduce the files | Reviewed profile and scan at the selected revision | Any file differs from the authenticated bytes |
+| Compare the packages | Consumer lock, dependency declarations and packaged support record | Any record selects a different provider |
+| Return the decision | Current host policy and staged files | Approval changed, expired or a file changed during the check |
+
+A successful check covers only the bytes provided. The host keeps the
+private consumer and the combined decision in its release environment.
+Before taking any action it rechecks current authority and uses the exact
+verified artifacts. The decision grants no right to publish or deploy.
+
+See [the host example](validation-tooling.md#check-a-release-pair).
