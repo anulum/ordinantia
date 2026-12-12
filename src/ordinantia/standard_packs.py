@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import uuid
+from abc import abstractmethod
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Final, Protocol, cast, runtime_checkable
@@ -65,9 +66,11 @@ class PackSigner(Protocol):
     """Signing protocol implemented by the D10 key system post-K2 (and dry-run signers pre-K2)."""
 
     @property
+    @abstractmethod
     def key_id(self) -> str:
         """Stable key identifier recorded in the detached RIGOR pack signature."""
 
+    @abstractmethod
     def sign_pack_payload_digest(self, payload_digest: str) -> str:
         """Sign ``payload_digest`` under RIGOR's domain-separated Ed25519 v1 protocol."""
 

@@ -70,6 +70,8 @@ def test_schema_loader_and_datetime_format_checker_edge_cases() -> None:
     """Unknown schema names raise; non-string or non-Z timestamps are checked cleanly."""
     with pytest.raises(ValueError, match="unknown schema name"):
         load_schema("unknown.v1")
+    assert validate_instance("event.v1", object()) == ("$: expected a JSON value",)
+    assert validate_instance("event.v1", None)
     ev = json.loads((FIXTURES / "positive" / "event.v1.json").read_text(encoding="utf-8"))
     ev_non_z = {**ev, "time": "2026-12-07T02:00:00+01:00"}
     assert any(

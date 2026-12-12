@@ -5,6 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — MkDocs documentation configuration
+---
 site_name: Ordinantia
 site_description: Unified Work Graph schemas, registries, offline validator and provenance tooling
 strict: true

@@ -78,6 +78,10 @@ jobs:
           ordinantia validate-registries --synthetic --json
           PYTHONPATH=src lint-imports --no-cache --no-logo .importlinter
           if [ "$TEST_PYTHON" = "3.13" ]; then
+            validate-pyproject pyproject.toml
+            uv build --sdist --out-dir "$RUNNER_TEMP/primary/wheels"
+            twine check --strict "$RUNNER_TEMP"/primary/wheels/*
+            check-wheel-contents "$RUNNER_TEMP"/primary/wheels/*.whl
             deptry src --optional-dependencies-dev-groups test
             # Findings require review. Tool errors still stop the build.
             vulture src || test "$?" -eq 3

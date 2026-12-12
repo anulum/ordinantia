@@ -86,6 +86,18 @@ byte before installing the first wheel and checking its packaged registries.
 The comparison covers the wheel for that revision and toolchain. Source
 archives, remote release artefacts and signatures require separate checks.
 
+## Distribution checks
+
+The Python 3.13 job checks the package metadata, the source distribution
+and the wheel with validate-pyproject, Twine and check-wheel-contents.
+The repository hooks job also runs Pyright using the locked development
+environment. Ruff measures complexity with `.github/complexity.toml`.
+The regression test records individual ceilings for functions above ten.
+
+The model report test compares the complete JSON response with a reviewed
+snapshot. Changes in the explored state count or verification engine
+require an explicit update to the expected report.
+
 ## Local timing reports
 
 Run `PYTHONPATH=src python benchmarks/bench_offline_core.py --iterations 25`.

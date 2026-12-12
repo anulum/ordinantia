@@ -66,6 +66,8 @@ def load_schema(name: str) -> dict[str, object]:
 def validate_instance(name: str, instance: object) -> tuple[str, ...]:
     """Return every Draft 2020-12 validation error for ``instance`` against schema ``name``."""
     validator = Draft202012Validator(load_schema(name), format_checker=_UTC_FORMAT_CHECKER)
+    if instance is not None and not isinstance(instance, str | int | float | list | dict):
+        return ("$: expected a JSON value",)
     errors = sorted(
         validator.iter_errors(instance), key=lambda err: (list(err.absolute_path), err.message)
     )

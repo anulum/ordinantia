@@ -52,9 +52,8 @@ def test_cyclomatic_complexity() -> None:
         [
             "ruff",
             "check",
-            "--isolated",
-            "--select",
-            "C901",
+            "--config",
+            ".github/complexity.toml",
             "--ignore-noqa",
             "--output-format",
             "json",

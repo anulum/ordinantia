@@ -5,6 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — OpenSSF Security Insights metadata
+---
 header:
   schema-version: '2.2.0'
   last-updated: '2026-12-08'

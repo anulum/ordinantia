@@ -5,6 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — local Git hook configuration
+---
 minimum_pre_commit_version: "4.0.0"
 default_install_hook_types: [pre-commit, pre-push, commit-msg]
 fail_fast: false

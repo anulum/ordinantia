@@ -5,6 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — pre-commit parity workflow
+---
 name: Pre-commit parity
 "on":
   push: {}
@@ -70,6 +71,8 @@ jobs:
           gzip -dc taplo.gz > taplo
           chmod 755 actionlint vale typos gitleaks taplo
           printf '%s\n' "$tools" "$tools/venv/bin" "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check Python types with Pyright
+        run: pyright --pythonpath "$RUNNER_TEMP/ordinantia-hooks/venv/bin/python" src tools tests benchmarks
       - name: Run repository hooks
         run: pre-commit run --all-files --show-diff-on-failure
       - name: Check the full checkout as the staging area is empty in CI
