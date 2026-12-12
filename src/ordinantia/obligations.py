@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 from graphlib import TopologicalSorter
@@ -232,6 +233,7 @@ def _continuity(previous: Record, current: Record) -> None:
         after = newer[key]
         _require(
             before["owner"] == after["owner"]
+            and before["due_utc"] == after["due_utc"]
             and before["initial_revision"] == after["initial_revision"]
         )
         history = {e["seq"]: jcs_sha256(e) for e in cast(list[Record], after["events"])}
@@ -266,41 +268,51 @@ def queue_projection(
         _require(
             set(cast(list[str], row["fulfils"])).issubset(cast(list[str], new[key]["fulfils"]))
         )
-    delta: Record = {
-        "command": "follow-up",
-        "mode": "offline",
-        "status": "delta",
-        "permitted_effects": [],
-        "base": jcs_sha256(_queue(prior)),
-        "digest": jcs_sha256(result),
-        "total": len(rows),
-        "changed": [v for k, v in new.items() if v["open"] and old.get(k) != v],
-        "resolved": [k for k, v in old.items() if v["open"] and not new[k]["open"]],
-    }
+    delta = _delta(_queue(prior), result)
     if smallest:
         # Both wire forms use the same trailing newline. Prefer a self-contained tie.
         return min((result, delta), key=lambda row: len(canonicalise_jcs(row).encode("utf-8")))
     return delta
 
 
+def _delta(previous: Record, current: Record) -> Record:
+    """Describe the unique ordered change between two open queues."""
+    old = {row["id"]: row for row in cast(list[Record], previous["open"])}
+    new = {row["id"]: row for row in cast(list[Record], current["open"])}
+    return {
+        "command": "follow-up",
+        "mode": "offline",
+        "status": "delta",
+        "permitted_effects": [],
+        "base": jcs_sha256(previous),
+        "digest": jcs_sha256(current),
+        "total": current["total"],
+        "changed": [v for k, v in new.items() if old.get(k) != v],
+        "resolved": [k for k in old if k not in new],
+    }
+
+
 def apply_queue_update(previous: Record, update: Record, *, expected_digest: str) -> Record:
     """Verify either wire form against an independently supplied current queue digest."""
     if update["status"] == "projection":
         _require(jcs_sha256(update) == expected_digest)
-        return update
+        return deepcopy(update)
     return apply_queue_delta(previous, update, expected_digest=expected_digest)
 
 
 def apply_queue_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
     """Reconstruct exactly the trusted full open queue without mutating its predecessor."""
-    _require(delta["status"] == "delta" and delta["base"] == jcs_sha256(previous))
-    _require(delta["digest"] == expected_digest)
+    _require(delta.get("status") == "delta" and delta.get("digest") == expected_digest)
     index = {str(row["id"]): row for row in cast(list[Record], previous["open"])}
     for key in cast(list[str], delta["resolved"]):
+        _require(key in index)
         del index[key]
     for row in cast(list[Record], delta["changed"]):
         index[str(row["id"])] = row
     result = _queue([index[key] for key in sorted(index)])
     result["total"] = delta["total"]
-    _require(jcs_sha256(result) == expected_digest)
-    return result
+    # Check the transition too. Conflicting edits can cancel out in the final view.
+    expected = _delta(previous, result)
+    _require(expected["digest"] == expected_digest)
+    _require(canonicalise_jcs(delta) == canonicalise_jcs(expected))
+    return deepcopy(result)

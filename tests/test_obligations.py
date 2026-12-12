@@ -329,3 +329,49 @@ def test_smallest_selects_complete_view_or_delta_without_losing_verification(
     assert _run(new, data, *args, "--smallest", code=4)["status"] == "invalid_input"
     data["items"][0]["obligations"] = []
     assert _run(new, data, *args, "--smallest", code=4)["status"] == "invalid_input"
+
+
+def test_deadline_change_cannot_clear_escalation(tmp_path: Path) -> None:
+    """Require a new reviewed baseline even if the shorter answer is a full view."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    data = _pending()
+    case = data["obligation_history"][REF]
+    data["as_of_utc"] = case["due_utc"]
+    assert _run(old, data, "follow-up")["open"][0]["escalate"] is True
+    case["due_utc"] = "2026-10-26T01:00:00Z"
+    assert _run(new, data, "follow-up")["open"][0]["escalate"] is False
+    for flags in ((), ("--smallest",)):
+        result = _run(new, data, "follow-up", "--since-bundle", str(old), *flags, code=4)
+        assert result["status"] == "invalid_input"
+
+
+def test_verify_transition_even_when_final_digest_matches(tmp_path: Path) -> None:
+    """A correct final digest alone cannot rule out contradictory instructions."""
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.obligations import apply_queue_update
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    data = _pending()
+    prior = _run(old, data, "follow-up")
+    delta = _run(new, data, "follow-up", "--since-bundle", str(old))
+    digest = jcs_sha256(prior)
+    for change in (
+        dict(delta, resolved=[REF], changed=prior["open"]),
+        dict(delta, changed=prior["open"]),
+        dict(delta, resolved=[REF, REF]),
+        dict(delta, permitted_effects=["retry"]),
+        dict(delta, mode="online"),
+    ):
+        with pytest.raises(ValueError):
+            apply_queue_update(prior, change, expected_digest=digest)
+    for update in (prior, delta):
+        result: Data = apply_queue_update(prior, update, expected_digest=digest)
+        result["open"][0]["unknown_effects"].clear()
+        assert jcs_sha256(prior) == digest
+    _add(data, "offer", "original", successor="next")
+    moved = _run(new, data, "follow-up", "--since-bundle", str(old))
+    full = _run(new, data, "follow-up")
+    changed_result: Data = apply_queue_update(prior, moved, expected_digest=jcs_sha256(full))
+    changed_result["open"][0]["unknown_effects"].clear()
+    assert moved["changed"] == full["open"]
+    assert jcs_sha256(prior) == digest

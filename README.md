@@ -117,7 +117,10 @@ After the first handover, include `--since-bundle previous.json` to send
 only changed open rows and IDs resolved since the prior export. Both
 exports must pass validation and cover the same authorised scope with
 complete histories. Earlier timestamps, deleted responsibilities,
-removed fulfilment links and rewritten observations require fresh review.
+changed deadlines, removed fulfilment links and rewritten observations
+require fresh review. For an authorised deadline change, preserve the
+prior evidence and establish a fresh reviewed baseline. A single export
+cannot establish continuity.
 Use `ordinantia.obligations.apply_queue_delta` with the previous full
 projection, the delta and an independently obtained `expected_digest`
 of the current full projection. If verification fails, refresh the
@@ -139,7 +142,10 @@ still fails. Without this option a comparison always returns a delta.
 For either form, call `ordinantia.obligations.apply_queue_update` with
 the previous full queue, the received object and an independent trusted
 `expected_digest` of the current full queue. Replace the prior view only
-after successful verification. Always recheck access before delivery.
+after successful verification. The receiver checks the exact ordered
+changes as well as the resulting digest. Contradictory resolutions,
+redundant edits and altered metadata fail verification. The returned
+queue is independent of both inputs. Always recheck access before delivery.
 
 ## Boundary
 

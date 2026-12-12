@@ -15,6 +15,11 @@ News fragments live in `changelog.d/`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Require review for changed follow-up deadlines, reject inconsistent
+  deltas and isolate verified results from their source queues.
+
 ### Added
 
 - Optional size-based selection between verified follow-up projections and deltas.
