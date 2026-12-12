@@ -17,3 +17,28 @@ build (`mkdocs build --strict`), and behavioural test coverage (`pytest`).
 ## Support Window Policy (SPEC 0)
 
 Ordinantia follows SPEC 0 (`spec-0000`) for Python support windows, testing across Python 3.12 through Python 3.15.
+
+## Standard pack interoperability
+
+The test extra installs the producer's test dependencies. The consumer reads
+only serialised packs and public trust stores. Its dependency versions are
+independent of the producer's. CI pins the RigorFoundry revision in
+`.github/workflows/ci.yml` and uses its Python 3.13 runtime lock.
+
+For a local run with a RigorFoundry checkout, start in the Ordinantia root
+with its development environment active. The following POSIX example uses
+a sibling checkout. Set `repo` to the pinned checkout for CI parity.
+
+```sh
+repo="$(cd ../RIGOR-FOUNDRY && pwd)"
+uv venv --python 3.13 .tool-cache/rigor-runtime
+export RIGOR_PYTHON="$PWD/.tool-cache/rigor-runtime/bin/python"
+export RIGOR_FOUNDRY_SRC="$repo/src"
+uv pip install --python "$RIGOR_PYTHON" --only-binary :all: --require-hashes -r "$repo/requirements/runtime.txt"
+python -m pytest tests/test_standard_packs.py
+```
+
+Without these variables the test uses the current interpreter and the
+sibling checkout. An explicit path takes precedence. Each run verifies both
+signers and rejects changed controls, crossed stores, a different signature
+domain and a second key with the same identifier.

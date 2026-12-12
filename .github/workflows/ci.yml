@@ -55,4 +55,15 @@ jobs:
           ruff format --check src tools tests benchmarks
           mypy --strict src tools tests benchmarks
           reuse lint
+          # Verify signed JSON against the consumer's own locked runtime.
+          ref=70bdb8e8ae0cf0202c8fa459c887ad7047de0f65
+          repo="$RUNNER_TEMP/rigor-ref"
+          git init --quiet "$repo"
+          git -C "$repo" fetch --quiet --no-tags --depth=1 https://github.com/anulum/rigor-foundry.git "$ref"
+          test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$ref"
+          git -C "$repo" restore --source="$ref" --worktree -- src requirements/runtime.txt
+          uv venv --python 3.13 "$RUNNER_TEMP/rigor-runtime"
+          export RIGOR_PYTHON="$RUNNER_TEMP/rigor-runtime/bin/python"
+          export RIGOR_FOUNDRY_SRC="$repo/src"
+          uv pip install --python "$RIGOR_PYTHON" --only-binary :all: --require-hashes -r "$repo/requirements/runtime.txt"
           pytest -q --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100

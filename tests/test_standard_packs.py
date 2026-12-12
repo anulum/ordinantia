@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import importlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -85,21 +85,6 @@ class _MockCanonicalD10Signer:
             "keys": [key_record],
         }
         return {**store_fields, "trust_store_digest": rigor_canonical_digest(store_fields)}
-
-
-def _load_rigor_modules() -> tuple[Any, Any]:
-    """Import sibling RIGOR-FOUNDRY StandardPack and VerificationTrustStore (required in tests)."""
-    env_src = os.environ.get("RIGOR_FOUNDRY_SRC")
-    candidates = [
-        *([] if not env_src else [Path(env_src)]),
-        Path(__file__).resolve().parents[1].parent / "RIGOR-FOUNDRY" / "src",
-    ]
-    for candidate in candidates:
-        if candidate.is_dir() and str(candidate) not in sys.path:
-            sys.path.insert(0, str(candidate))
-    sp_mod = importlib.import_module("rigor_foundry.standard_pack")
-    tr_mod = importlib.import_module("rigor_foundry.trust")
-    return sp_mod.StandardPack, tr_mod.VerificationTrustStore
 
 
 def test_signer_is_required_and_dry_run_is_isolated() -> None:
@@ -179,72 +164,34 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
 
 def test_live_rigor_standard_pack_and_trust_store_parity() -> None:
     """Live RIGOR StandardPack.from_dict + VerificationTrustStore parity & negative controls."""
-    standard_pack_cls, trust_store_cls = _load_rigor_modules()
-
+    src = Path(
+        os.environ.get(
+            "RIGOR_FOUNDRY_SRC", Path(__file__).resolve().parents[2] / "RIGOR-FOUNDRY" / "src"
+        )
+    ).resolve(strict=True)
     reg = load_standards_registry(STANDARDS_REGISTRY_PATH)
-    dry_packs, dry_store_dict = compile_dry_run_standard_packs(reg)
-    dry_store = trust_store_cls.from_dict(dry_store_dict)
-
-    prod_signer = _MockCanonicalD10Signer("d10-canonical-store-k2")
-    prod_packs = compile_standard_packs(reg, signer=prod_signer)
-    prod_store = trust_store_cls.from_dict(prod_signer.canonical_trust_store())
-
-    # All 4 dry-run packs and 4 canonical-signer packs load and verify against their own stores
-    for pack_dict in dry_packs.values():
-        sp = standard_pack_cls.from_dict(pack_dict)
-        sig = sp.signature
-        assert dry_store.verify(
-            key_id=sig.key_id,
-            algorithm=sig.algorithm,
-            signature_domain=sig.signature_domain,
-            payload_digest=sig.payload_digest,
-            signature_hex=sig.signature_hex,
-        )
-        # R1 negative control: dry-run pack MUST NOT verify against a non-dry-run trust store
-        assert not prod_store.verify(
-            key_id=sig.key_id,
-            algorithm=sig.algorithm,
-            signature_domain=sig.signature_domain,
-            payload_digest=sig.payload_digest,
-            signature_hex=sig.signature_hex,
-        )
-
-    sample_pack = copy.deepcopy(prod_packs["uwg-now-core"])
-    sp_ok = standard_pack_cls.from_dict(sample_pack)
-    assert prod_store.verify(
-        key_id=sp_ok.signature.key_id,
-        algorithm=sp_ok.signature.algorithm,
-        signature_domain=sp_ok.signature.signature_domain,
-        payload_digest=sp_ok.signature.payload_digest,
-        signature_hex=sp_ok.signature.signature_hex,
+    dry, dry_store = compile_dry_run_standard_packs(reg)
+    signer = _MockCanonicalD10Signer("d10-canonical-store-k2")
+    canonical = compile_standard_packs(reg, signer=signer)
+    rogue = compile_standard_packs(reg, signer=_MockCanonicalD10Signer(signer.key_id))
+    assert len(dry) == 4
+    assert dry.keys() == canonical.keys() == rogue.keys()
+    batch = {
+        "dry": dry,
+        "dry_store": dry_store,
+        "canonical": canonical,
+        "canonical_store": signer.canonical_trust_store(),
+        "rogue": rogue,
+    }
+    consumer = Path(__file__).with_name("rigor_consumer.py")
+    result = subprocess.run(
+        [os.environ.get("RIGOR_PYTHON", sys.executable), "-I", "-B", str(consumer), str(src)],
+        input=json.dumps(batch).encode(),
+        stdout=subprocess.PIPE,
+        check=True,
+        timeout=60,
     )
-
-    # Negative control 1: tampered control title refused by StandardPack.from_dict
-    tampered = copy.deepcopy(sample_pack)
-    cast(list[dict[str, object]], tampered["controls"])[0]["title"] = "Tampered title"
-    with pytest.raises(ValueError, match="digest"):
-        standard_pack_cls.from_dict(tampered)
-
-    # Negative control 2: wrong signature domain refused by VerificationTrustStore.verify
-    assert not prod_store.verify(
-        key_id=sp_ok.signature.key_id,
-        algorithm=sp_ok.signature.algorithm,
-        signature_domain="rigor-foundry.reviewer-attestation.v1",
-        payload_digest=sp_ok.signature.payload_digest,
-        signature_hex=sp_ok.signature.signature_hex,
-    )
-
-    # Negative control 3: different key under the same key_id refused
-    rogue_signer = _MockCanonicalD10Signer("d10-canonical-store-k2")
-    rogue_packs = compile_standard_packs(reg, signer=rogue_signer)
-    rogue_sp = standard_pack_cls.from_dict(rogue_packs["uwg-now-core"])
-    assert not prod_store.verify(
-        key_id=rogue_sp.signature.key_id,
-        algorithm=rogue_sp.signature.algorithm,
-        signature_domain=rogue_sp.signature.signature_domain,
-        payload_digest=rogue_sp.signature.payload_digest,
-        signature_hex=rogue_sp.signature.signature_hex,
-    )
+    assert json.loads(result.stdout) == sorted(dry)
 
 
 def test_oscal_catalog_namespace_and_resolved_licence_decisions(tmp_path: Path) -> None:
