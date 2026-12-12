@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 
@@ -59,6 +60,7 @@ def test_synapse_work_plugin_entry_point_without_synapse_import(tmp_path: Path) 
     """Registering ``synapse work`` works standalone without importing ``synapse_channel``."""
     parent = argparse.ArgumentParser(prog="synapse")
     sub = parent.add_subparsers(dest="command")
+    assert isinstance(sub, get_type_hints(add_synapse_parsers)["subparsers"])
     add_synapse_parsers(sub)
     parsed = parent.parse_args(["work", "status", "--offline", "--root", str(tmp_path)])
     assert parsed.command == "work"

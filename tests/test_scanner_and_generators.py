@@ -15,7 +15,6 @@ import io
 import json
 import re
 import subprocess
-from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -1905,8 +1904,15 @@ def test_evidence_stays_on_one_commit_during_a_real_branch_update(tmp_path: Path
     (repo / ".editorconfig").write_bytes(b"next")
     subprocess.run(["git", "-C", str(repo), "add", ".editorconfig"], check=True)
 
-    class AdvancingRows(list[str]):
-        def __iter__(self) -> Iterator[str]:
+    class AdvancingRow(str):
+        """Advance on the first index insertion after the scanner captures HEAD."""
+
+        advanced = False
+
+        def __hash__(self) -> int:
+            if self.advanced:
+                return super().__hash__()
+            self.advanced = True
             subprocess.run(
                 [
                     "git",
@@ -1923,9 +1929,9 @@ def test_evidence_stays_on_one_commit_during_a_real_branch_update(tmp_path: Path
                 ],
                 check=True,
             )
-            return super().__iter__()
+            return super().__hash__()
 
-    initial = resolve_git_head_row_artifacts(repo / ".git", AdvancingRows(["F34"]))
+    initial = resolve_git_head_row_artifacts(repo / ".git", [AdvancingRow("F34")])
     assert initial[0]["sha256"] == hashlib.sha256(b"initial").hexdigest()
     assert resolve_git_head_row_artifacts(repo / ".git", ("F34",))[0]["sha256"] == (
         hashlib.sha256(b"next").hexdigest()

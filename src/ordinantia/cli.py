@@ -15,9 +15,15 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TextIO, cast
+from typing import TYPE_CHECKING, TextIO, cast
 
 from ordinantia import __version__
+
+# argparse exposes the type parameter only in its static stubs.
+if TYPE_CHECKING:
+    _ParserGroup = argparse._SubParsersAction[argparse.ArgumentParser]
+else:
+    _ParserGroup = argparse._SubParsersAction
 
 
 def _offline_status(root: Path) -> tuple[int, dict[str, object]]:
@@ -537,7 +543,7 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
 
 def add_synapse_parsers(
-    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    subparsers: _ParserGroup,
 ) -> argparse.ArgumentParser:
     """Register the ``synapse work`` plugin subcommand without importing Synapse."""
     work_parser = subparsers.add_parser(

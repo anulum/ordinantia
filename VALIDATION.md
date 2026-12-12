@@ -18,6 +18,20 @@ build (`mkdocs build --strict`), and behavioural test coverage (`pytest`).
 
 Ordinantia follows SPEC 0 (`spec-0000`) for Python support windows, testing across Python 3.12 through Python 3.15.
 
+## Runtime compatibility
+
+The main test run prints a random seed for replay. On Python 3.13 the same
+order runs again with Typeguard checking all collection elements. Invalid
+calls must fail at the first boundary, either the runtime type contract or
+the builder's own validation.
+
+A separate matrix installs the wheel and runs schema, registry and work
+bundle tests outside the source import path. It checks the lowest direct
+dependencies on Python 3.12 and the latest compatible releases on Python
+3.15 and Linux ARM64. The Tuesday run repeats the resolution even when
+the source has stayed unchanged. These fresh resolutions are compatibility
+checks. Release installations use the reviewed runtime lock.
+
 ## Standard pack interoperability
 
 The test extra installs the producer's test dependencies. The consumer reads

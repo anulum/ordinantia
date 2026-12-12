@@ -212,6 +212,19 @@ def test_condition_dsl_all_twelve_operators_and_rigor_v11_fail_closed_semantics(
         contains_int.evaluate({"x": "abc"})
 
 
+def test_builder_rejects_out_of_contract_types(request: pytest.FixtureRequest) -> None:
+    """Check the first rejecting boundary for calls that violate the static signature."""
+    error: type[Exception] = ValueError
+    if request.config.getoption("typeguard_packages", default=None) == "ordinantia":
+        from typeguard import TypeCheckError
+
+        error = TypeCheckError
+    with pytest.raises(error):
+        ConditionExpression.build("eq", reference="a.b", value=cast(str, object()))
+    with pytest.raises(error):
+        ConditionExpression.build(cast(ConditionOperator, "bogus"))
+
+
 def test_condition_dsl_rejects_malformed_and_overbudget_trees() -> None:
     """Malformed expressions, bad digests and depth/node budget violations are refused."""
     leaf = ConditionExpression.build("exists", reference="a.b")
@@ -221,13 +234,11 @@ def test_condition_dsl_rejects_malformed_and_overbudget_trees() -> None:
         lambda: ConditionExpression.build("exists", reference="a.b", value=1),
         lambda: ConditionExpression.build("eq", reference="a.b", value=(1,)),
         lambda: ConditionExpression.build("eq", reference="a.b", value=float("nan")),
-        lambda: ConditionExpression.build("eq", reference="a.b", value=cast(str, object())),
         lambda: ConditionExpression.build("one-of", reference="a.b", value=()),
         lambda: ConditionExpression.build("one-of", reference="a.b", value=(1, 1.0)),
         lambda: ConditionExpression.build("all", reference="a.b", children=(leaf,)),
         lambda: ConditionExpression.build("all", children=()),
         lambda: ConditionExpression.build("not", children=(leaf, leaf)),
-        lambda: ConditionExpression.build(cast(ConditionOperator, "bogus")),
     )
     for fn in bad_builders:
         with pytest.raises(ValueError):

@@ -11,10 +11,12 @@ name: Repository correctness
   push: {}
   pull_request: {}
   workflow_dispatch: {}
+  schedule:
+    - cron: "23 4 * * 2"
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   validation:
@@ -101,3 +103,77 @@ jobs:
           seed="$RANDOM"
           echo "Replay test order with --randomly-seed=$seed"
           pytest -q --randomly-seed="$seed" --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100
+          if [ "$TEST_PYTHON" = "3.13" ]; then
+            pytest -q --randomly-seed="$seed" --typeguard-packages=ordinantia \
+              --typeguard-collection-check-strategy=ALL_ITEMS
+          fi
+
+  compatibility:
+    name: ${{ matrix.lane }} (Python ${{ matrix.python }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: Minimum direct dependencies
+            python: "3.12"
+            resolution: lowest-direct
+            runner: ubuntu-24.04
+          - lane: Latest dependency canary
+            python: "3.15"
+            resolution: highest
+            runner: ubuntu-24.04
+          - lane: Linux ARM64
+            python: "3.13"
+            resolution: highest
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Harden runner egress
+        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a
+        with:
+          egress-policy: audit
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.4"
+          python-version: ${{ matrix.python }}
+      - name: Resolve and exercise the installed wheel
+        shell: bash
+        env:
+          TEST_PYTHON: ${{ matrix.python }}
+          RESOLUTION: ${{ matrix.resolution }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/compatibility"
+          uv venv --python "$TEST_PYTHON" "$tools"
+          export PATH="$tools/bin:$PATH"
+          uv pip compile --python "$tools/bin/python" --resolution "$RESOLUTION" --upgrade \
+            --only-binary :all: --generate-hashes --no-header \
+            pyproject.toml --output-file "$RUNNER_TEMP/runtime.txt" > /dev/null
+          uv pip install --python "$tools/bin/python" --require-hashes \
+            --only-binary :all: -r "$RUNNER_TEMP/runtime.txt"
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv pip install --python "$tools/bin/python" --no-deps "$RUNNER_TEMP"/dist/*.whl
+          uv pip check --python "$tools/bin/python"
+          ordinantia validate-registries --synthetic --json
+          python - "$RUNNER_TEMP/test-tools.txt" <<'PY'
+          from pathlib import Path
+          import sys
+
+          tools = {"pytest", "pluggy", "iniconfig", "packaging", "pygments"}
+          pins = Path("requirements-dev.txt").read_text().replace("\\\n", " ").splitlines()
+          selected = [line for line in pins if line.partition("==")[0] in tools]
+          assert len(selected) == len(tools)
+          Path(sys.argv[1]).write_text("\n".join(selected) + "\n")
+          PY
+          uv pip install --python "$tools/bin/python" --require-hashes --only-binary :all: \
+            -r "$RUNNER_TEMP/test-tools.txt"
+          uv pip check --python "$tools/bin/python"
+          python -m pytest -q -o pythonpath=tools tests/test_schemas_and_dsl.py \
+            tests/test_registries.py tests/test_validator_and_tla.py
