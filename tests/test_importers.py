@@ -554,3 +554,36 @@ def test_readonly_invariant_and_schema_validation_fail_closed(
     clean_md.write_text("- [ ] ALPHA-2 valid item\n", encoding="utf-8")
     with pytest.raises(ValueError):
         import_namespace_readonly("invalid-lowercase-ns", planning_files=[clean_md])
+
+
+@pytest.mark.parametrize("table", ["work_items", "Work_Items"])
+def test_sqlite_reads_named_fields_in_sqlite_identifier_order(tmp_path: Path, table: str) -> None:
+    """Match SQLite's ASCII case rules without importing an unrelated column."""
+    db = tmp_path / "input.db"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(f'CREATE TABLE "{table}" (other TEXT, "Title" TEXT, "ID" TEXT, "State" TEXT)')
+        conn.executemany(
+            "INSERT INTO work_items VALUES (?, ?, ?, ?)",
+            [("unrelated", "First", "W1", "held"), ("ignored", "Second", "W2", "done")],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    before = db.read_bytes()
+    result, digest, redactions = scan_sqlite_tasks_readonly(
+        db,
+        scratch_root=scratch,
+        allowed_scratch_roots=(scratch,),
+        system_temp_roots=(),
+        root_device=-1,
+        fs_type_getter=_fake_persistent_fs,
+    )
+    assert [(r.legacy_id, r.title, r.state) for r in result] == [
+        ("W1", "First", "held"),
+        ("W2", "Second", "done"),
+    ]
+    assert db.read_bytes() == before
+    assert redactions == 0 and all(r.source_sha256 == digest for r in result)

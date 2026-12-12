@@ -336,20 +336,28 @@ def scan_sqlite_tasks_readonly(
         fs_type_getter=fs_type_getter,
     ) as conn:
         digest = _digest_sqlite_with_wal(db_path.resolve())
+        # SQLite folds ASCII identifiers. Keep original spellings for the projection.
         tables = {
             str(row[0])
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            for row in conn.execute(
+                "SELECT lower(name) FROM main.sqlite_master WHERE type='table' "
+                "AND name COLLATE NOCASE IN ('tasks', 'work_items', 'items')"
+            )
         }
         target_table = next((t for t in ("tasks", "work_items", "items") if t in tables), None)
         if target_table is not None:
             q_table = _quote_sql_ident(target_table)
-            cols = [str(r[1]) for r in conn.execute(f"PRAGMA table_info({q_table})").fetchall()]
-            col_set = set(cols)
-            id_col = "id" if "id" in col_set else cols[0]
-            title_col = "title" if "title" in col_set else (cols[1] if len(cols) > 1 else id_col)
-            state_col = (
-                "status" if "status" in col_set else ("state" if "state" in col_set else None)
-            )
+            columns = {
+                str(row[0]): str(row[1])
+                for row in conn.execute(
+                    "SELECT lower(name), name FROM pragma_table_info(?, 'main') ORDER BY cid",
+                    (target_table,),
+                )
+            }
+            cols = list(columns.values())
+            id_col = columns.get("id", cols[0])
+            title_col = columns.get("title", cols[1] if len(cols) > 1 else id_col)
+            state_col = columns.get("status", columns.get("state"))
             q_id = _quote_sql_ident(id_col)
             q_title = _quote_sql_ident(title_col)
             select_sql = (
@@ -357,7 +365,7 @@ def scan_sqlite_tasks_readonly(
                 if state_col
                 else f"SELECT {q_id}, {q_title}, 'ready' FROM {q_table}"
             )
-            for row in conn.execute(select_sql).fetchall():
+            for row in conn.execute(select_sql):
                 clean_title, n_red = redact_sensitive_text(str(row[1]))
                 redactions += n_red
                 candidates.append(
