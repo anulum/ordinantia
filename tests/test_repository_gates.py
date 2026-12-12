@@ -71,7 +71,9 @@ def test_security_audit_installs_tools_and_blocks_on_every_lock() -> None:
     scans = steps[steps.index(install) + 1 :]
     assert "if" not in scans[0]
     assert (
-        scans[0]["run"] == "osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt"
+        scans[0]["run"].strip()
+        == "osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt "
+        "--lockfile=.github/web-checks/package-lock.json"
     )
     assert {step["run"].strip() for step in scans[1:]} == {
         "bandit -r src tools -q",

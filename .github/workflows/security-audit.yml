@@ -64,7 +64,9 @@ jobs:
           ./osemgrep scan --experimental --version
           printf '%s\n' "$audit" "$audit/venv/bin" >> "$GITHUB_PATH"
       - name: Audit runtime and development locks
-        run: osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt
+        run: >-
+          osv-scanner scan --lockfile=pylock.toml --lockfile=requirements-dev.txt
+          --lockfile=.github/web-checks/package-lock.json
       - name: Check Python with Bandit
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: bandit -r src tools -q

@@ -75,6 +75,11 @@ jobs:
           uv pip check --python "$tools/bin/python"
           ordinantia validate-registries --synthetic --json
           PYTHONPATH=src lint-imports --no-cache --no-logo .importlinter
+          if [ "$TEST_PYTHON" = "3.13" ]; then
+            deptry src --optional-dependencies-dev-groups test
+            # Findings require review. Tool errors still stop the build.
+            vulture src || test "$?" -eq 3
+          fi
           python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json
           python3 -B tools/check_api_breaks.py --root . --base "$BASE_SHA" --default-branch origin/main
           ruff check src tools tests benchmarks
@@ -93,4 +98,6 @@ jobs:
           export RIGOR_FOUNDRY_SRC="$repo/src"
           uv pip install --python "$RIGOR_PYTHON" --only-binary :all: \
             --require-hashes -r "$repo/requirements/runtime.txt"
-          pytest -q --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100
+          seed="$RANDOM"
+          echo "Replay test order with --randomly-seed=$seed"
+          pytest -q --randomly-seed="$seed" --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100
