@@ -62,6 +62,14 @@ a lowercase sha256 field. Store each procedure beside the index under its
 digest. Only matching reviewed entries with intact files produce references.
 Refresh the pin on withdrawal. The command neither runs nor transmits bodies.
 
+For local retrieval add `--graph-dir` with a new directory in a private
+parent. The directory contains REMANENTIA-compatible `entities.jsonl` and
+`relations.jsonl` plus `manifest.json` binding both files to the brief
+digest. Only the selected task and resolved prerequisites appear. Graph
+edges point from consumers to prerequisites. Treat retrieval matches as
+suggestions. Check exact IDs and revisions against the authorised source
+before reuse. Delete obsolete projections when the scope changes.
+
 ## Boundary
 
 Ordinantia owns the work-graph schemas, offline validation rules, compliance

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -133,6 +134,35 @@ def _snapshot(bundle: Record, item_id: str) -> Record:
     }
 
 
+def _write_graph(directory: Path, bundle: Record, snapshot: Record, digest: str) -> None:
+    """Publish a new scoped entity graph with content provenance and no task prose."""
+    item_id = str(cast(Record, snapshot["task"])["id"])
+    index = {item_id: snapshot["revision"]}
+    index.update(
+        (str(dep["id"]), dep["digest"])
+        for dep in cast(list[Record], snapshot["dependencies"])
+        if "digest" in dep
+    )
+    graph = dependency_graph(cast(list[Record], bundle["items"]))
+    entities = [{"id": key, "type": "work_item", "revision": index[key]} for key in sorted(index)]
+    relations = [
+        {"source": child, "target": parent, "weight": 1}
+        for child in sorted(index)
+        for parent in sorted(graph[child].intersection(index))
+    ]
+    with tempfile.TemporaryDirectory(dir=directory.parent) as staging:
+        stage = Path(staging)
+        manifest = {"brief": digest}
+        for name, rows in (("entities.jsonl", entities), ("relations.jsonl", relations)):
+            content = "".join(canonicalise_jcs(row) + "\n" for row in rows).encode("utf-8")
+            (stage / name).write_bytes(content)
+            manifest[name] = hashlib.sha256(content).hexdigest()
+        (stage / "manifest.json").write_text(canonicalise_jcs(manifest), encoding="utf-8")
+        if directory.exists():
+            raise FileExistsError("graph destination exists")
+        stage.rename(directory)
+
+
 def brief(
     bundle: Path,
     item_id: str,
@@ -142,9 +172,11 @@ def brief(
     catalogue: Path | None = None,
     pin: str = "",
     runtime: str = "",
+    graph_dir: Path | None = None,
 ) -> tuple[int, Record]:
     """Emit a complete bounded snapshot or a delta against an acknowledged local snapshot."""
-    snapshot = _snapshot(read_record(bundle), item_id)
+    source = read_record(bundle)
+    snapshot = _snapshot(source, item_id)
     result: Record = {
         "command": "brief",
         "mode": "offline",
@@ -173,6 +205,8 @@ def brief(
         )
     if len(canonicalise_jcs(result).encode("utf-8")) + 1 > limit:
         return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
+    if graph_dir is not None:
+        _write_graph(graph_dir, source, snapshot, str(result["digest"]))
     return 0, result
 
 

@@ -17,6 +17,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Scoped entity and relation exports for offline retrieval.
+
 - Bounded offline task briefs, reviewed skill references and digest-checked handover deltas.
 - Priority scoring for nested estimates, mirrored dependencies and deep work graphs.
 

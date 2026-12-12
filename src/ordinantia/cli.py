@@ -397,6 +397,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
                 catalogue=args.catalogue,
                 pin=args.catalogue_digest,
                 runtime=args.runtime,
+                graph_dir=args.graph_dir,
             )
             stream.write(canonicalise_jcs(payload) + "\n")
             return code
@@ -494,6 +495,7 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     brief_cmd.add_argument("--bundle", required=True)
     brief_cmd.add_argument("--previous", type=Path, help="Prior full JSON snapshot.")
     brief_cmd.add_argument("--max-bytes", type=int, default=8192)
+    brief_cmd.add_argument("--graph-dir", type=Path, help="New private retrieval graph directory.")
     brief_cmd.add_argument("--catalogue", type=Path)
     brief_cmd.add_argument("--catalogue-digest", default="")
     brief_cmd.add_argument("--runtime", default="")

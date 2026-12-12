@@ -142,3 +142,31 @@ def test_skill_catalogue(tmp_path: Path) -> None:
     entry["sha256"] = "invalid"
     index.write_text(json.dumps(entries))
     assert _call(path, *args[:-1], jcs_sha256(entries), code=4)["status"] == "invalid_input"
+
+
+def test_scoped_graph(tmp_path: Path) -> None:
+    """Emit exact, reproducible graph files after budget checks only."""
+    task = json.loads(ITEM.read_text())
+    parent = dict(task, id="AGENTIC-1", legacy_ids=[], edges=[])
+    sibling = dict(task, id="AGENTIC-2", legacy_ids=[])
+    path = tmp_path / "bundle"
+    path.write_text(json.dumps({"items": [task, parent, sibling]}))
+    out = tmp_path / "index"
+    args = ["--graph-dir", str(out)]
+    assert _call(path, *args, "--max-bytes", "1", code=3)["status"] == "budget_exceeded"
+    assert not out.exists()
+    result = _call(path, *args)
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["brief"] == result["digest"]
+    for key in ["entities.jsonl", "relations.jsonl"]:
+        assert hashlib.sha256((out / key).read_bytes()).hexdigest() == manifest[key]
+    entities = [json.loads(x) for x in (out / "entities.jsonl").read_text().splitlines()]
+    assert [x["id"] for x in entities] == ["AGENTIC-1", "AGENTIC-42"]
+    assert entities[0]["revision"] == jcs_sha256(parent)
+    assert json.loads((out / "relations.jsonl").read_text()) == dict(
+        source=task["id"], target=parent["id"], weight=1
+    )
+    assert _call(path, *args, code=4)["status"] == "invalid_input"
+    path.write_text(json.dumps({"items": [task]}))
+    _call(path, "--graph-dir", str(tmp_path / "partial"))
+    assert (tmp_path / "partial" / "relations.jsonl").read_bytes() == b""
