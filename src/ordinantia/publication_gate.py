@@ -31,6 +31,12 @@ INTERNAL_PREVIEW_NOTICE: Final[str] = (
     "public emission is blocked by the publication completeness gate."
 )
 
+_PRACTICE_ROWS: Final = frozenset(
+    f"{group}{number:02d}"
+    for group, last in (("F", 38), ("P", 14), ("C", 50), ("R", 25), ("T", 7))
+    for number in range(1, last + 1)
+    if (group, number) != ("F", 33)
+)
 _PROMOTED_STATUSES: Final[frozenset[str]] = frozenset(
     {"certified", "conformance-tested", "implements"}
 )
@@ -56,8 +62,14 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
             "missing or empty checker_row_statuses (ratified Tier 0 v2 practice rows required)"
         )
     else:
+        missing = _PRACTICE_ROWS.difference(raw_rows)
+        if missing:
+            reasons.append("missing practice rows: " + ", ".join(sorted(missing)))
+        if not _PRACTICE_ROWS.issuperset(raw_rows):
+            reasons.append("unknown practice rows in checker_row_statuses")
         has_na = False
-        for row_id, raw_status in sorted((str(k), v) for k, v in raw_rows.items()):
+        for row_id in sorted(_PRACTICE_ROWS.intersection(raw_rows)):
+            raw_status = raw_rows[row_id]
             cell = str(raw_status).strip().lower()
             if cell == "n/a":
                 has_na = True

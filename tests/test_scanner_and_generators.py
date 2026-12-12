@@ -832,6 +832,18 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     )
 
 
+_PRACTICE_IDS = """
+F01 F02 F03 F04 F05 F06 F07 F08 F09 F10 F11 F12 F13 F14 F15 F16 F17 F18 F19 F20
+F21 F22 F23 F24 F25 F26 F27 F28 F29 F30 F31 F32 F34 F35 F36 F37 F38
+P01 P02 P03 P04 P05 P06 P07 P08 P09 P10 P11 P12 P13 P14
+C01 C02 C03 C04 C05 C06 C07 C08 C09 C10 C11 C12 C13 C14 C15 C16 C17 C18 C19 C20
+C21 C22 C23 C24 C25 C26 C27 C28 C29 C30 C31 C32 C33 C34 C35 C36 C37 C38 C39 C40
+C41 C42 C43 C44 C45 C46 C47 C48 C49 C50
+R01 R02 R03 R04 R05 R06 R07 R08 R09 R10 R11 R12 R13 R14 R15 R16 R17 R18 R19 R20
+R21 R22 R23 R24 R25 T01 T02 T03 T04 T05 T06 T07
+"""
+
+
 def _complete_profile(
     *,
     repository: str = "omega-complete",
@@ -850,6 +862,7 @@ def _complete_profile(
         "na_applicability_signed_off": True,
         "owner_cells_settled": True,
         "checker_row_statuses": {
+            **dict.fromkeys(_PRACTICE_IDS.split(), "n/a"),
             "C01": "y",
             "F01": "y",
             "F04": "y",
@@ -857,7 +870,6 @@ def _complete_profile(
             "F09": "y",
             "F38": "y",
             "P03": "y",
-            "R25": "n/a",
         },
         "topics": ["verification"],
         "repository_url": f"https://example.org/{repository}",
@@ -900,13 +912,43 @@ def _complete_profile(
     return prof
 
 
+def test_publication_requires_the_exact_practice_set() -> None:
+    """Refuse every single omission, extra row and same-size substitution."""
+    profile = _complete_profile()
+    all_rows = dict.fromkeys(_PRACTICE_IDS.split(), "y")
+    assert len(all_rows) == 133
+    for missing in all_rows:
+        remaining = all_rows.copy()
+        del remaining[missing]
+        with pytest.raises(PublicationGateError, match="missing practice rows"):
+            generate_practices_md({**profile, "checker_row_statuses": remaining})
+    for unknown in ("F33", "C51", "T08", "f01"):
+        extra = {**all_rows, unknown: "y"}
+        with pytest.raises(PublicationGateError, match="unknown practice rows"):
+            generate_compliance_md({**profile, "checker_row_statuses": extra})
+        del extra["F01"]
+        with pytest.raises(PublicationGateError, match="missing practice rows"):
+            generate_compliance_md({**profile, "checker_row_statuses": extra})
+    partial = {**profile, "checker_row_statuses": {"F01": "y", "F38": "y"}}
+    with pytest.raises(PublicationGateError):
+        generate_ecosystem_profile_aggregate([partial])
+    assert INTERNAL_PREVIEW_MARKER in generate_practices_md(partial, internal_preview=True)
+    partial["repository"] = "partial"
+    partial["repository_url"] = "https://example.org/partial"
+    result = generate_p12_profile_aggregate([profile, partial], total_public_repositories=2)
+    aggregate = cast(dict[str, object], result["aggregate"])
+    assert aggregate["adopted_public_repositories"] == 1
+    assert aggregate["excluded_incomplete_public_repositories"] == 1
+    assert "example.org/partial" not in str(result["markdown"])
+
+
 def test_d09_r4_publication_completeness_gate_and_approved_statement(tmp_path: Path) -> None:
     """Public emission refuses every incomplete vector and succeeds only on complete profiles."""
     complete = _complete_profile()
     assert check_publication_completeness(complete) == ()
     # Complete profile with all 'y' rows (no 'n/a') passes without na_applicability_signed_off
     complete_all_y = {k: v for k, v in complete.items() if k != "na_applicability_signed_off"}
-    complete_all_y["checker_row_statuses"] = {"F01": "y", "F38": "y"}
+    complete_all_y["checker_row_statuses"] = dict.fromkeys(_PRACTICE_IDS.split(), "y")
     assert check_publication_completeness(complete_all_y) == ()
 
     without_na_signoff = {k: v for k, v in complete.items() if k != "na_applicability_signed_off"}
@@ -1130,6 +1172,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
     alpha = _complete_profile(repository="alpha-quantum")
     alpha["repository_url"] = "https://github.com/anulum/alpha-quantum"
     alpha["checker_row_statuses"] = {
+        **dict.fromkeys(_PRACTICE_IDS.split(), "n/a"),
         "C01": "y",
         "C02": "y",
         "C03": "y",
