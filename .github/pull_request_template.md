@@ -8,6 +8,8 @@ Contact: www.anulum.li | protoscience@anulum.li
 ORDINANTIA — repository foundation
 -->
 
+# Change summary
+
 ## Behaviour and scope
 
 Describe the concrete change and the actual public entry points that exercise it.

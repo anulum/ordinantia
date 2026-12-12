@@ -15,7 +15,7 @@ Ordinantia is maintained by ANULUM. Concepts © 1996–2026 Miroslav Šotek; cod
 
 Source is licensed under [AGPL-3.0-or-later](LICENSE). Hybrid and bespoke
 licensing are reserved by the rights holder; commercial licensing is available
-through protoscience@anulum.li. Standard licence texts retain their original
+through <protoscience@anulum.li>. Standard licence texts retain their original
 authorship.
 
 The ANULUM and Fortis Studio branding assets retain their original attribution.

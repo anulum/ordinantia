@@ -111,6 +111,7 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
 
     # R1: dry-run key refused for non-dry-run release version or URI
     dry_key = EphemeralSigningKey.generate_ephemeral("ephemeral-dry-run-k1")
+    assert dry_key.key_id in repr(dry_key) and "private_key=" not in repr(dry_key)
     assert isinstance(dry_key, PackSigner)
     with pytest.raises(ValueError, match="dry-run"):
         compile_standard_packs(reg, signer=dry_key)

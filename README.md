@@ -36,7 +36,8 @@ and package releases remain gated on separate owner authorisation.
 ## Boundary
 
 Ordinantia owns the work-graph schemas, offline validation rules, compliance
-generators, and hybrid cryptographic verification primitives:
+generators, and hybrid cryptographic verification primitives.
+
 - work-item, event, receipt, checkpoint, request, change-set, SARIF, proposal,
   heartbeat, conformance predicate, permit, and registry-repository contracts
   (`ordinantia.*.v1`);
@@ -51,7 +52,8 @@ zero mandatory runtime dependencies on `synapse-channel`.
 
 ## Documentation and support
 
-Read:
+Start with these guides.
+
 - [Architecture](ARCHITECTURE.md);
 - [Support](SUPPORT.md);
 - [Security reporting](SECURITY.md);

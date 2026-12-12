@@ -23,5 +23,54 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
-      - run: pre-commit run --all-files --show-diff-on-failure
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26.14.0"
+      - name: Install locked hook dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/ordinantia-hooks"
+          mkdir "$tools"
+          uv venv --python 3.13 "$tools/venv"
+          uv pip install --python "$tools/venv/bin/python" --require-hashes -r requirements-dev.txt
+          uv pip check --python "$tools/venv/bin/python"
+          cp .github/web-checks/package*.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --no-fund
+          cd "$tools"
+          download() {
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+              --connect-timeout 10 --max-time 120 --retry 2 --output "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum --check --strict
+          }
+          download actionlint.tar.gz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          download taplo.gz \
+            https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz \
+            8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
+          download vale.tar.gz \
+            https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_Linux_64-bit.tar.gz \
+            7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
+          download typos.tar.gz \
+            https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz \
+            e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681
+          download gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          tar -xOf typos.tar.gz ./typos > typos
+          for tool in actionlint vale gitleaks; do
+            tar -xzf "$tool.tar.gz" "$tool"
+          done
+          gzip -dc taplo.gz > taplo
+          chmod 755 actionlint vale typos gitleaks taplo
+          printf '%s\n' "$tools" "$tools/venv/bin" "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Run repository hooks
+        run: pre-commit run --all-files --show-diff-on-failure
+      - name: Check the full checkout as the staging area is empty in CI
+        run: gitleaks dir --no-banner --redact .

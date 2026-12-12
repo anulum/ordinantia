@@ -12,8 +12,9 @@ ORDINANTIA — repository foundation
 
 ## Current executable surface
 
-This checkout contains:
-- the standalone `ordinantia` package skeleton (`ordinantia` CLI and `synapse.cli` `work` entry point);
+The repository includes the following components.
+
+- the standalone `ordinantia` package (`ordinantia` CLI and `synapse.cli` `work` entry point);
 - repository validation tooling and tests;
 - workflow definitions and Tier 0 v2 governance files;
 - native documentation.

@@ -51,8 +51,11 @@ jobs:
             https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
             fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
           # Use the native engine and its bundled libraries without the Python CLI.
+          base=https://files.pythonhosted.org/packages
+          directory=0b/79/02f1fcff3b474a5f46d3502f51c894bf4f1d99e401061474b0bf4cb723f0
+          tags=cp310.cp311.cp312.cp313.cp314.cp315.py310.py311.py312.py313.py314.py315
           download semgrep.whl \
-            https://files.pythonhosted.org/packages/0b/79/02f1fcff3b474a5f46d3502f51c894bf4f1d99e401061474b0bf4cb723f0/semgrep-1.189.0-cp310.cp311.cp312.cp313.cp314.cp315.py310.py311.py312.py313.py314.py315-none-manylinux_2_34_x86_64.whl \
+            "$base/$directory/semgrep-1.189.0-$tags-none-manylinux_2_34_x86_64.whl" \
             9e811f0c93b0ca03a3c7400aa9ba9626ff665ca077172070a0d0f97c45f88739
           engine=semgrep-1.189.0.data/purelib/semgrep/bin
           unzip -p semgrep.whl "$engine/semgrep-core" > osemgrep

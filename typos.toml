@@ -10,3 +10,10 @@ anulum = "anulum"
 ordinantia = "ordinantia"
 remanentia = "remanentia"
 fluctara = "fluctara"
+# WebP chunk tag and literal portions of suppression-marker fixtures.
+ALPH = "ALPH"
+nore = "nore"
+# German translations in the generated reports.
+Publikation = "Publikation"
+unter = "unter"
+deterministische = "deterministische"

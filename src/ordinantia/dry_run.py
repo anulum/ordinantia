@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as SigningKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from ordinantia.jcs import rigor_canonical_digest
@@ -36,16 +36,20 @@ class EphemeralSigningKey:
     """In-memory ephemeral Ed25519 dry-run key (explicit dry-run use only; never pre-K2 prod)."""
 
     key_id: str
-    private_key: Ed25519PrivateKey
+    private_key: SigningKey
     public_key_hex: str
     is_dry_run: bool = True
+
+    def __repr__(self) -> str:
+        """Describe the dry-run identity without formatting the signing object."""
+        return f"EphemeralSigningKey(key_id={self.key_id!r}, is_dry_run={self.is_dry_run!r})"
 
     @classmethod
     def generate_ephemeral(
         cls, key_id: str = "ephemeral-dry-run-pre-k2-test-key"
     ) -> EphemeralSigningKey:
         """Generate a fresh in-memory Ed25519 key pair for explicit dry-run verification."""
-        priv = Ed25519PrivateKey.generate()
+        priv = SigningKey.generate()
         pub_bytes = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         return cls(key_id=key_id, private_key=priv, public_key_hex=pub_bytes.hex())
 

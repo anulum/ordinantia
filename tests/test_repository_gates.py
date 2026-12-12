@@ -549,6 +549,12 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "baseline"], check=True)
 
+    # A first CI push has no parent. Every tracked path is new on that push.
+    initial = validate_source_provenance(
+        repo, now_utc=start_2027, base_ref="HEAD", env={"CI": "true"}
+    )
+    assert any(i.path == "README.md" and i.code == "stale_header_year" for i in initial)
+
     # All untouched 2026 tracked files pass on 2027-01-01T00:00:00Z
     assert validate_source_provenance(repo, now_utc=start_2027) == ()
 

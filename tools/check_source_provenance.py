@@ -240,7 +240,11 @@ def _detect_git_touched_paths(
                 if not bases:
                     return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
                 common = parse_commit(repo, bases[0])
-                for delta in tree_changes(repo.object_store, common.tree, head.tree):
+                # A first CI push has no parent tree. Check every file in that snapshot.
+                initial = in_ci and clean_base == "HEAD" and not head.parents
+                for delta in tree_changes(
+                    repo.object_store, None if initial else common.tree, head.tree
+                ):
                     if delta.new is not None:
                         touched.add(delta.new.path.decode("utf-8"))
             failure = "git_status_failed"

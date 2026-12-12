@@ -29,7 +29,10 @@ repos:
         always_run: true
       - id: preflight
         name: Ordinantia repository preflight gates
-        entry: python3 -B tools/preflight.py --root . --json
+        entry: |-
+          bash -c 'base=()
+          if git rev-parse --verify --quiet HEAD >/dev/null; then base=(--base HEAD); fi
+          exec python3 -B tools/preflight.py --root . --json "${base[@]}"'
         language: system
         pass_filenames: false
         always_run: true
@@ -64,11 +67,16 @@ repos:
         pass_filenames: false
         always_run: true
       - id: config-format-lint
-        name: YAML, Markdown and TOML lint
-        entry: bash -c "yamllint . && markdownlint . && taplo fmt --check"
+        name: YAML and TOML lint
+        entry: bash -c "yamllint . && taplo fmt --check"
         language: system
         pass_filenames: false
         always_run: true
+      - id: markdownlint
+        name: Markdown lint
+        entry: markdownlint-cli2
+        language: system
+        types: [markdown]
       - id: vale
         name: Prose style check with Vale
         entry: vale docs README.md
