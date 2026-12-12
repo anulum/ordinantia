@@ -57,8 +57,20 @@ jobs:
           uv venv --python "$TEST_PYTHON" "$tools"
           export PATH="$tools/bin:$PATH"
           uv pip install --python "$tools/bin/python" --require-hashes -r requirements-dev.txt
-          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
-          uv pip install --python "$tools/bin/python" --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          (
+            set -euo pipefail
+            SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
+            export SOURCE_DATE_EPOCH
+            for build in primary repeat; do
+              dir="$RUNNER_TEMP/$build"
+              mkdir -p "$dir/source"
+              git archive HEAD | tar -xf - -C "$dir/source"
+              uv build --wheel "$dir/source" --out-dir "$dir/wheels"
+            done
+            cmp "$RUNNER_TEMP"/primary/wheels/*.whl "$RUNNER_TEMP"/repeat/wheels/*.whl
+            sha256sum "$RUNNER_TEMP"/primary/wheels/*.whl
+          )
+          uv pip install --python "$tools/bin/python" --no-deps "$RUNNER_TEMP"/primary/wheels/*.whl
           uv pip check --python "$tools/bin/python"
           ordinantia validate-registries --synthetic --json
           python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json

@@ -42,3 +42,13 @@ Without these variables the test uses the current interpreter and the
 sibling checkout. An explicit path takes precedence. Each run verifies both
 signers and rejects changed controls, crossed stores, a different signature
 domain and a second key with the same identifier.
+
+## Wheel reproducibility
+
+For each supported interpreter, CI extracts the committed tree twice into
+separate directories. Each wheel build uses an isolated build environment and
+the commit timestamp as `SOURCE_DATE_EPOCH`. CI compares both wheels byte for
+byte before installing the first wheel and checking its packaged registries.
+
+The comparison covers the wheel for that revision and toolchain. Source
+archives, remote release artefacts and signatures require separate checks.
