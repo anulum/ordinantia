@@ -85,3 +85,18 @@ byte before installing the first wheel and checking its packaged registries.
 
 The comparison covers the wheel for that revision and toolchain. Source
 archives, remote release artefacts and signatures require separate checks.
+
+## Local timing reports
+
+Run `PYTHONPATH=src python benchmarks/bench_offline_core.py --iterations 25`.
+Each operation records individual wall times in nanoseconds. The registry
+uses one fifth of the iteration count, rounded down with a minimum of one.
+The report retains the original rounded means in microseconds. Each entry
+in `measurements` also gives the sample count, median, unrounded mean and
+Type A standard uncertainty of the mean in microseconds.
+
+The estimate divides the sample standard deviation by the square root of
+the sample count. A single observation has no estimate and returns `null`.
+This calculation assumes independent repetitions under stable conditions.
+Shared machine load, timer overhead and correlated observations can affect
+the result. It describes local repeatability only.

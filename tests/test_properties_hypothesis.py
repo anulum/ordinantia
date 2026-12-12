@@ -12,6 +12,8 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,7 +119,9 @@ MerkleLogStateMachine.TestCase.settings = settings(
 TestMerkleLogStateMachine = MerkleLogStateMachine.TestCase
 
 
-def test_offline_core_benchmark_runner_produces_timings() -> None:
+def test_offline_core_benchmark_runner_produces_timings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Deterministic offline benchmark module runs cleanly and rejects non-positive iterations."""
     bench_path = Path(__file__).resolve().parents[1] / "benchmarks/bench_offline_core.py"
     spec = importlib.util.spec_from_file_location("bench_offline_core", bench_path)
@@ -132,6 +136,19 @@ def test_offline_core_benchmark_runner_produces_timings() -> None:
     assert report["merkle_32_leaf_root_and_verify_us"] >= 0.0
     assert report["synthetic_registry_validate_us"] >= 0.0
 
+    for name, row in report["measurements"].items():
+        samples = row["samples_ns"]
+        assert len(samples) == row["count"] == (1 if name == "synthetic_registry_validate" else 2)
+        assert row["mean_us"] == pytest.approx(sum(samples) / (1000 * len(samples)))
+        assert row["median_us"] == row["mean_us"]
+        assert report[f"{name}_us"] == round(row["mean_us"], 3)
+        if len(samples) == 2:
+            assert row["standard_uncertainty_us"] == pytest.approx(
+                abs(samples[0] - samples[1]) / 2000
+            )
+        else:
+            assert row["standard_uncertainty_us"] is None
+
     out = io.StringIO()
     assert mod.main(["--iterations", "1"], stdout=out) == 0
     parsed = json.loads(out.getvalue())
@@ -139,3 +156,15 @@ def test_offline_core_benchmark_runner_produces_timings() -> None:
 
     with pytest.raises(ValueError, match="iterations must be >= 1"):
         mod.run_benchmarks(iterations=0)
+
+    monkeypatch.setattr(sys, "argv", [str(bench_path), "--iterations", "10"])
+    with pytest.raises(SystemExit) as exit_status:
+        runpy.run_path(str(bench_path), run_name="__main__")
+    assert exit_status.value.code == 0
+    rows = json.loads(capsys.readouterr().out)["measurements"]
+    assert rows["synthetic_registry_validate"]["count"] == 2
+    assert rows["synthetic_registry_validate"]["standard_uncertainty_us"] >= 0
+    (tmp_path / "namespaces.json").write_text('{"namespaces": []}', encoding="utf-8")
+    monkeypatch.setattr(mod, "SYNTHETIC_REGISTRY_DIR", tmp_path)
+    with pytest.raises(RuntimeError, match="synthetic registry validation failed"):
+        mod.run_benchmarks(iterations=1)

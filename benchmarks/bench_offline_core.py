@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import statistics
 import sys
 import time
-from collections.abc import Sequence
-from typing import TextIO
+from collections.abc import Callable, Sequence
+from typing import TextIO, TypedDict
 
 from ordinantia.crypto import (
     compute_merkle_root,
@@ -23,6 +25,34 @@ from ordinantia.crypto import (
 )
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.registries import SYNTHETIC_REGISTRY_DIR, validate_registries
+
+
+class _Timing(TypedDict):
+    """One local run, preserving unrounded nanoseconds for recalculation."""
+
+    samples_ns: list[int]
+    count: int
+    mean_us: float
+    median_us: float
+    standard_uncertainty_us: float | None
+
+
+def _measure(operation: Callable[[], None], count: int) -> _Timing:
+    """Record wall time samples and the Type A standard uncertainty of their mean."""
+    elapsed: list[int] = []
+    for _ in range(count):
+        start = time.perf_counter_ns()
+        operation()
+        elapsed.append(time.perf_counter_ns() - start)
+    return {
+        "samples_ns": elapsed,
+        "count": count,
+        "mean_us": statistics.fmean(elapsed) / 1000,
+        "median_us": statistics.median(elapsed) / 1000,
+        "standard_uncertainty_us": (
+            statistics.stdev(elapsed) / (1000 * math.sqrt(count)) if count > 1 else None
+        ),
+    }
 
 
 def run_benchmarks(*, iterations: int = 25) -> dict[str, object]:
@@ -38,33 +68,30 @@ def run_benchmarks(*, iterations: int = 25) -> dict[str, object]:
     }
     leaves = [f"leaf-{idx}".encode() for idx in range(32)]
 
-    jcs_start = time.perf_counter_ns()
-    for _ in range(iterations):
+    def canonicalise_and_digest() -> None:
         canonicalise_jcs(sample_doc)
         jcs_sha256(sample_doc)
-    jcs_us = (time.perf_counter_ns() - jcs_start) / (1000.0 * iterations)
 
-    merkle_start = time.perf_counter_ns()
-    for _ in range(iterations):
+    def verify_tree() -> None:
         root = compute_merkle_root(leaves)
         proof = generate_inclusion_proof(leaves, 17)
         verify_inclusion_proof(leaves[17], proof, root)
-    merkle_us = (time.perf_counter_ns() - merkle_start) / (1000.0 * iterations)
 
-    reg_start = time.perf_counter_ns()
-    for _ in range(max(1, iterations // 5)):
+    def validate_registry() -> None:
         errors = validate_registries(SYNTHETIC_REGISTRY_DIR)
         if errors:
             raise RuntimeError(f"synthetic registry validation failed: {errors}")
-    reg_runs = max(1, iterations // 5)
-    reg_us = (time.perf_counter_ns() - reg_start) / (1000.0 * reg_runs)
 
+    measurements = {
+        "jcs_canonicalise_and_digest": _measure(canonicalise_and_digest, iterations),
+        "merkle_32_leaf_root_and_verify": _measure(verify_tree, iterations),
+        "synthetic_registry_validate": _measure(validate_registry, max(1, iterations // 5)),
+    }
     return {
         "benchmark": "ordinantia_offline_core",
         "iterations": iterations,
-        "jcs_canonicalise_and_digest_us": round(jcs_us, 3),
-        "merkle_32_leaf_root_and_verify_us": round(merkle_us, 3),
-        "synthetic_registry_validate_us": round(reg_us, 3),
+        "measurements": measurements,
+        **{f"{name}_us": round(row["mean_us"], 3) for name, row in measurements.items()},
     }
 
 
