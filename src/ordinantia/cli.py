@@ -390,11 +390,15 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
-    from ordinantia.context import brief, intake, read_record
+    from ordinantia.context import brief, intake, intake_events, read_record
     from ordinantia.jcs import canonicalise_jcs
     from ordinantia.obligations import queue_projection
 
     try:
+        if args.work_command == "intake-events":
+            receipt = intake_events(sys.stdin.buffer)
+            stream.write(canonicalise_jcs(receipt) + "\n")
+            return 0
         if args.work_command == "intake" or getattr(args, "external", False):
             receipt = intake(
                 Path(args.bundle),
@@ -455,7 +459,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd in {"why", "brief", "follow-up", "intake"}:
+    elif subcmd in {"why", "brief", "follow-up", "intake", "intake-events"}:
         return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
@@ -529,6 +533,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         help="After continuity checks, emit the smaller of the full projection and delta.",
     )
     pending.add_argument("--json", action="store_true", default=True)
+
+    events_cmd = sub.add_parser(
+        "intake-events", help="Hold a bounded Synapse ingest JSONL batch from standard input."
+    )
+    events_cmd.set_defaults(json=True)
 
     intake_cmd = sub.add_parser("intake", help="Hold external material without projecting it.")
     intake_cmd.add_argument("--file", dest="bundle", type=Path, required=True)

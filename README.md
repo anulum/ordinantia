@@ -105,6 +105,31 @@ Never feed external bytes directly to those commands or treat a receipt
 as a work item. Review source, scope and evidence separately before creating
 a new authorised record. Recheck the original digest before reuse.
 
+### Holding Synapse events
+
+Pipe a finite, authorised JSON Lines export straight into the receiver.
+The receiver takes no instruction, destination or routing options.
+
+```bash
+set -o pipefail
+synapse ingest events.db --limit 100 | synapse work intake-events
+```
+
+The standalone receiver is `ordinantia intake-events`. It reads standard
+input to EOF. Send 1 to 1,024 complete UTF-8 event lines per batch, up to
+8 MiB in total. Sequence numbers must increase. Filtered streams may have
+gaps. Each event must have exactly the Synapse fields `seq`, `ts`, `kind`
+and `payload`. A malformed event rejects the whole batch with code 4.
+The receipt binds the exact batch and each line including its terminator
+by SHA-256, in order. Only hashes and screening labels leave the receiver
+alongside fixed metadata. Every event stays held regardless of sender,
+role, kind or detector verdict.
+
+Check both process statuses. Discard the receipt on any upstream failure.
+A receipt proves neither producer identity nor completeness. Keep source
+custody and cursor management separate. Do not advance a cursor based
+on this receipt. Avoid logging or displaying the raw producer stream.
+
 ## Following obligations after a handover
 
 Run `ordinantia follow-up --bundle current.json` or

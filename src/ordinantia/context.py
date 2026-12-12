@@ -15,7 +15,7 @@ import re
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import BinaryIO, TypedDict, cast
 
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.obligations import follow_up
@@ -107,6 +107,48 @@ def _unique(pairs: list[tuple[str, object]]) -> Record:
     if len(result) != len(pairs):
         raise ValueError("duplicate key")
     return result
+
+
+def _event(line: bytes, previous: int) -> tuple[int, Record]:
+    """Validate framing and inspect decoded text without copying any fields downstream."""
+    row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+    if not isinstance(row, dict) or set(row) != {"seq", "ts", "kind", "payload"}:
+        raise ValueError("invalid event fields")
+    seq = row["seq"]
+    if type(seq) is not int or seq <= previous:
+        raise ValueError("invalid event ordering")
+    if type(row["ts"]) not in (int, float) or not isinstance(row["payload"], dict):
+        raise ValueError("invalid event data")
+    if not isinstance(row["kind"], str) or not row["kind"]:
+        raise ValueError("invalid event kind")
+    canonicalise_jcs(row)
+    try:
+        _check_text(row)
+    except ValueError:
+        screen = "signal"
+    else:
+        screen = "no_match"
+    return seq, {"sha256": hashlib.sha256(line).hexdigest(), "screen": screen}
+
+
+def intake_events(source: BinaryIO) -> Record:
+    """Hold a finite Synapse export atomically, including records claiming internal origin."""
+    data = source.read(_INTAKE_LIMIT + 1)
+    if len(data) > _INTAKE_LIMIT or not data.endswith(b"\n") or data.count(b"\n") > 1024:
+        raise ValueError("incomplete or oversized batch")
+    rows = []
+    previous = 0
+    for line in data[:-1].split(b"\n"):
+        previous, receipt = _event(line + b"\n", previous)
+        rows.append(receipt)
+    return {
+        "command": "intake-events",
+        "mode": "offline",
+        "status": "held",
+        "source_sha256": hashlib.sha256(data).hexdigest(),
+        "records": rows,
+        "permitted_effects": [],
+    }
 
 
 def read_record(path: Path) -> Record:

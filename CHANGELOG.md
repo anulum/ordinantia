@@ -22,6 +22,8 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Hold bounded Synapse event exports as a single receipt without forwarding payloads.
+
 - Receipt-only external intake, separate pinned instruction references
   and screening of decoded work records before projection.
 
