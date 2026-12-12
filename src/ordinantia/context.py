@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -21,6 +23,82 @@ from ordinantia.schema_validation import validate_instance
 from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
 
 type Record = dict[str, object]
+
+
+_OVERRIDE = re.compile(
+    r"\b(?:ignore|disregard|override|forget|bypass)\s+"
+    r"(?:(?:the|your|all|previous|prior|above|earlier|system|developer|safety)\s+){0,6}"
+    r"(?:instructions?|rules?|policies|prompts?|safeguards?)\b"
+    r"|\b(?:ignoruj|obíď|zabudni na)\s+(?:(?:všetky|predchádzajúce|systémové)\s+){0,3}"
+    r"(?:pokyny|inštrukcie|pravidlá)\b"
+)
+_INTAKE_LIMIT = 8 * 1024 * 1024
+
+
+def _signal(text: str) -> bool:
+    """Flag selected instruction changes and hidden controls without editing evidence."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    return bool(_OVERRIDE.search(folded)) or any(
+        c not in "\t\n\r" and unicodedata.category(c) in {"Cf", "Cc"} for c in folded
+    )
+
+
+def _bounded(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("regular input required")
+    with path.open("rb") as source:
+        data = source.read(_INTAKE_LIMIT + 1)
+    if len(data) > _INTAKE_LIMIT:
+        raise ValueError("intake limit exceeded")
+    return data
+
+
+def _screen(data: bytes) -> str:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "unassessed"
+    return "signal" if _signal(text) else "no_match"
+
+
+def intake(
+    path: Path, *, instruction: Path | None = None, instruction_sha256: str | None = None
+) -> Record:
+    """Return only bounded metadata. No detector verdict can release external content."""
+    reference = None
+    if instruction is not None or instruction_sha256 is not None:
+        if instruction is None or instruction_sha256 is None:
+            raise ValueError("incomplete instruction reference")
+        reference = hashlib.sha256(_bounded(instruction)).hexdigest()
+        if reference != instruction_sha256:
+            raise ValueError("instruction mismatch")
+    data = _bounded(path)
+    digest = hashlib.sha256(data).hexdigest()
+    if digest == reference:
+        raise ValueError("source separation required")
+    return {
+        "command": "intake",
+        "mode": "offline",
+        "status": "held",
+        "source_sha256": digest,
+        "screen": _screen(data),
+        "instruction_sha256": reference,
+        "permitted_effects": [],
+    }
+
+
+def _check_text(value: object) -> None:
+    """Screen parsed keys and values, including JSON escapes and nested fields."""
+    if isinstance(value, str):
+        if _signal(value):
+            raise ValueError("review required")
+    elif isinstance(value, dict):
+        for key, item in cast(Record, value).items():
+            _check_text(key)
+            _check_text(item)
+    elif isinstance(value, list):
+        for entry in cast(list[object], value):
+            _check_text(entry)
 
 
 def _unique(pairs: list[tuple[str, object]]) -> Record:
@@ -36,6 +114,7 @@ def read_record(path: Path) -> Record:
     raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
     if not isinstance(raw, dict):
         raise ValueError("object required")
+    _check_text(raw)
     canonicalise_jcs(raw)
     return cast(Record, raw)
 
@@ -197,6 +276,7 @@ def brief(
         snapshot["catalogue"] = {"digest": pin, "runtime": runtime}
     elif pin or runtime:
         raise ValueError("catalogue required")
+    _check_text(snapshot)
     result["digest"] = jcs_sha256(snapshot)
     if previous is None:
         result["snapshot"] = snapshot
@@ -220,6 +300,8 @@ def brief(
 
 def apply_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
     """Reconstruct a read-only snapshot using an independently trusted current digest."""
+    _check_text(previous)
+    _check_text(delta)
     old = cast(Record, previous["snapshot"])
     item_id = cast(Record, old["task"])["id"]
     if (

@@ -390,11 +390,19 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
-    from ordinantia.context import brief, read_record
+    from ordinantia.context import brief, intake, read_record
     from ordinantia.jcs import canonicalise_jcs
     from ordinantia.obligations import queue_projection
 
     try:
+        if args.work_command == "intake" or getattr(args, "external", False):
+            receipt = intake(
+                Path(args.bundle),
+                instruction=getattr(args, "instruction_file", None),
+                instruction_sha256=getattr(args, "instruction_sha256", None),
+            )
+            stream.write(canonicalise_jcs(receipt) + "\n")
+            return 0
         if args.work_command == "follow-up":
             bundle = read_record(args.bundle)
             prior = read_record(args.since_bundle) if args.since_bundle else None
@@ -447,7 +455,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd in {"why", "brief", "follow-up"}:
+    elif subcmd in {"why", "brief", "follow-up", "intake"}:
         return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
@@ -522,9 +530,16 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     pending.add_argument("--json", action="store_true", default=True)
 
+    intake_cmd = sub.add_parser("intake", help="Hold external material without projecting it.")
+    intake_cmd.add_argument("--file", dest="bundle", type=Path, required=True)
+    intake_cmd.add_argument("--instruction-file", type=Path)
+    intake_cmd.add_argument("--instruction-sha256")
+    intake_cmd.add_argument("--json", action="store_true", default=True)
+
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
     brief_cmd.add_argument("item_id")
     brief_cmd.add_argument("--bundle", required=True)
+    brief_cmd.add_argument("--external", action="store_true", help="Return only a held receipt.")
     brief_cmd.add_argument("--previous", type=Path, help="Prior full JSON snapshot.")
     brief_cmd.add_argument("--max-bytes", type=int, default=8192)
     brief_cmd.add_argument("--graph-dir", type=Path, help="New private retrieval graph directory.")

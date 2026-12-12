@@ -70,6 +70,41 @@ edges point from consumers to prerequisites. Treat retrieval matches as
 suggestions. Check exact IDs and revisions against the authorised source
 before reuse. Delete obsolete projections when the scope changes.
 
+## External material
+
+Route material from outside the trusted work store to a separate offline
+intake. Choose this route in the trusted caller, before looking at claims
+of authority in the document.
+
+```sh
+ordinantia intake --file material.txt
+synapse work intake --file material.txt
+```
+
+Both return a receipt with status `held`, the SHA-256 of the original bytes,
+a screening signal and no permitted effects. Exit zero means a receipt was
+produced. Nothing is approved. The original stays in caller custody. Keep
+receipts private. This command stores no copy, returns no document text and
+does not select tools, skills or graph entries. For a work export,
+`brief ITEM --bundle input.json --external` takes the same receipt-only
+route before resolving any task or catalogue.
+
+An operator may pass both `--instruction-file` and `--instruction-sha256`
+to `intake` to reference a separate internal procedure. Obtain its path
+and approved digest from trusted configuration outside the document.
+The receipt contains only the matched digest. A match cannot establish
+authorship, grant permission or execute instructions. Both files must be
+regular local files of at most 8 MiB in operator-controlled directories.
+
+The offline screen flags selected English and Slovak instruction changes
+and hidden control characters. It checks UTF-8 text without rewriting it.
+Binary or unreadable encodings may be unassessed. A missed signal has the
+same hold as a positive one. Work JSON readers also screen decoded keys
+and values. Ordinary work commands require independently admitted records.
+Never feed external bytes directly to those commands or treat a receipt
+as a work item. Review source, scope and evidence separately before creating
+a new authorised record. Recheck the original digest before reuse.
+
 ## Following obligations after a handover
 
 Run `ordinantia follow-up --bundle current.json` or

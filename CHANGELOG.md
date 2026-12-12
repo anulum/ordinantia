@@ -22,6 +22,9 @@ News fragments live in `changelog.d/`.
 
 ### Added
 
+- Receipt-only external intake, separate pinned instruction references
+  and screening of decoded work records before projection.
+
 - Optional size-based selection between verified follow-up projections and deltas.
 
 - Incremental follow-up reports with checks for missing or rewritten history.
