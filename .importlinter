@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — offline dependency contracts
+[importlinter]
+root_package = ordinantia
+include_external_packages = true
+
+[importlinter:contract:offline]
+name = The offline package never imports its host or its independent verifier
+type = forbidden
+source_modules =
+    ordinantia
+forbidden_modules =
+    synapse_channel
+    rigor_foundry
+
+[importlinter:contract:layers]
+name = Commands depend on the offline core and the core never calls the commands
+type = layers
+containers =
+    ordinantia
+exhaustive = true
+layers =
+    cli | dry_run
+    generators | validator | importers | crypto
+    scanner
+    standard_packs
+    condition_dsl
+    jcs | schema_validation | registries | publication_gate | model_check

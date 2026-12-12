@@ -5,6 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — CI verification workflow
+---
 name: Repository correctness
 "on":
   push: {}
@@ -73,6 +74,7 @@ jobs:
           uv pip install --python "$tools/bin/python" --no-deps "$RUNNER_TEMP"/primary/wheels/*.whl
           uv pip check --python "$tools/bin/python"
           ordinantia validate-registries --synthetic --json
+          PYTHONPATH=src lint-imports --no-cache --no-logo .importlinter
           python3 -B tools/preflight.py --root . --base "$BASE_SHA" --json
           python3 -B tools/check_api_breaks.py --root . --base "$BASE_SHA" --default-branch origin/main
           ruff check src tools tests benchmarks
