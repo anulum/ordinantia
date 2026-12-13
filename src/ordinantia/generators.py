@@ -31,6 +31,7 @@ from ordinantia.publication_gate import (
 from ordinantia.publication_gate import (
     INTERNAL_PREVIEW_NOTICE as INTERNAL_PREVIEW_NOTICE,
 )
+from ordinantia.publication_gate import EvidenceIndex
 from ordinantia.publication_gate import (
     PublicationGateError as PublicationGateError,
 )
@@ -506,7 +507,7 @@ def _format_lock_comment(lock_sha256: str) -> str:
 
 def _validate_standards_rows(standards: Sequence[dict[str, object]]) -> None:
     """Enforce status vocabulary, R41/E1 per-standard evidence, E2 framework mapping and E3."""
-    seen_evidence: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    evidence = EvidenceIndex()
     for row in standards:
         std_id = str(row.get("standard_id", ""))
         status = str(row.get("status", ""))
@@ -518,10 +519,10 @@ def _validate_standards_rows(standards: Sequence[dict[str, object]]) -> None:
                 "applicability_signed_off=True"
             )
         if status in _PROMOTED_STATUSES:
-            ev_sha = cast(str | None, row.get("evidence_sha256"))
-            ev_url = cast(str | None, row.get("public_ci_run_url"))
-            if not (ev_sha or ev_url):
-                raise ValueError(f"R41: standard {std_id!r} with status {status!r} lacks evidence")
+            try:
+                evidence.add(row)
+            except ValueError as error:
+                raise PublicationGateError((f"standard {std_id!r} {error}",)) from error
             if std_id in FRAMEWORK_STANDARD_IDS:
                 mapping_sha = str(row.get("practice_mapping_sha256") or "")
                 if _HEX64_RE.fullmatch(mapping_sha) is None:
@@ -538,22 +539,6 @@ def _validate_standards_rows(standards: Sequence[dict[str, object]]) -> None:
                         "VAL-30/E2: openssf-best-practices requires achieved_badge_level "
                         "in {'passing', 'silver', 'gold'}"
                     )
-            if ev_sha:
-                checker_rows = tuple(
-                    str(r) for r in cast(list[object], row.get("checker_rows", []))
-                )
-                art_paths = tuple(
-                    str(a["path"])
-                    for a in cast(list[dict[str, str]], row.get("evidence_artifacts", []))
-                )
-                sig = (checker_rows, art_paths)
-                prev = seen_evidence.get(ev_sha)
-                if prev is not None and (not art_paths or prev == sig):
-                    raise ValueError(
-                        f"VAL-30/E1: omnibus evidence_sha256 reused on {std_id!r} without "
-                        "distinct per-standard checker_rows/evidence_artifacts"
-                    )
-                seen_evidence[ev_sha] = sig
         title = str(row.get("title", ""))
         if any(
             m.group(1) not in _NON_ITEM_PREFIXES for m in _INTERNAL_ID_RE.finditer(title)

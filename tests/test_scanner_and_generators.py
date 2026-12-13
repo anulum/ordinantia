@@ -1963,3 +1963,44 @@ def test_packed_evidence_in_linked_worktrees(tmp_path: Path, object_format: str)
         assert resolve_git_head_row_artifacts(checkout / ".git", ("F34", "F21")) == [
             {"path": ".editorconfig", "sha256": hashlib.sha256(b"unchanged").hexdigest()}
         ]
+
+
+def test_promoted_evidence_binding() -> None:
+    """Only passed practices can back a public claim, including after applicability sign-off."""
+    profile = _complete_profile()
+    first = cast(list[dict[str, object]], profile["standards"])[0]
+    for refs in (["F33"], ["C02"], ["F38", "F38"], "F38", [None]):
+        invalid = {**profile, "standards": [{**first, "checker_rows": refs}]}
+        with pytest.raises(PublicationGateError, match="E1"):
+            generate_compliance_md(invalid)
+    for changes in (
+        {"evidence_sha256": "bad"},
+        {"evidence_sha256": None, "public_ci_run_url": " "},
+        {"evidence_sha256": None, "public_ci_run_url": True},
+        {"evidence_artifacts": "report"},
+        {"evidence_artifacts": [None]},
+        {"evidence_artifacts": [{"path": ""}]},
+        {"evidence_artifacts": [{"path": "report", "sha256": "bad"}]},
+    ):
+        with pytest.raises(PublicationGateError, match="E1"):
+            generate_practices_md({**profile, "standards": [{**first, **changes}]})
+
+
+def test_nonadjacent_evidence_reuse() -> None:
+    """Changing order or interposing another standard cannot hide a reused signature."""
+    profile = _complete_profile()
+    first = cast(list[dict[str, object]], profile["standards"])[0]
+    first = {**first, "checker_rows": ["F38", "C01"]}
+    second = {**first, "standard_id": "editorconfig", "checker_rows": ["F04"]}
+    third = {**first, "standard_id": "iso-26324-doi", "checker_rows": ["C01", "F38"]}
+    assert check_publication_completeness({**profile, "standards": [first, second]}) == ()
+    without_paths = {**first, "evidence_artifacts": []}
+    for pair in ([without_paths, second], [second, without_paths]):
+        with pytest.raises(PublicationGateError, match="E1"):
+            generate_practices_md({**profile, "standards": pair})
+    for rows in ([first, second, third], [second, third, first], [first, third, second]):
+        invalid = {**profile, "standards": rows}
+        with pytest.raises(PublicationGateError, match="E1"):
+            generate_practices_md(invalid)
+        with pytest.raises(ValueError, match="E1"):
+            generate_compliance_md(invalid, internal_preview=True)

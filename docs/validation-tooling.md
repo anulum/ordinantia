@@ -13,6 +13,19 @@ ORDINANTIA — repository foundation
 Local checks validate repository metadata, provenance records, REUSE compliance,
 strict typing, lint rules, and documentation builds.
 
+## Check evidence before publishing
+
+For each promoted standard, every cited practice must appear exactly once
+in its list and have a passing result in the repository profile. An approved
+exemption cannot serve as evidence that a practice passed. A tool report
+can still support a standard independently of practice rows.
+
+When several standards share a report digest, each must identify its
+artifacts. The combination of practice IDs and artifact paths must be
+distinct for each standard, regardless of ordering. These checks validate
+the declarations offline. The reviewer still needs to verify the report
+contents and the origin of any CI run.
+
 ## Check the rendered site
 
 Use Python 3.13 with the hashed development dependencies and Node 26.14.0.

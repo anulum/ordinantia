@@ -52,6 +52,91 @@ class PublicationGateError(ValueError):
         super().__init__(f"publication completeness gate refused incomplete repository: {detail}")
 
 
+def _artifact_paths(artifacts: object) -> frozenset[str]:
+    if not isinstance(artifacts, list):
+        raise ValueError("E1 requires a list of evidence artifacts")
+    paths = set()
+    for item in artifacts:
+        if not isinstance(item, Mapping):
+            raise ValueError("E1 requires a mapping for each artifact")
+        path = item.get("path")
+        digest = item.get("sha256")
+        if not isinstance(path, str) or not path.strip() or path in paths:
+            raise ValueError("E1 requires distinct nonempty artifact paths")
+        if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+            raise ValueError("E1 requires an artifact SHA-256")
+        paths.add(path)
+    return frozenset(paths)
+
+
+class EvidenceIndex:
+    """Track every promoted evidence signature across one complete profile."""
+
+    def __init__(self, statuses: object = None) -> None:
+        self._statuses = statuses
+        self._seen: dict[str, set[tuple[frozenset[str], frozenset[str]]]] = {}
+
+    def _practices(self, refs: object) -> frozenset[str]:
+        if not isinstance(refs, list):
+            raise ValueError("E1 requires a list of checker rows")
+        accepted = set()
+        for ref in refs:
+            if not isinstance(ref, str) or ref not in _PRACTICE_ROWS or ref in accepted:
+                raise ValueError("E1 requires distinct, ratified checker rows")
+            if (
+                isinstance(self._statuses, Mapping)
+                and str(self._statuses.get(ref)).strip().lower() != "y"
+            ):
+                raise ValueError(f"E1 cited practice {ref} has no passing result")
+            accepted.add(ref)
+        return frozenset(accepted)
+
+    def add(self, row: Mapping[str, object]) -> None:
+        """Reject unsupported claims and reused digests without distinct evidence."""
+        refs = self._practices(row.get("checker_rows", []))
+        paths = _artifact_paths(row.get("evidence_artifacts", []))
+        digest = row.get("evidence_sha256")
+        url = row.get("public_ci_run_url")
+        if digest is None and isinstance(url, str) and url.strip():
+            return
+        if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+            raise ValueError("R41/E1 requires a SHA-256 digest or public CI run")
+        uses = self._seen.setdefault(digest, set())
+        if uses and (
+            not paths or any(not previous for _, previous in uses) or (refs, paths) in uses
+        ):
+            raise ValueError(
+                "VAL-30/E1: omnibus evidence_sha256 without distinct per-standard evidence"
+            )
+        uses.add((refs, paths))
+
+
+def _standard_reasons(standards: list[object], statuses: object) -> list[str]:
+    reasons: list[str] = []
+    index = EvidenceIndex(statuses)
+    for idx, row in enumerate(standards):
+        if not isinstance(row, Mapping):
+            reasons.append(f"standards[{idx}] must be a mapping")
+            continue
+        std_id = str(row.get("standard_id", ""))
+        status = str(row.get("status", ""))
+        if status == "planned":
+            reasons.append(f"standard {std_id!r} has status 'planned'")
+        elif status == "aligned":
+            reasons.append(
+                f"standard {std_id!r} is only 'aligned' "
+                "(partial or unmapped; full implementation required)"
+            )
+        elif status not in _PROMOTED_STATUSES:
+            reasons.append(f"standard {std_id!r} has incomplete status {status!r}")
+        else:
+            try:
+                index.add(row)
+            except ValueError as error:
+                reasons.append(f"standard {std_id!r} {error}")
+    return reasons
+
+
 def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, ...]:
     """Return refusal reasons preventing public emission; empty tuple means complete."""
     reasons: list[str] = []
@@ -109,21 +194,7 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
     if not isinstance(raw_standards, list) or not raw_standards:
         reasons.append("standards list must not be empty")
     else:
-        for idx, row in enumerate(raw_standards):
-            if not isinstance(row, Mapping):
-                reasons.append(f"standards[{idx}] must be a mapping")
-                continue
-            std_id = str(row.get("standard_id", ""))
-            status = str(row.get("status", ""))
-            if status == "planned":
-                reasons.append(f"standard {std_id!r} has status 'planned'")
-            elif status == "aligned":
-                reasons.append(
-                    f"standard {std_id!r} is only 'aligned' "
-                    "(partial or unmapped; full implementation required)"
-                )
-            elif status not in _PROMOTED_STATUSES:
-                reasons.append(f"standard {std_id!r} has incomplete status {status!r}")
+        reasons.extend(_standard_reasons(raw_standards, raw_rows))
 
     return tuple(reasons)
 
