@@ -365,7 +365,18 @@ def _member(
                     fleet_version=version,
                     product_core=dict(version="1.0.0", requirement="engine==1.0.0"),
                     test_window=dict(current="1.0.0"),
-                    capability_support=[dict(released_core_version="1.0.0")],
+                    capability_support=[
+                        dict(
+                            capability_id="audit",
+                            owner="shared",
+                            mode="consume",
+                            status="supported",
+                            surfaces=["audit"],
+                            promotion_gate="installed-core",
+                            required_core_symbols={"synapse_channel.core": ["Audit"]},
+                            released_core_version="1.0.0",
+                        )
+                    ],
                 )
             ).encode()
             archive.writestr("synapse_fleet/core_compatibility.json", contract_override or record)
@@ -461,6 +472,70 @@ def test_pair(tmp_path: Path) -> None:
             )
     with zipfile.ZipFile(io.BytesIO(private.wheel)) as archive:
         record = archive.read("synapse_fleet/core_compatibility.json")
+    contract = json.loads(record)
+    row = contract["capability_support"][0]
+    pending = dict(row, status="pending-core-release", released_core_version=None)
+    local = dict(
+        row,
+        owner="fleet",
+        promotion_gate="fleet-source",
+        required_core_symbols={},
+        released_core_version=None,
+    )
+    owned = dict(local, owner="core", promotion_gate="core-ownership", status="core-owned")
+    for valid in [pending, local, owned]:
+        candidate, selection = _member(
+            pilot,
+            gate,
+            "client",
+            "private",
+            committed_lock=lock,
+            contract_override=json.dumps(dict(contract, capability_support=[valid])).encode(),
+        )
+        selected = replace(decision, consumer=selection)
+        assert (
+            verify_pair(public, replace(candidate, lock=lock), current=_fixed(selected)) == selected
+        )
+    for invalid in [
+        [],
+        {},
+        [None],
+        [row, row],
+        [row, dict(row, capability_id="aaa")],
+        [dict(row, unknown=True)],
+        [dict(row, capability_id="")],
+        [dict(row, mode="unknown")],
+        [dict(row, surfaces=["x", "x"])],
+        [dict(row, surfaces=[])],
+        [dict(row, surfaces=[1])],
+        [dict(row, required_core_symbols={})],
+        [dict(row, required_core_symbols=None)],
+        [dict(row, required_core_symbols={"foreign.core": ["X"]})],
+        [dict(row, required_core_symbols={"synapse_channel.core": ["X", "A"]})],
+        [dict(row, required_core_symbols={"synapse_channel.z": ["X"], "synapse_channel.a": ["A"]})],
+        [dict(row, owner="fleet")],
+        [dict(row, released_core_version=None)],
+        [dict(row, status="core-owned")],
+        [dict(pending, released_core_version="1.0.0")],
+        [dict(local, released_core_version="1.0.0")],
+        [dict(owned, owner="fleet")],
+        [dict(local, promotion_gate="unknown")],
+        [dict(local, required_core_symbols=row["required_core_symbols"])],
+    ]:
+        candidate, selection = _member(
+            pilot,
+            gate,
+            "client",
+            "private",
+            committed_lock=lock,
+            contract_override=json.dumps(dict(contract, capability_support=invalid)).encode(),
+        )
+        with pytest.raises(ValueError, match="capability"):
+            verify_pair(
+                public,
+                replace(candidate, lock=lock),
+                current=_fixed(replace(decision, consumer=selection)),
+            )
     for altered, reason in [
         (b'{"version":0,"version":1}', "ambiguous compatibility"),
         (b" " * 1048577, "oversized compatibility"),

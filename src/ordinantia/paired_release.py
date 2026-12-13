@@ -210,6 +210,71 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+_IDENTIFIER = r"[a-z][a-z0-9-]*"
+_CAPABILITY_FIELDS = {
+    "capability_id",
+    "owner",
+    "mode",
+    "status",
+    "surfaces",
+    "promotion_gate",
+    "released_core_version",
+    "required_core_symbols",
+}
+
+
+def _canonical_names(names: object, pattern: str) -> bool:
+    return (
+        isinstance(names, list)
+        and bool(names)
+        and all(isinstance(name, str) and re.fullmatch(pattern, name) for name in names)
+        and names == sorted(set(names))
+    )
+
+
+def _check_capability(row: dict[str, object], version: str) -> None:
+    symbols = row["required_core_symbols"]
+    if not isinstance(symbols, dict) or list(symbols) != sorted(symbols):
+        raise ValueError("invalid capability symbol map")
+    for module, names in symbols.items():
+        if not re.fullmatch(
+            r"synapse_channel(?:\.[A-Za-z_][A-Za-z0-9_]*)+", module
+        ) or not _canonical_names(names, r"[A-Za-z_][A-Za-z0-9_]*"):
+            raise ValueError("invalid capability symbols")
+    gate = row["promotion_gate"]
+    owner, status = row["owner"], row["status"]
+    released = row["released_core_version"]
+    if gate == "installed-core":
+        if owner not in ("core", "shared") or not symbols:
+            raise ValueError("invalid installed capability ownership or symbols")
+        if (status, released) not in (("supported", version), ("pending-core-release", None)):
+            raise ValueError("capability release mismatch")
+    elif (
+        (gate, owner, status)
+        not in (("fleet-source", "fleet", "supported"), ("core-ownership", "core", "core-owned"))
+        or released is not None
+        or symbols
+    ):
+        raise ValueError("invalid capability promotion evidence")
+
+
+def _check_capabilities(rows: object, version: str) -> None:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("missing capability declarations")
+    ids = []
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != _CAPABILITY_FIELDS:
+            raise ValueError("invalid capability fields")
+        if row["mode"] not in ("consume", "operate", "preserve") or not _canonical_names(
+            row["surfaces"], _IDENTIFIER
+        ):
+            raise ValueError("invalid capability mode or surfaces")
+        _check_capability(row, version)
+        ids.append(row["capability_id"])
+    if not _canonical_names(ids, _IDENTIFIER):
+        raise ValueError("invalid capability identifiers")
+
+
 def _compatibility(provider: _Package, consumer: _Package, wheel: bytes) -> None:
     """Check the Fleet v3 compatibility record actually packaged in the wheel."""
     with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
@@ -229,9 +294,7 @@ def _compatibility(provider: _Package, consumer: _Package, wheel: bytes) -> None
         or contract["test_window"]["current"] != provider.version
     ):
         raise ValueError("packaged compatibility mismatch")
-    for capability in contract["capability_support"]:
-        if capability["released_core_version"] not in (None, provider.version):
-            raise ValueError("capability release mismatch")
+    _check_capabilities(contract.get("capability_support"), provider.version)
 
 
 def verify_pair(

@@ -34,7 +34,14 @@ This profile requires a Synapse Fleet consumer wheel containing
 `synapse_fleet/core_compatibility.json` with schema
 `synapse-fleet.core-compatibility.v3`. The Fleet version, Core requirement,
 test window and every capability declaration must agree with the selected
-builds. Other consumer profiles need their own verifier.
+builds. The host checks the packaged capability list for unique, sorted
+identifiers and validates ownership, modes, surfaces and symbol declarations.
+Supported installed-Core capabilities require the selected version. Pending
+ones carry no release version. Fleet-source and Core-ownership entries may
+claim neither a Core release nor required symbols. The installed Fleet tests
+still have to resolve the symbols against the selected distribution.
+
+Other consumer profiles need their own verifier.
 
 Run this Python code inside an isolated release host with both packages
 installed. Supply two `Candidate` objects, a function returning the current
