@@ -236,6 +236,11 @@ of both releases. Keep the private consumer and the combined result
 inside the private release environment. Neither call authorises publication.
 
 Pass a trusted function returning the current `PairDecision` or `None`.
+Both pair checks require signed SHA-256 digests in `predicate.files` for
+each `pyproject.toml` and the consumer's `pylock.toml`. Regenerate and
+sign older statements before using them. Even a whitespace-only change
+to these files requires new evidence for the affected revision.
+
 Pin each statement, manifest and wheel from independently authenticated
 build evidence. Select the required extra and test group. The check
 requires canonical distribution names, three-part versions, one exact

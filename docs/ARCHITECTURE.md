@@ -50,6 +50,7 @@ release decision to six freshly generated files.
 | Verify the statement | Trust root, delegation, revocations and validity window | The signer, scope or signed subject differs |
 | Reproduce the files | Reviewed profile and scan at the selected revision | Any file differs from the authenticated bytes |
 | Compare the packages | Consumer lock, dependency declarations and packaged support record | Any record selects a different provider |
+| Bind the build inputs | Signed source digests and independent host pins | Either manifest or the consumer lock differs from its committed bytes |
 | Return the decision | Current host policy and staged files | Approval changed, expired or a file changed during the check |
 
 A successful check covers only the bytes provided. The host keeps the

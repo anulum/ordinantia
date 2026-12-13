@@ -117,7 +117,7 @@ type Renderer = Callable[[ReleaseDecision], Mapping[str, bytes]]
 
 def _check_member(
     candidate: Candidate, pin: DistributionPin, visibility: str, render: Renderer | None
-) -> tuple[_Package, dict[str, bytes]]:
+) -> tuple[_Package, dict[str, bytes], object]:
     if (_digest(candidate.manifest), _digest(candidate.wheel)) != (
         pin.manifest_sha256,
         pin.wheel_sha256,
@@ -145,7 +145,17 @@ def _check_member(
         predicate["license"],
     ):
         raise ValueError("manifest and wheel disagree")
-    return package, surfaces
+    return package, surfaces, predicate.get("files")
+
+
+def _check_committed_inputs(
+    files: object, pin: DistributionPin, lock_digest: str | None = None
+) -> None:
+    """Compare signed source evidence with the independently checked host pins."""
+    if not isinstance(files, dict) or files.get("pyproject.toml") != pin.manifest_sha256:
+        raise ValueError("missing or inconsistent committed manifest")
+    if lock_digest is not None and files.get("pylock.toml") != lock_digest:
+        raise ValueError("missing or inconsistent committed consumer lock")
 
 
 def _pins(requirements: Sequence[str], name: str) -> list[str]:
@@ -256,13 +266,19 @@ def _verify_pair(
         or decision.provider.release.repository == decision.consumer.release.repository
     ):
         raise ValueError("distinct release decisions required")
-    public, public_files = _check_member(provider, decision.provider, "public", render)
-    private, private_files = _check_member(consumer, decision.consumer, "private", render)
+    public, public_files, public_inputs = _check_member(
+        provider, decision.provider, "public", render
+    )
+    private, private_files, private_inputs = _check_member(
+        consumer, decision.consumer, "private", render
+    )
     if public.name == private.name:
         raise ValueError("distinct distributions required")
     _dependencies(public, private, consumer.manifest, decision)
     _check_lock(public, consumer.lock, decision)
     _compatibility(public, private, consumer.wheel)
+    _check_committed_inputs(public_inputs, decision.provider)
+    _check_committed_inputs(private_inputs, decision.consumer, decision.consumer_lock_sha256)
     expires = min(
         parse_utc_timestamp(pin.release.expires_utc)
         for pin in (decision.provider, decision.consumer)

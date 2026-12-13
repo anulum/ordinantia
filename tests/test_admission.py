@@ -342,6 +342,8 @@ def _member(
     dependencies: str = "1.0.0",
     padding: int = 0,
     contract_override: bytes | None = None,
+    committed_lock: bytes | None = None,
+    legacy: bool = False,
 ) -> tuple[Candidate, DistributionPin]:
     requirements = (
         f"Requires-Dist: engine=={dependencies}\n"
@@ -388,6 +390,11 @@ def _member(
     statement["predicate"].update(
         project=name, repository=repo, visibility=visibility, license="MIT", version=version
     )
+    if not legacy:
+        files = {"pyproject.toml": _sha(manifest)}
+        if committed_lock is not None:
+            files["pylock.toml"] = _sha(committed_lock)
+        statement["predicate"]["files"] = files
     statement["subject"] = [
         dict(name=key, digest={"sha256": _sha(value)}) for key, value in surfaces.items()
     ]
@@ -423,11 +430,11 @@ def test_pair(tmp_path: Path) -> None:
     pilot = Pilot(tmp_path)
     gate = Signer("rigor_gate")
     public, pin = _member(pilot, gate, "engine", "public")
-    private, consumer = _member(pilot, gate, "client", "private")
     lock = (
         f'[[packages]]\nname="engine"\nversion="1.0.0"\n'
         f'wheels=[{{hashes={{sha256="{pin.wheel_sha256}"}}}}]\n'
     ).encode()
+    private, consumer = _member(pilot, gate, "client", "private", committed_lock=lock)
     private = replace(private, lock=lock)
     decision = PairDecision(pin, consumer, "otel", "test", _sha(lock))
     with pytest.raises(ValueError, match="unexpected consumer lock"):
@@ -444,6 +451,14 @@ def test_pair(tmp_path: Path) -> None:
                 current=_fixed(replace(decision, consumer_lock_sha256=_sha(data))),
             )
     assert verify_pair(public, private, current=lambda: decision) == decision
+    for legacy, reason in [(True, "committed manifest"), (False, "committed consumer lock")]:
+        unbound, unbound_pin = _member(pilot, gate, "client", "private", legacy=legacy)
+        with pytest.raises(ValueError, match=reason):
+            verify_pair(
+                public,
+                replace(unbound, lock=lock),
+                current=_fixed(replace(decision, consumer=unbound_pin)),
+            )
     with zipfile.ZipFile(io.BytesIO(private.wheel)) as archive:
         record = archive.read("synapse_fleet/core_compatibility.json")
     for altered, reason in [
@@ -518,11 +533,11 @@ def test_rendered_pair(tmp_path: Path) -> None:
     pilot = Pilot(tmp_path)
     gate = Signer("rigor_gate")
     public, pin = _member(pilot, gate, "engine", "public")
-    private, consumer = _member(pilot, gate, "client", "private")
     lock = (
         f'[[packages]]\nname="engine"\nversion="1.0.0"\n'
         f'wheels=[{{hashes={{sha256="{pin.wheel_sha256}"}}}}]\n'
     ).encode()
+    private, consumer = _member(pilot, gate, "client", "private", committed_lock=lock)
     private = replace(private, lock=lock)
     decision = PairDecision(pin, consumer, "otel", "test", _sha(lock))
 
@@ -553,10 +568,33 @@ def test_rendered_pair(tmp_path: Path) -> None:
         verify_rendered_pair(public, private, current=_fixed(decision), render=render) == decision
     )
     assert calls == [pin.release, consumer.release]
+    changed_lock = lock + b"\n"
+    with pytest.raises(ValueError, match="committed consumer lock"):
+        verify_rendered_pair(
+            public,
+            replace(private, lock=changed_lock),
+            current=_fixed(replace(decision, consumer_lock_sha256=_sha(changed_lock))),
+            render=render,
+        )
+    for side in ("provider", "consumer"):
+        candidate, selected = (public, pin) if side == "provider" else (private, consumer)
+        updated = replace(candidate, manifest=candidate.manifest + b"\n")
+        repinned = replace(selected, manifest_sha256=_sha(updated.manifest))
+        amended = (
+            replace(decision, provider=repinned)
+            if side == "provider"
+            else replace(decision, consumer=repinned)
+        )
+        with pytest.raises(ValueError, match="committed manifest"):
+            verify_rendered_pair(
+                updated if side == "provider" else public,
+                updated if side == "consumer" else private,
+                current=_fixed(amended),
+                render=render,
+            )
     with pytest.raises(KeyError):
         render(replace(pin.release, revision="b" * 40))
-    calls.pop()
-    for release in calls.copy():
+    for release in (pin.release, consumer.release):
         files = expected[release.repository, release.revision]
         for key, value in files.items():
             files[key] = value + b" "

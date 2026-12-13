@@ -41,7 +41,17 @@ installed. Supply two `Candidate` objects, a function returning the current
 `PairDecision` or `None`, and a host-owned mapping named `sources`.
 Each key is a repository and full revision. Its value holds an independent,
 read-only checkout and the reviewed generator input for that revision.
-Keep candidate files out of this mapping. The example requires a
+Keep candidate files out of this mapping. Supply exact committed bytes for
+both project manifests and the Fleet lock. Both pair checks require their
+digests in the signed statement under `predicate.files`. A provider without
+a lock can participate. A consumer without a committed lock cannot.
+
+To test the boundary, append a newline to a disposable copy of the lock
+and update only the independent test host's digest. The lock still parses
+but the signed digest must cause refusal. Regenerate the evidence from
+the intended revision before retrying.
+
+The example requires a
 RIGOR-FOUNDRY build with the revision-aware Addendum G renderer.
 The published consumer used for CI standard-pack checks does not
 yet qualify this local integration.
