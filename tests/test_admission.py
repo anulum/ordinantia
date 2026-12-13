@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -290,6 +291,25 @@ def test_release(tmp_path: Path) -> None:
         verifier(json.dumps(gate.sign("text/plain", STATEMENT)).encode())
     with pytest.raises(ValueError):
         verifier(json.dumps(pilot.reviewer.sign(MEDIA, STATEMENT)).encode())
+    with pytest.raises(ValueError, match="nesting limit"):
+        verifier(b"[" * 20000 + b"]" * 20000)
+    for malformed in (b"[]", b'{"untrusted":NaN}'):
+        with pytest.raises(ValueError):
+            verifier(malformed)
+    for payload in (
+        b"null",
+        b"{}",
+        b'{"_type":[]}',
+        json.dumps(dict(json.loads(STATEMENT), predicate=[])).encode(),
+        json.dumps(dict(json.loads(STATEMENT), predicate={})).encode(),
+        STATEMENT[:-1] + b',"extra":Infinity}',
+    ):
+        current = replace(decision, statement_sha256=hashlib.sha256(payload).hexdigest())
+        with pytest.raises(ValueError):
+            verifier(json.dumps(gate.sign(MEDIA, payload)).encode())
+    extension = STATEMENT[:-1] + b',"metrics":{"seconds":1.25}}'
+    current = replace(decision, statement_sha256=_sha(extension))
+    assert verifier(json.dumps(gate.sign(MEDIA, extension)).encode()) == (MEDIA, extension)
     other = STATEMENT.replace(b"Statement/v1", b"Statement/v2")
     current = replace(decision, statement_sha256=hashlib.sha256(other).hexdigest())
     with pytest.raises(ValueError, match="statement type"):
@@ -537,6 +557,10 @@ def test_pair(tmp_path: Path) -> None:
                 current=_fixed(replace(decision, consumer=selection)),
             )
     for altered, reason in [
+        (b"[]", "JSON object"),
+        (b"{}", "packaged compatibility"),
+        (json.dumps(dict(contract, test_window=None)).encode(), "packaged compatibility"),
+        (json.dumps(dict(contract, test_window={})).encode(), "packaged compatibility"),
         (b'{"version":0,"version":1}', "ambiguous compatibility"),
         (b" " * 1048577, "oversized compatibility"),
         (record.replace(b"engine==1.0.0", b"engine==0.9.0"), "packaged compatibility"),
@@ -716,3 +740,50 @@ def test_rendered_pair(tmp_path: Path) -> None:
 
         with pytest.raises(ValueError, match="pair trust state changed"):
             verify_rendered_pair(altered, private, current=_fixed(decision), render=drift)
+
+
+def test_reject_nonfinite_fleet_extensions(tmp_path: Path) -> None:
+    """Refuse ambiguous numeric values even outside the selected capability fields."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    public, pin = _member(pilot, gate, "engine", "public")
+    lock = (
+        f'[[packages]]\nname="engine"\nversion="1.0.0"\n'
+        f'wheels=[{{hashes={{sha256="{pin.wheel_sha256}"}}}}]\n'
+    ).encode()
+    original, _ = _member(pilot, gate, "client", "private")
+    with zipfile.ZipFile(io.BytesIO(original.wheel)) as archive:
+        prefix = archive.read("synapse_fleet/core_compatibility.json")[:-1]
+    for value in (b"NaN", b"Infinity", b"-Infinity", b"1e9999"):
+        altered = prefix + b',"wire_versions":[' + value + b"]}"
+        private, consumer = _member(
+            pilot, gate, "client", "private", committed_lock=lock, contract_override=altered
+        )
+        decision = PairDecision(pin, consumer, "otel", "test", _sha(lock))
+        with pytest.raises(ValueError, match="non-finite"):
+            verify_pair(public, replace(private, lock=lock), current=_fixed(decision))
+
+
+def test_signed_malformed_subjects(tmp_path: Path) -> None:
+    """A valid signature cannot turn malformed subject entries into release evidence."""
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    public, pin = _member(pilot, gate, "engine", "public")
+    private, consumer = _member(pilot, gate, "client", "private")
+    raw = json.loads(base64.b64decode(json.loads(public.envelope)["payload"]))
+    for subject in (
+        None,
+        {"oops": 0},
+        [None] * 5,
+        [{"other": "x"}] * 5,
+        [{"name": "README.md"}] * 5,
+    ):
+        payload = json.dumps(dict(raw, subject=subject)).encode()
+        selection = replace(pin, release=replace(pin.release, statement_sha256=_sha(payload)))
+        candidate = replace(public, envelope=json.dumps(gate.sign(MEDIA, payload)).encode())
+        with pytest.raises(ValueError, match="surface"):
+            verify_pair(
+                candidate,
+                private,
+                current=_fixed(PairDecision(selection, consumer, "otel", "test", _sha(b""))),
+            )

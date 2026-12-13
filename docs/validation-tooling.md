@@ -43,6 +43,12 @@ check fails the job. Review the site with a keyboard and screen reader as well.
 
 ## Check a release pair
 
+The verifier requires UTF-8 JSON objects for the envelope, signed statement
+and packaged compatibility record. It rejects duplicate keys, non-finite
+numbers and numeric overflow even in nested extensions. Each signed surface
+must name exactly one expected file and bind its digest. Malformed JSON or
+a missing compatibility window raises `ValueError` before admission.
+
 This profile requires a Synapse Fleet consumer wheel containing
 `synapse_fleet/core_compatibility.json` with schema
 `synapse-fleet.core-compatibility.v3`. The Fleet version, Core requirement,

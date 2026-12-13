@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import re
 import tomllib
 import zipfile
@@ -21,7 +20,7 @@ from datetime import UTC, datetime
 from email.parser import BytesParser
 
 from ordinantia.admission import Document
-from ordinantia.conformance import ReleaseDecision, ReleaseVerifier
+from ordinantia.conformance import ReleaseDecision, ReleaseVerifier, release_object
 from ordinantia.crypto import parse_utc_timestamp
 from ordinantia.jcs import jcs_sha256
 
@@ -83,9 +82,9 @@ def _package(wheel: bytes, predicate: Document) -> _Package:
     (version,) = metadata.get_all("Version", [])
     (expression,) = metadata.get_all("License-Expression", [])
     if (name, version, expression) != (
-        predicate["project"],
-        predicate["version"],
-        predicate["license"],
+        predicate.get("project"),
+        predicate.get("version"),
+        predicate.get("license"),
     ):
         raise ValueError("distribution does not match statement")
     if metadata.defects or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
@@ -95,7 +94,7 @@ def _package(wheel: bytes, predicate: Document) -> _Package:
     return _Package(name, version, tuple(metadata.get_all("Requires-Dist", [])))
 
 
-def _check_surfaces(subjects: Sequence[Document], surfaces: Mapping[str, bytes]) -> None:
+def _check_surfaces(subjects: object, surfaces: Mapping[str, bytes]) -> None:
     names = {
         "COMPLIANCE.md",
         "PRACTICES.md",
@@ -103,11 +102,17 @@ def _check_surfaces(subjects: Sequence[Document], surfaces: Mapping[str, bytes])
         "discoverability.json",
         "software.jsonld",
     }
-    if len(subjects) != len(names) or set(surfaces) != names:
+    if not isinstance(subjects, list) or len(subjects) != len(names) or set(surfaces) != names:
         raise ValueError("incomplete release surfaces")
     for item in subjects:
-        name = str(item["name"])
-        if name not in names or item["digest"] != {"sha256": _digest(surfaces[name])}:
+        if not isinstance(item, dict):
+            raise ValueError("invalid release surface")
+        name = item.get("name")
+        if (
+            not isinstance(name, str)
+            or name not in names
+            or item.get("digest") != {"sha256": _digest(surfaces[name])}
+        ):
             raise ValueError("inconsistent release surface")
         names.remove(name)
 
@@ -127,12 +132,12 @@ def _check_member(
         candidate.root, candidate.chain, candidate.revocations, lambda: pin.release
     )
     _, payload = verify(candidate.envelope)
-    statement = json.loads(payload, object_pairs_hook=_unique)
+    statement = release_object(payload)
     predicate = statement["predicate"]
-    if predicate["visibility"] != visibility:
+    if not isinstance(predicate, dict) or predicate.get("visibility") != visibility:
         raise ValueError("wrong release audience")
     surfaces = dict(candidate.surfaces)
-    _check_surfaces(statement["subject"], surfaces)
+    _check_surfaces(statement.get("subject"), surfaces)
     if render is not None:
         expected = dict(render(pin.release))
         if expected != {**surfaces, "conformance.intoto.json": payload}:
@@ -142,7 +147,7 @@ def _check_member(
     if (project["name"], project["version"], project["license"]) != (
         package.name,
         package.version,
-        predicate["license"],
+        predicate.get("license"),
     ):
         raise ValueError("manifest and wheel disagree")
     return package, surfaces, predicate.get("files")
@@ -201,13 +206,6 @@ def _check_lock(provider: _Package, lock: bytes, decision: PairDecision) -> None
         raise ValueError("locked provider mismatch")
     if set(entry) - {"name", "version", "wheels"}:
         raise ValueError("expected unconditional wheel-only provider")
-
-
-def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("ambiguous compatibility record")
-    return result
 
 
 _IDENTIFIER = r"[a-z][a-z0-9-]*"
@@ -285,13 +283,15 @@ def _compatibility(provider: _Package, consumer: _Package, wheel: bytes) -> None
         ]
         if info.file_size > 1048576:
             raise ValueError("oversized compatibility record")
-        contract = json.loads(archive.read(info).decode(), object_pairs_hook=_unique)
+        contract = release_object(archive.read(info))
+    window = contract.get("test_window")
     if (
-        contract["schema_version"] != "synapse-fleet.core-compatibility.v3"
-        or contract["fleet_version"] != consumer.version
-        or contract["product_core"]
+        contract.get("schema_version") != "synapse-fleet.core-compatibility.v3"
+        or contract.get("fleet_version") != consumer.version
+        or contract.get("product_core")
         != {"version": provider.version, "requirement": f"{provider.name}=={provider.version}"}
-        or contract["test_window"]["current"] != provider.version
+        or not isinstance(window, dict)
+        or window.get("current") != provider.version
     ):
         raise ValueError("packaged compatibility mismatch")
     _check_capabilities(contract.get("capability_support"), provider.version)

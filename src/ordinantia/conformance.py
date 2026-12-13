@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,8 +45,31 @@ class ReleaseDecision:
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result = dict(pairs)
     if len(pairs) != len(result):
-        raise ValueError("ambiguous JSON")
+        raise ValueError("ambiguous compatibility or release JSON")
     return result
+
+
+def _finite_number(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("non-finite release number")
+    return value
+
+
+def release_object(data: bytes) -> dict[str, object]:
+    """Read one UTF-8 object, rejecting ambiguous values at every depth."""
+    try:
+        value = json.loads(
+            data.decode(),
+            object_pairs_hook=_object,
+            parse_constant=_finite_number,
+            parse_float=_finite_number,
+        )
+    except RecursionError as exc:
+        raise ValueError("release JSON nesting limit") from exc
+    if not isinstance(value, dict):
+        raise ValueError("expected a release JSON object")
+    return value
 
 
 def _active(current: Callable[[], ReleaseDecision | None]) -> ReleaseDecision:
@@ -64,14 +88,18 @@ def _active(current: Callable[[], ReleaseDecision | None]) -> ReleaseDecision:
 def _check_subject(payload: bytes, decision: ReleaseDecision) -> None:
     if hashlib.sha256(payload).hexdigest() != decision.statement_sha256:
         raise ValueError("unexpected statement digest")
-    statement = json.loads(payload.decode(), object_pairs_hook=_object)
+    statement = release_object(payload)
     if (
-        statement["_type"] != "https://in-toto.io/Statement/v1"
-        or statement["predicateType"] != "https://anulum.li/attestations/conformance/v1"
+        statement.get("_type") != "https://in-toto.io/Statement/v1"
+        or statement.get("predicateType") != "https://anulum.li/attestations/conformance/v1"
     ):
         raise ValueError("unexpected statement type")
-    predicate = statement["predicate"]
-    if predicate["repository"] != decision.repository or predicate["revision"] != decision.revision:
+    predicate = statement.get("predicate")
+    if (
+        not isinstance(predicate, dict)
+        or predicate.get("repository") != decision.repository
+        or predicate.get("revision") != decision.revision
+    ):
         raise ValueError("unexpected release subject")
 
 
@@ -106,7 +134,7 @@ class ReleaseVerifier:
             self.root, self.revocations, self.chain, decision.anchor, decision.expires_utc
         )
         signed = verify_hybrid_dsse(
-            json.loads(envelope.decode(), object_pairs_hook=_object),
+            release_object(envelope),
             signer,
             expected_role="rigor_gate",
         )
