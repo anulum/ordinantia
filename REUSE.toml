@@ -24,6 +24,7 @@ path = [
     ".editorconfig",
     ".gitattributes",
     ".gitignore",
+    ".gitleaksignore",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = [
