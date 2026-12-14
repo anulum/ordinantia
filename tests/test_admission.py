@@ -787,3 +787,16 @@ def test_signed_malformed_subjects(tmp_path: Path) -> None:
                 private,
                 current=_fixed(PairDecision(selection, consumer, "otel", "test", _sha(b""))),
             )
+
+
+def test_release_nesting_is_bounded_before_decoding() -> None:
+    """The bound counts real nesting only, and holds whatever the interpreter can decode."""
+    from ordinantia.conformance import MAX_RELEASE_NESTING, release_object
+
+    at_limit = "[" * (MAX_RELEASE_NESTING - 1) + "]" * (MAX_RELEASE_NESTING - 1)
+    assert release_object(('{"value":' + at_limit + "}").encode())["value"] is not None
+    with pytest.raises(ValueError, match="nesting limit"):
+        release_object(('{"value":[' + at_limit + "]}").encode())
+    # Brackets and an escaped quote inside a string are text, not nesting.
+    text = release_object(json.dumps({"text": "[{" * 500 + '"['}).encode())["text"]
+    assert isinstance(text, str) and text.endswith('"[')

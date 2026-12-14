@@ -56,17 +56,47 @@ def _finite_number(token: str) -> float:
     return value
 
 
+#: Deepest nesting of arrays and objects a release document may have.
+MAX_RELEASE_NESTING = 128
+
+
+def _nesting(text: str) -> int:
+    """Return the deepest array or object nesting, ignoring brackets inside strings."""
+    depth = deepest = 0
+    in_string = escaped = False
+    for character in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+        elif character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif character in "]}":
+            depth -= 1
+    return deepest
+
+
 def release_object(data: bytes) -> dict[str, object]:
-    """Read one UTF-8 object, rejecting ambiguous values at every depth."""
-    try:
-        value = json.loads(
-            data.decode(),
-            object_pairs_hook=_object,
-            parse_constant=_finite_number,
-            parse_float=_finite_number,
-        )
-    except RecursionError as exc:
-        raise ValueError("release JSON nesting limit") from exc
+    """Read one UTF-8 object, rejecting ambiguous values at every depth.
+
+    The nesting is bounded before decoding. The decoder's own recursion limit is not a
+    bound: newer interpreters decode very deep documents without raising.
+    """
+    text = data.decode()
+    if _nesting(text) > MAX_RELEASE_NESTING:
+        raise ValueError("release JSON nesting limit")
+    value = json.loads(
+        text,
+        object_pairs_hook=_object,
+        parse_constant=_finite_number,
+        parse_float=_finite_number,
+    )
     if not isinstance(value, dict):
         raise ValueError("expected a release JSON object")
     return value
