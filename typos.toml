@@ -8,6 +8,8 @@
 [default.extend-words]
 anulum = "anulum"
 ordinantia = "ordinantia"
+# in-toto statement files are named conformance.intoto.json.
+intoto = "intoto"
 remanentia = "remanentia"
 fluctara = "fluctara"
 # WebP chunk tag and literal portions of suppression-marker fixtures.

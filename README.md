@@ -106,7 +106,7 @@ regular local files of at most 8 MiB in operator-controlled directories.
 
 The offline screen flags selected English and Slovak instruction changes
 and hidden control characters. It checks UTF-8 text without rewriting it.
-Binary or unreadable encodings may be unassessed. A missed signal has the
+Binary or unreadable encodings may go without assessment. A missed signal has the
 same hold as a positive one. Work JSON readers also screen decoded keys
 and values. Ordinary work commands require independently admitted records.
 Never feed external bytes directly to those commands or treat a receipt
@@ -156,11 +156,11 @@ Use exactly these fields in the review object.
 | Field | Value |
 | --- | --- |
 | version | `reviewed-brief.v1` |
-| source_kind | `intake` for files or `intake-events` for exports |
-| source_sha256 | Exact original byte digest from custody |
+| `source_kind` | `intake` for files or `intake-events` for exports |
+| `source_sha256` | Exact original byte digest from custody |
 | audience | The approved receiver ID |
-| valid_from_utc, expires_utc | Inclusive start and exclusive end in YYYY-MM-DDTHH:MM:SSZ |
-| item_id | The reviewed task in the separate bundle |
+| `valid_from_utc`, `expires_utc` | Inclusive start and exclusive end in YYYY-MM-DDTHH:MM:SSZ |
+| `item_id` | The reviewed task in the separate bundle |
 | bundle | An independently prepared work bundle containing the complete task |
 
 Only a matching, current review returns a `reviewed_brief` with a snapshot
@@ -287,7 +287,7 @@ Exact repeats are idempotent. Conflicting repeats and gaps fail.
 
 | Kind | Extra fields | Meaning |
 | --- | --- | --- |
-| approve | evidence | Record a separate approver’s evidence for this revision |
+| approve | evidence | Record evidence from a separate approver for this revision |
 | attempt | operation | Remember an observed attempt until its result is established |
 | offer, accept | successor on offer | Retain custody until the named successor accepts |
 | revise | replacement | Invalidate old approval and verification while preserving uncertain delivery |
