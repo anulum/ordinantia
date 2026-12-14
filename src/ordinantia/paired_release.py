@@ -309,10 +309,13 @@ def verify_rendered_pair(
     consumer: Candidate,
     *,
     current: Callable[[], PairDecision | None],
-    render: Renderer,
+    render: Renderer | None,
 ) -> PairDecision:
-    """Compare both authenticated releases with fresh host output under one decision."""
-    if not callable(render):
+    """Compare both authenticated releases with fresh host output under one decision.
+
+    A host that has no renderer is refused; it never falls back to an unrendered check.
+    """
+    if render is None or not callable(render):
         raise ValueError("independent renderer required")
     return _verify_pair(provider, consumer, current, render)
 

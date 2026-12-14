@@ -14,9 +14,10 @@ import json
 import re
 import tempfile
 import unicodedata
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, TypedDict, cast
+from typing import BinaryIO, cast
 
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.obligations import follow_up
@@ -166,18 +167,12 @@ def _decode_record(text: str) -> Record:
     return cast(Record, raw)
 
 
-class _Skill(TypedDict):
-    """Pinned catalogue entry for one reviewed procedure."""
+def _matches(entry: Mapping[str, object], runtime: str, category: object) -> bool:
+    """Use exact list membership so partial names cannot match.
 
-    status: str
-    runtimes: list[str]
-    classes: list[str]
-    version: str
-    sha256: str
-
-
-def _matches(entry: _Skill, runtime: str, category: object) -> bool:
-    """Use exact list membership so partial names cannot match."""
+    The entry comes from a catalogue file. Its ``runtimes`` and ``classes``
+    are checked here; a text value in their place selects nothing.
+    """
     return (
         entry["status"] == "reviewed"
         and isinstance(entry["runtimes"], list)
@@ -193,7 +188,7 @@ def _skills(item: Record, path: Path, pin: str, runtime: str) -> list[Record]:
     if jcs_sha256(catalogue) != pin or not runtime:
         raise ValueError("untrusted catalogue")
     results: list[Record] = []
-    for name, entry in sorted(cast(dict[str, _Skill], catalogue).items()):
+    for name, entry in sorted(cast(dict[str, Mapping[str, object]], catalogue).items()):
         if not _matches(entry, runtime, item["class"]):
             continue
         digest = str(entry["sha256"])

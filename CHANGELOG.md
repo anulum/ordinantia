@@ -17,6 +17,11 @@ News fragments live in `changelog.d/`.
 
 ### Fixed
 
+- The Python 3.13 job repeats the tests with runtime type checks, and two
+  refusals were declared with types their own inputs break. A catalogue entry
+  is now declared as the mapping read from the file, since the selection
+  itself checks its lists. `verify_rendered_pair` declares that a host may
+  hold no renderer, and refuses that case as before.
 - Require review for changed follow-up deadlines, reject inconsistent
   deltas and isolate verified results from their source queues.
 
