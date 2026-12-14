@@ -32,7 +32,7 @@ pytest-cov==7.1.0
 pytest-randomly==5.1.0
 PyYAML==6.0.4
 reuse==6.3.0
-ruff==0.17.6
+ruff==0.17.7
 twine==7.0.0
 typeguard==4.7.0
 types-defusedxml==0.7.0.20260504
