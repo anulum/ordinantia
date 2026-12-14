@@ -23,7 +23,7 @@
       "type": "string"
     },
     "lifecycle": {
-      "const": "local_scaffold"
+      "const": "public_repository"
     },
     "owner_group": {
       "const": "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS"

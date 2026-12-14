@@ -37,7 +37,7 @@ def run_preflight(root: Path, *, base_ref: str | None = None) -> tuple[int, dict
     passed = not (meta or prov or wf or marks)
     payload: dict[str, object] = {
         "gate": "preflight",
-        "scope": "local_scaffold",
+        "scope": "public_repository",
         "status": "pass" if passed else "refused",
         "justified_pragma_count": justified_count,
         "checks": checks,

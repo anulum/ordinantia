@@ -1,0 +1,4 @@
+# Two findings of the generic-api-key rule in history that are not secrets: an import line
+# and a field declaration that name a private key type.
+d4c1c36bfeec5dce1a4d6ce63d75dcd4d865507e:tests/test_admission.py:generic-api-key:21
+0b82314ff2d325453dc71e38f65a1f0e55c821df:src/ordinantia/dry_run.py:generic-api-key:39

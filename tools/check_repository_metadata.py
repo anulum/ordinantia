@@ -20,7 +20,7 @@ from typing import TextIO
 
 REPOSITORY_NAME = "ORDINANTIA"
 OWNER_GROUP = "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS"
-LIFECYCLE = "local_scaffold"
+LIFECYCLE = "public_repository"
 PUBLIC_REMOTE = "https://github.com/anulum/ordinantia"
 SPDX_LICENCE = "AGPL-3.0-or-later"
 PROFILE_SHA256 = "f9e5fe99494efddaf7546af6b73d84b8ef7438342a6c5894a3e89379df84fcca"

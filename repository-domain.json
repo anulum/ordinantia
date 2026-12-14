@@ -6,8 +6,8 @@
   ],
   "claims": [],
   "domain_runtime_dependencies": [],
-  "evidence_maturity": "local_scaffold_with_cli_entry_point",
-  "lifecycle": "local_scaffold",
+  "evidence_maturity": "offline_phase1_verified",
+  "lifecycle": "public_repository",
   "owner_group": "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS",
   "planned_owned_schema_ids": [
     "ordinantia.work_item.v1",
