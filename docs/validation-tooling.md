@@ -89,10 +89,13 @@ from rigor_foundry.addendum_g import generate
 
 def check_pair(provider, consumer, current, sources):
     def render(release):
-        checkout, inputs = sources[release.repository, release.revision]
-        return generate(checkout, inputs, revision=release.revision)
+        key = release.repository, release.revision
+        checkout, inputs = sources[key]
+        return generate(checkout, inputs, revision=key[1])
 
-    return verify_rendered_pair(provider, consumer, current=current, render=render)
+    return verify_rendered_pair(
+        provider, consumer, current=current, render=render
+    )
 ```
 
 Stop on any exception. For example, if the consumer pins an older
