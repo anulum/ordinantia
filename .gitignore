@@ -46,3 +46,6 @@ work.git/
 *.sqlite-shm
 *.db
 uwg_runtime/
+
+# Metadata that an editable install writes beside the package.
+*.egg-info/
