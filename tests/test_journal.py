@@ -866,3 +866,108 @@ def test_board_admission_lifetime() -> None:
             project_admitted_board(db, "ABC", items, current=policy().__next__)
         with pytest.raises(ValueError, match="stale"):
             project(decision)
+
+
+def test_board_channel_receipts(tmp_path: Path) -> None:
+    """Keep namespaces independent across rejection, acknowledgement and restart."""
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+
+    path = tmp_path / "journal.sqlite"
+    identity = delivery.SessionIdentity(DEST, "operator-key", "operator")
+    with closing(sqlite3.connect(path)) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        mark = Watermark(1, audit(db)["ABC"])
+        cp = capture_dry_run(db)
+        pin = manifest_digest([cp])
+        grants = {
+            ns: BoardAdmission(ns, mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+            for ns in ("ABC", "DEF")
+        }
+
+        def lookup(peer: delivery.SessionIdentity, ns: str) -> BoardAdmission | None:
+            assert peer == identity
+            return grants.get(ns)
+
+        def channel(ns: str) -> delivery.BoardChannel:
+            return delivery.BoardChannel(identity, "session", ns, current=lookup)
+
+        with pytest.raises(ValueError, match="invalid board channel"):
+            channel("*")
+        a, b = channel("ABC"), channel("DEF")
+        sent: list[delivery.DeliveryAttempt] = []
+
+        def enqueue(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+            assert jcs_sha256(json.loads(wire)) == attempt.payload_sha256
+            sent.append(attempt)
+            return True
+
+        def accept(
+            ch: delivery.BoardChannel, attempt: delivery.DeliveryAttempt, nonce: str = "session"
+        ) -> bool:
+            return ch.acknowledge(
+                db, verified_session=identity, verified_nonce=nonce, body=attempt.acknowledgement()
+            )
+
+        def refresh(ns: str) -> Watermark | None:
+            return delivery.pending(
+                db, [cp], destination=DEST, expected_manifest_sha256=pin, namespace=ns
+            ).board_refresh
+
+        with pytest.raises(ValueError, match="invalid board namespace"):
+            refresh("*")
+        original = grants["ABC"]
+        decisions = iter((original, original, original, None))
+        withdrawn = delivery.BoardChannel(
+            identity, "session", "ABC", current=lambda *_: next(decisions)
+        )
+        with pytest.raises(ValueError, match="inactive"):
+            withdrawn.dispatch(db, [], enqueue=enqueue)
+        assert not sent
+        a.dispatch(db, [], enqueue=enqueue)
+        first = sent[-1]
+        with pytest.raises(ValueError, match="board ahead"):
+            accept(a, first)
+        assert delivery.record_ack(
+            db, "work.event_published", mark, destination=DEST, authenticated=DEST
+        )
+        assert delivery.record_ack(
+            db, "work.board_summary", mark, destination=DEST, authenticated=DEST
+        )
+        assert refresh("ABC") == refresh("DEF") == mark
+        with pytest.raises(RuntimeError, match="handoff"):
+            a.dispatch(db, [], enqueue=lambda *_: False)
+        with pytest.raises(ValueError, match="no matching"):
+            accept(a, first)
+        a.dispatch(db, [], enqueue=enqueue)
+        second = sent[-1]
+        grants["ABC"] = replace(grants["ABC"])
+        with pytest.raises(ValueError, match="permission changed"):
+            accept(a, second)
+        assert not db.in_transaction and refresh("ABC") == mark
+        a.dispatch(db, [], enqueue=enqueue)
+        third = sent[-1]
+        b.dispatch(db, [], enqueue=enqueue)
+        other = sent[-1]
+        with pytest.raises(ValueError, match="body"):
+            accept(a, other)
+        with pytest.raises(ValueError, match="no matching"):
+            accept(a, third, "old")
+        assert accept(a, third)
+        assert refresh("ABC") is None and refresh("DEF") == mark
+        a.dispatch(db, [], enqueue=enqueue)
+        assert not accept(a, sent[-1])
+        del grants["DEF"]
+        with pytest.raises(ValueError, match="inactive"):
+            accept(b, other)
+        b.close()
+        with pytest.raises(ValueError, match="no matching"):
+            accept(b, other)
+        with pytest.raises(ValueError, match="inactive"):
+            b.dispatch(db, [], enqueue=enqueue)
+        assert len(sent) == 5
+    with closing(sqlite3.connect(path)) as db:
+        assert refresh("ABC") is None and refresh("DEF") == mark

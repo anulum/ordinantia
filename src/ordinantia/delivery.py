@@ -17,19 +17,33 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic_ns
 from typing import Literal
 
-from .jcs import jcs_sha256
+from .board import BoardAdmission, project_admitted_board
+from .jcs import canonicalise_jcs, jcs_sha256
 from .leases import transaction
 from .recovery import Checkpoint, NotificationPlan, Watermark, rehearse_notifications
 
 type Topic = Literal["work.event_published", "work.board_summary"]
 
-SCHEMA = """
+BOARD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_board_delivery (
+    hub TEXT NOT NULL,
+    receiver TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    uwgseq INTEGER NOT NULL CHECK(uwgseq > 0) REFERENCES uwg_events(uwgseq),
+    event_sha256 TEXT NOT NULL CHECK(length(event_sha256) = 64),
+    PRIMARY KEY(hub,receiver,namespace)
+) STRICT, WITHOUT ROWID;
+"""
+
+SCHEMA = (
+    BOARD_SCHEMA
+    + """
 CREATE TABLE uwg_delivery_v2 (
     hub TEXT NOT NULL,
     receiver TEXT NOT NULL,
@@ -39,6 +53,7 @@ CREATE TABLE uwg_delivery_v2 (
     PRIMARY KEY(hub,receiver,topic)
 ) STRICT, WITHOUT ROWID;
 """
+)
 
 
 @dataclass(frozen=True)
@@ -55,7 +70,7 @@ class Destination:
 
 
 def _positions(
-    db: sqlite3.Connection, destination: Destination
+    db: sqlite3.Connection, destination: Destination, namespace: str | None = None
 ) -> tuple[Watermark | None, Watermark | None]:
     marks = {
         topic: Watermark(seq, digest)
@@ -66,6 +81,15 @@ def _positions(
     }
     event = marks.get("work.event_published")
     board = marks.get("work.board_summary")
+    if namespace is not None:
+        if not re.fullmatch("[A-Z]{2,8}", namespace):
+            raise ValueError("invalid board namespace")
+        row = db.execute(
+            "SELECT uwgseq,event_sha256 FROM uwg_board_delivery "
+            "WHERE hub=? AND receiver=? AND namespace=?",
+            (destination.hub, destination.receiver, namespace),
+        ).fetchone()
+        board = Watermark(*row) if row is not None else None
     if board and (not event or board.uwgseq > event.uwgseq):
         raise ValueError("board ahead of acknowledged events")
     return event, board
@@ -99,9 +123,13 @@ def record_ack(
 
 
 def _advance(
-    db: sqlite3.Connection, topic: Topic, mark: Watermark, destination: Destination
+    db: sqlite3.Connection,
+    topic: Topic,
+    mark: Watermark,
+    destination: Destination,
+    namespace: str | None = None,
 ) -> bool:
-    event, board = _positions(db, destination)
+    event, board = _positions(db, destination, namespace)
     for ref in (event, board, mark):
         if ref is not None:
             _check_reference(db, ref)
@@ -113,6 +141,14 @@ def _advance(
         raise ValueError("noncontiguous event acknowledgement")
     if topic == "work.board_summary" and mark.uwgseq > through:
         raise ValueError("board ahead of acknowledged events")
+    if namespace is not None:
+        db.execute(
+            "INSERT INTO uwg_board_delivery(hub,receiver,namespace,uwgseq,event_sha256) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(hub,receiver,namespace) DO UPDATE SET "
+            "uwgseq=excluded.uwgseq,event_sha256=excluded.event_sha256",
+            (destination.hub, destination.receiver, namespace, mark.uwgseq, mark.event_sha256),
+        )
+        return True
     db.execute(
         "INSERT INTO uwg_delivery_v2(hub,receiver,topic,uwgseq,event_sha256) VALUES(?,?,?,?,?) "
         "ON CONFLICT(hub,receiver,topic) DO UPDATE SET uwgseq=excluded.uwgseq,"
@@ -129,13 +165,15 @@ def pending(
     destination: Destination,
     expected_manifest_sha256: str,
     limit: int = 100,
+    namespace: str | None = None,
 ) -> NotificationPlan:
     """Rehearse retries from durable progress without changing the journal.
 
     A racing acknowledgement may cause a duplicate retry, never an advance.
-    Consumers deduplicate by destination, topic, sequence and event digest.
+    Supply namespace for P3. Legacy board progress never authorises skipping a
+    namespace. Event progress remains shared by the receiver across namespaces.
     """
-    event, board = _positions(db, destination)
+    event, board = _positions(db, destination, namespace)
     return rehearse_notifications(
         db,
         checkpoints,
@@ -295,4 +333,90 @@ class DeliverySession:
                     raise TimeoutError("expired delivery attempt")
                 advanced = _advance(db, topic, attempt.mark, self._identity.destination)
             del self._pending[topic]
+            return advanced
+
+
+class BoardChannel:
+    """One namespace on a verified connection, owned by a trusted transport adapter.
+
+    Resolve recipient-specific admission on every call. The enqueue callback must
+    synchronously accept immutable bytes for this exact route or return False.
+    It must not reenter the channel. Transport writes never imply receipt.
+    """
+
+    def __init__(
+        self,
+        identity: SessionIdentity,
+        nonce: str,
+        namespace: str,
+        *,
+        current: Callable[[SessionIdentity, str], BoardAdmission | None],
+    ) -> None:
+        if not nonce.strip() or not re.fullmatch("[A-Z]{2,8}", namespace):
+            raise ValueError("invalid board channel")
+        self._identity = identity
+        self._nonce = nonce
+        self._namespace = namespace
+        self._current = current
+        self._lock = Lock()
+        self._active: tuple[BoardAdmission, DeliveryAttempt] | None = None
+
+    def close(self) -> None:
+        """Withdraw the connection before replacing its underlying socket."""
+        with self._lock:
+            self._nonce = ""
+            self._active = None
+
+    def _grant(self) -> BoardAdmission:
+        grant = self._current(self._identity, self._namespace)
+        if not self._nonce or grant is None or grant.namespace != self._namespace:
+            raise ValueError("inactive board channel")
+        return grant
+
+    def _check(self, grant: BoardAdmission) -> BoardAdmission:
+        if self._grant() is not grant or monotonic_ns() >= grant.expires_ns:
+            raise ValueError("board permission changed")
+        return grant
+
+    def dispatch(
+        self,
+        db: sqlite3.Connection,
+        items: list[dict[str, object]],
+        *,
+        enqueue: Callable[[DeliveryAttempt, bytes], bool],
+    ) -> None:
+        """Supersede earlier retries and require a live grant at handoff."""
+        with self._lock:
+            self._active = None
+            grant = self._grant()
+            payload = project_admitted_board(
+                db, self._namespace, items, current=lambda: self._check(grant)
+            )
+            attempt = prepare_attempt(self._identity, "work.board_summary", grant.mark, payload)
+            wire = canonicalise_jcs(payload).encode()
+            self._check(grant)
+            if enqueue(attempt, wire) is not True:
+                raise RuntimeError("board handoff failed")
+            self._active = grant, attempt
+
+    def acknowledge(
+        self,
+        db: sqlite3.Connection,
+        *,
+        verified_session: SessionIdentity,
+        verified_nonce: str,
+        body: dict[str, object],
+    ) -> bool:
+        """Commit only a matching verified receipt under the original live grant."""
+        with self._lock:
+            if self._active is None or verified_nonce != self._nonce:
+                raise ValueError("no matching board attempt")
+            grant, attempt = self._active
+            _check_ack(attempt, verified_session, body)
+            with transaction(db):
+                advanced = _advance(
+                    db, attempt.topic, attempt.mark, self._identity.destination, self._namespace
+                )
+                self._check(grant)
+            self._active = None
             return advanced
