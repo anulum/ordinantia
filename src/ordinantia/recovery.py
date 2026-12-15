@@ -14,7 +14,7 @@ ticks or clean shutdown. These unsigned records never authorize dispatch.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from .crypto import merkle_leaf_hash, merkle_node_hash
@@ -117,6 +117,15 @@ def rehearse_recovery(
     db: sqlite3.Connection, checkpoints: Iterable[Checkpoint], *, expected_manifest_sha256: str
 ) -> Rehearsal:
     """Verify every pinned interval plus the unanchored tail in one read snapshot."""
+    return _verify(db, checkpoints, expected_manifest_sha256, None)
+
+
+def _verify(
+    db: sqlite3.Connection,
+    checkpoints: Iterable[Checkpoint],
+    expected_manifest_sha256: str,
+    observe: Callable[[int, str], None] | None,
+) -> Rehearsal:
     intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
     _require_committed(db)
     pending = iter(intervals)
@@ -125,6 +134,8 @@ def rehearse_recovery(
     tree = _Tree()
     seq = 0
     for seq, (namespace, digest) in enumerate(verified_digests(db), 1):
+        if observe is not None:
+            observe(seq, digest)
         tips[namespace] = digest
         if seq > intervals[-1].last:
             continue
@@ -137,3 +148,67 @@ def rehearse_recovery(
     if seq < intervals[-1].last:
         raise ValueError("journal truncated before checkpoint")
     return Rehearsal(intervals[-1].last, seq, tips)
+
+
+@dataclass(frozen=True)
+class Watermark:
+    """Last contiguous acknowledged sequence and its full journal digest."""
+
+    uwgseq: int
+    event_sha256: str
+
+
+@dataclass(frozen=True)
+class NotificationPlan:
+    """Offline event references and the latest board refresh target, without payloads."""
+
+    history: Rehearsal
+    events: tuple[Watermark, ...]
+    board_refresh: Watermark | None
+
+
+def _position(mark: Watermark | None) -> int:
+    if mark is None:
+        return 0
+    if type(mark.uwgseq) is not int or mark.uwgseq < 1:
+        raise ValueError("invalid notification watermark")
+    return mark.uwgseq
+
+
+def rehearse_notifications(
+    db: sqlite3.Connection,
+    checkpoints: Iterable[Checkpoint],
+    *,
+    expected_manifest_sha256: str,
+    events_ack: Watermark | None,
+    board_ack: Watermark | None,
+    limit: int = 100,
+) -> NotificationPlan:
+    """Plan a bounded retry batch against one fully checked journal snapshot.
+
+    Provide independently retained acknowledgements for each topic, or None
+    for no acknowledgement. Only advance after delivery. A board refresh is
+    a snapshot request at the journal head, deferred until the final batch
+    and ordered after its event acknowledgements. Never execute a transition.
+    """
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("invalid notification limit")
+    start = _position(events_ack)
+    board = _position(board_ack)
+    batch: list[Watermark] = []
+    head: Watermark | None = None
+
+    def collect(seq: int, digest: str) -> None:
+        nonlocal head
+        head = Watermark(seq, digest)
+        if (seq == start and head != events_ack) or (seq == board and head != board_ack):
+            raise ValueError("notification watermark digest mismatch")
+        if start < seq <= start + limit:
+            batch.append(head)
+
+    history = _verify(db, checkpoints, expected_manifest_sha256, collect)
+    end = history.observed_through
+    if max(start, board) > end:
+        raise ValueError("notification watermark beyond journal")
+    refresh = head if board < end <= start + limit else None
+    return NotificationPlan(history, tuple(batch), refresh)

@@ -23,7 +23,14 @@ from ordinantia import journal, leases
 from ordinantia.crypto import compute_merkle_root
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.journal import Outcome, Request, audit, commit, prune
-from ordinantia.recovery import capture_dry_run, manifest_digest, rehearse_recovery
+from ordinantia.recovery import (
+    NotificationPlan,
+    Watermark,
+    capture_dry_run,
+    manifest_digest,
+    rehearse_notifications,
+    rehearse_recovery,
+)
 from ordinantia.validator import validate_work_bundle
 
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
@@ -275,3 +282,80 @@ def test_streaming_roots_match_reference() -> None:
         ]
         for start in (0, 1, 2, 4, 9, 16):
             assert capture_dry_run(db, start).root == compute_merkle_root(hashes[start:]).hex()
+
+
+def test_notification_replay_after_restart(tmp_path: Path) -> None:
+    """Reconcile two acknowledgement streams without changing committed work."""
+    path = tmp_path / "notify.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        checkpoint = capture_dry_run(db)
+        pin = manifest_digest([checkpoint])
+        commit(db, replace(REQ, caller="b", namespace="DEF", subject="DEF-1"), NOW, claim)
+        commit(db, replace(REQ, key="third", subject="ABC-2"), NOW, claim)
+        marks = [
+            Watermark(*row)
+            for row in db.execute("SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq")
+        ]
+
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+
+        def plan(
+            events: Watermark | None, board: Watermark | None, limit: int = 2
+        ) -> NotificationPlan:
+            return rehearse_notifications(
+                db,
+                [checkpoint],
+                expected_manifest_sha256=pin,
+                events_ack=events,
+                board_ack=board,
+                limit=limit,
+            )
+
+        first = plan(None, None)
+        assert first.history.pinned_through == 1
+        assert first.history.observed_through == 3
+        assert first.events == tuple(marks[:2]) and first.board_refresh is None
+        assert plan(None, None) == first
+        last = plan(marks[1], None)
+        assert last.events == (marks[2],) and last.board_refresh == marks[2]
+        board_only = plan(marks[2], marks[0])
+        assert board_only.events == () and board_only.board_refresh == marks[2]
+        assert plan(None, marks[2], 3).events == tuple(marks)
+        complete = plan(marks[2], marks[2])
+        assert complete.events == () and complete.board_refresh is None
+        assert db.total_changes == 0
+        for mark in (
+            Watermark(True, "x"),
+            Watermark(0, "x"),
+            Watermark(4, "x"),
+            Watermark(3, marks[0].event_sha256),
+        ):
+            with pytest.raises(ValueError, match="watermark"):
+                plan(mark, None)
+            with pytest.raises(ValueError, match="watermark"):
+                plan(None, mark)
+        for limit in (True, 0, 101):
+            with pytest.raises(ValueError, match="limit"):
+                plan(None, None, limit)
+
+
+def test_notification_batch_requires_valid_suffix() -> None:
+    """Never return even a valid first page if a later interval fails verification."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        first = capture_dry_run(db)
+        commit(db, replace(REQ, key="next", subject="ABC-2"), NOW, claim)
+        second = replace(capture_dry_run(db, after=1), root="0" * 64)
+        with pytest.raises(ValueError, match="root mismatch"):
+            rehearse_notifications(
+                db,
+                [first, second],
+                expected_manifest_sha256=manifest_digest([first, second]),
+                events_ack=None,
+                board_ack=None,
+                limit=1,
+            )
