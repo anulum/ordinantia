@@ -1155,3 +1155,96 @@ def test_storage_wal_footprint(tmp_path: Path) -> None:
             wal = Path(str(path) + "-wal")
             assert wal.stat().st_size > 0
             assert size == path.stat().st_size + wal.stat().st_size
+
+
+def test_pressure_queue_after_transaction(tmp_path: Path) -> None:
+    """A rolled-back claim still warns, and one failed consumer cannot starve the others."""
+    from ordinantia.storage import (
+        Capacity,
+        PressureAlert,
+        PressureQueue,
+        StoragePolicy,
+        guarded_commit,
+    )
+
+    with closing(sqlite3.connect(tmp_path / "pressure.sqlite")) as db:
+        initialize(db)
+        usage = Capacity(30, 20, 100, 0)
+        calls: list[tuple[str, int]] = []
+        accepted = False
+
+        def consume(lane: str, alert: PressureAlert) -> bool:
+            assert not db.in_transaction
+            assert alert.code == "UWG_STORAGE_PRESSURE_WARN"
+            calls.append((lane, alert.observation.free_bytes))
+            if lane == "ops":
+                with pytest.raises(RuntimeError, match="already running"):
+                    queue.drain(db)
+                return True
+            if not accepted and lane == "compact":
+                raise OSError("cold store busy")
+            return accepted
+
+        queue = PressureQueue(
+            operations=lambda a: consume("ops", a),
+            compact_cold=lambda a: consume("compact", a),
+            audit_scratch=lambda a: consume("audit", a),
+        )
+        policy = StoragePolicy(5, 10, lambda conn: usage, queue.notify)
+        for free in (100, 90, 80):
+            usage = replace(usage, free_bytes=free)
+            with pytest.raises(PermissionError, match="HARD_WATERMARK"):
+                guarded_commit(db, REQ, NOW, {REQ.method: claim}, policy=policy)
+        assert calls == [] and audit(db) == {}
+        with leases.transaction(db), pytest.raises(ValueError, match="completed transaction"):
+            queue.drain(db)
+        assert queue.drain(db) == ("compact_cold", "audit_scratch")
+        assert calls == [("ops", 80), ("compact", 80), ("audit", 80)]
+        accepted = True
+        assert queue.drain(db) == queue.drain(db) == ()
+        assert calls[3:] == [("compact", 80), ("audit", 80)]
+        usage = replace(usage, free_bytes=200)
+        assert not guarded_commit(db, REQ, NOW, {REQ.method: claim}, policy=policy).replayed
+        assert len(calls) == 5
+        assert queue.drain(db) == ()
+        assert calls[5:] == [("ops", 200), ("compact", 200), ("audit", 200)]
+        accepted = False
+        queue.notify("UWG_STORAGE_PRESSURE_WARN", usage)
+        assert queue.drain(db) == ("compact_cold", "audit_scratch")
+        queue.notify("UWG_STORAGE_PRESSURE_WARN", replace(usage, free_bytes=1))
+        accepted = True
+        assert queue.drain(db) == ()
+        assert calls[-3:] == [("ops", 1), ("compact", 1), ("audit", 1)]
+
+
+def test_pressure_queue_concurrent_warning(tmp_path: Path) -> None:
+    """A second identical observation must survive acknowledgement of the first."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from ordinantia.storage import Capacity, PressureAlert, PressureQueue
+
+    started, resume = Event(), Event()
+    usage = Capacity(10, 10, 1, 0)
+
+    def slow(alert: PressureAlert) -> bool:
+        started.set()
+        assert resume.wait(timeout=5)
+        return True
+
+    queue = PressureQueue(
+        operations=slow, compact_cold=lambda a: True, audit_scratch=lambda a: True
+    )
+    queue.notify("UWG_STORAGE_PRESSURE_WARN", usage)
+
+    def run() -> tuple[str, ...]:
+        with closing(sqlite3.connect(tmp_path / "worker.sqlite")) as db:
+            return queue.drain(db)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(run)
+        assert started.wait(timeout=5)
+        queue.notify("UWG_STORAGE_PRESSURE_WARN", usage)
+        resume.set()
+        assert future.result(timeout=5) == ("operations", "compact_cold", "audit_scratch")
+    assert run() == ()

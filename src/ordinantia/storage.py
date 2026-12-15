@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 
 from .journal import Outcome, Receipt, Request, commit
 
@@ -115,3 +116,68 @@ def guarded_commit(
         return handler(conn, request)
 
     return commit(db, req, now, apply)
+
+
+@dataclass(frozen=True)
+class PressureAlert:
+    """A local request to reassess pressure, never authority to delete data."""
+
+    code: str
+    observation: Capacity
+
+
+class PressureQueue:
+    """Coalesce work for one store, retaining unacknowledged lanes in memory.
+
+    Wire notify to StoragePolicy.warn. The host calls drain after commit or
+    rollback and on retry ticks. Consumers must be idempotent and check current
+    conditions before acting. Reassess storage on startup after a crash.
+    """
+
+    def __init__(
+        self,
+        *,
+        operations: Callable[[PressureAlert], bool],
+        compact_cold: Callable[[PressureAlert], bool],
+        audit_scratch: Callable[[PressureAlert], bool],
+    ) -> None:
+        self._consumers = {
+            "operations": operations,
+            "compact_cold": compact_cold,
+            "audit_scratch": audit_scratch,
+        }
+        self._pending: dict[str, PressureAlert] = {}
+        self._lock = Lock()
+        self._worker = Lock()
+
+    def notify(self, code: str, observation: Capacity) -> None:
+        """Keep the latest observation for each lane without calling consumers."""
+        alert = PressureAlert(code, observation)
+        with self._lock:
+            self._pending = dict.fromkeys(self._consumers, alert)
+
+    def drain(self, db: sqlite3.Connection) -> tuple[str, ...]:
+        """Try each pending lane once outside the writer transaction and report retries."""
+        if db.in_transaction:
+            raise ValueError("storage maintenance requires a completed transaction")
+        if not self._worker.acquire(blocking=False):
+            raise RuntimeError("storage maintenance already running")
+        try:
+            with self._lock:
+                batch = self._pending.copy()
+            for lane, alert in batch.items():
+                self._deliver(lane, alert)
+            with self._lock:
+                return tuple(self._pending)
+        finally:
+            self._worker.release()
+
+    def _deliver(self, lane: str, alert: PressureAlert) -> None:
+        try:
+            accepted = self._consumers[lane](alert)
+        except OSError:
+            return
+        if accepted is True:
+            with self._lock:
+                if self._pending[lane] is alert:
+                    del self._pending[lane]
