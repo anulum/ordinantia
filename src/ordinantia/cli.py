@@ -151,6 +151,7 @@ def _offline_model_check(disabled_guard: str) -> tuple[int, dict[str, object]]:
 def _offline_import_scan(
     namespace: str,
     *,
+    source_root: str | None = None,
     planning_files: Sequence[str],
     untracked_files: Sequence[str],
     sqlite_db: str | None,
@@ -166,8 +167,20 @@ def _offline_import_scan(
         configured_allowed = [p for p in env_roots.split(os.pathsep) if p.strip()]
 
     try:
+        sources = [Path(p) for p in (*planning_files, *untracked_files)]
+        if sqlite_db is not None:
+            sources.append(Path(sqlite_db))
+        base = Path(source_root).resolve() if source_root is not None else None
+        if base is not None and not base.is_dir():
+            raise ValueError("import root must be a directory")
+        for path in sources:
+            if not path.is_file():
+                raise ValueError("import source unavailable")
+            if base is not None and not path.resolve().is_relative_to(base):
+                raise ValueError("import source outside selected root")
         changeset, report = import_namespace_readonly(
             namespace,
+            base_root=base,
             planning_files=[Path(p) for p in planning_files],
             untracked_todo_files=[Path(p) for p in untracked_files],
             sqlite_db_path=Path(sqlite_db) if sqlite_db else None,
@@ -475,6 +488,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     elif subcmd == "import-scan":
         code, payload = _offline_import_scan(
             str(args.namespace),
+            source_root=args.source_root,
             planning_files=list(args.planning_file or ()),
             untracked_files=list(args.untracked_todo or ()),
             sqlite_db=args.sqlite_db,
@@ -590,7 +604,10 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
     imp_cmd = sub.add_parser("import-scan", help="Run read-only D08 import and discrepancy scan.")
     imp_cmd.add_argument("--namespace", required=True, help="Target UWG namespace code.")
-    imp_cmd.add_argument("--planning-file", action="append", default=[], help="Planning Markdown.")
+    imp_cmd.add_argument("--source-root", help="Keep stable relative paths beneath this directory.")
+    imp_cmd.add_argument(
+        "--planning-file", action="append", default=[], help="Planning Markdown or task TSV."
+    )
     imp_cmd.add_argument("--untracked-todo", action="append", default=[], help="Untracked TODO.")
     imp_cmd.add_argument("--sqlite-db", default=None, help="Optional SQLite DB (read-only).")
     imp_cmd.add_argument(

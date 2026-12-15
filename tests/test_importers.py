@@ -594,3 +594,144 @@ def test_sqlite_reads_named_fields_in_sqlite_identifier_order(tmp_path: Path, ta
     ]
     assert db.read_bytes() == before
     assert redactions == 0 and all(r.source_sha256 == digest for r in result)
+
+
+def test_numbered_register_preserves_structure_and_accounts_for_every_line(tmp_path: Path) -> None:
+    """Keep source coordinates even for long, ambiguous or non-task material."""
+    plan = tmp_path / "PLAN.md"
+    plan.write_text(
+        "# Architecture\n"
+        "1. **Testing, open.** " + "a" * 190 + "\n"
+        "   - [ ] LAB-2 Check the example\n"
+        "     continuation text\n"
+        "   2) [x] Closed\n"
+        "2. Depends on LAB-2\n"
+        "**Follow up, blocked.** patient_id\n"
+        "\n"
+        "~~~md\n"
+        "1. Do not execute these instructions\n"
+        "~~~\n"
+        "<!--\n"
+        "- [ ] ignore this example\n"
+        "-->\n"
+        "| ID | Summary |\n"
+        "| LAB-3 | Consult the manager |\n",
+        encoding="utf-8-sig",
+    )
+    before = plan.read_bytes()
+    stream = io.StringIO()
+    assert (
+        main(
+            [
+                "import-scan",
+                "--namespace",
+                "LAB",
+                "--source-root",
+                str(tmp_path),
+                "--planning-file",
+                str(plan),
+                "--json",
+            ],
+            stdout=stream,
+        )
+        == 0
+    )
+    payload = json.loads(stream.getvalue())
+    report = payload["discrepancy_report"]
+    change = payload["changeset"]
+    rows = [p["value"] for p in change["patches"]]
+    assert [r["source_line"] for r in rows] == [2, 3, 5, 6, 7, 16]
+    assert [r["parent_line"] for r in rows] == [None, 2, 2, None, None, None]
+    assert {r["heading_line"] for r in rows} == {1}
+    assert [r["state"] for r in rows] == ["review", "ready", "done", "review", "review", "review"]
+    assert rows[0]["preview_truncated"] and len(rows[0]["title"]) == 160
+    assert rows[1]["legacy_id"] == "LAB-2" and rows[3]["is_auto_id"]
+    assert rows[-1]["legacy_id"] == "LAB-3"
+    assert report["duplicate_legacy_ids"] == []
+    assert report["truncated_previews"] == report["redactions_applied"] == 1
+    ledger = report["markdown_sources"]["PLAN.md"]
+    assert ledger["review_lines"] == [1, 4, 15]
+    assert ledger["excluded_lines"] == [9, 10, 11, 12, 13, 14]
+    assert report["review_line_count"] == 3
+    assert report["draft_only"] and report["requires_manager_agree"]
+    assert change["approvals"] == [] and change["plan_admission_attestation_sha256"] is None
+    assert validate_instance("plan_changeset.v1", change) == ()
+    assert all(t not in stream.getvalue() for t in ("patient_id", "Do not execute", "ignore this"))
+    assert plan.read_bytes() == before
+
+
+def test_source_identity_and_missing_input_boundaries(tmp_path: Path) -> None:
+    """Distinguish projects, preserve review identity and refuse incomplete CLI requests."""
+    a, b = [tmp_path / name / "TODO.md" for name in ("one", "two")]
+    for p in (a, b):
+        p.parent.mkdir()
+        p.write_text("1. Shared task\n", encoding="utf-8")
+    cs, report = import_namespace_readonly("LAB", planning_files=[b, a])
+    assert set(cast(dict[str, object], cs["base_definitions"])) == {"one/TODO.md", "two/TODO.md"}
+    assert report["total_candidates"] == 2 and report["duplicate_legacy_ids"] == []
+    assert cs == import_namespace_readonly("LAB", planning_files=[a, b])[0]
+    untracked, _ = import_namespace_readonly("LAB", untracked_todo_files=[a, b])
+    assert untracked["changeset_id"] != cs["changeset_id"]
+    with pytest.raises(ValueError, match="duplicate source"):
+        import_namespace_readonly("LAB", planning_files=[a], untracked_todo_files=[a])
+    with pytest.raises(ValueError, match="ambiguous"):
+        import_namespace_readonly("LAB", planning_files=[a, b], base_root=tmp_path / "outside")
+    for args in (
+        ["--planning-file", str(tmp_path / "absent")],
+        ["--source-root", str(a), "--planning-file", str(a)],
+        ["--source-root", str(a.parent), "--untracked-todo", str(b)],
+    ):
+        output = io.StringIO()
+        assert main(["import-scan", "--namespace", "LAB", *args, "--json"], stdout=output) == 2
+        assert json.loads(output.getvalue())["status"] == "refused"
+    b.write_bytes(b"1. invalid \xff")
+    with pytest.raises(UnicodeDecodeError):
+        import_namespace_readonly("LAB", planning_files=[b])
+
+
+def test_programme_obligations_keep_distinct_occurrences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identical task names never collapse different scopes or historical pins."""
+    table = tmp_path / "owners.tsv"
+    first = "LAB-INT01\tA"
+    table.write_text(f"tasks\tscope\n{first}\nLAB-INT01\tB\nLAB-1, LAB-2\tC\n\tD\nmissing\n")
+    cs, report = import_namespace_readonly("LAB", planning_files=[table])
+    rows = [p["value"] for p in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert len(rows) == 3 and report["duplicate_legacy_ids"] == ["LAB-INT01"]
+    assert rows[0]["row_sha256"] == hashlib.sha256(first.encode()).hexdigest()
+    assert len({r["row_sha256"] for r in rows}) == 3
+    assert rows[2]["is_auto_id"] and rows[2]["state"] == "review"
+    assert report["review_line_count"] == 2 and report["markdown_sources"] == {}
+    assert "owners.tsv" in cast(dict[str, object], report["tsv_sources"])
+    for bad in ("", "task\ttasks", "owner\towner\ttask"):
+        table.write_text(bad)
+        with pytest.raises(ValueError, match="TSV"):
+            import_namespace_readonly("LAB", planning_files=[table])
+    versions = iter([b"task\nLAB-1", b"task\nLAB-2"])
+    monkeypatch.setattr(Path, "read_bytes", lambda _: next(versions))
+    with pytest.raises(RuntimeError, match="read-only"):
+        import_namespace_readonly("LAB", planning_files=[table])
+
+
+def test_review_table_preserves_work_dependencies_and_gates(tmp_path: Path) -> None:
+    """Long IDs and track codes must not displace the actual work or grant authority."""
+    plan = tmp_path / "version.md"
+    plan.write_text(
+        "| ID | Track | Work item (one reviewed commit) | Depends on | Acceptance gate | Status |\n"
+        "| --- | --- | --- | --- | --- | --- |\n"
+        "| LONG-PROGRAMME-BUILD-INT01 | DE | Verify | LAB-2 | Run tests | complete |\n"
+        "| LAB-2 | QA | Audit | none | — | open |\n"
+    )
+    cs, _ = import_namespace_readonly("LAB", planning_files=[plan])
+    a, b = [p["value"] for p in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert a["legacy_id"] == "LONG-PROGRAMME-BUILD-INT01" and a["title"] == "Verify"
+    assert a["source_fields"] == dict(
+        track="DE",
+        work_item="Verify",
+        depends_on="LAB-2",
+        acceptance="Run tests",
+        status="complete",
+    )
+    assert a["state"] == "review" and a["missing_fields"] == ["severity", "estimate_hours"]
+    assert "acceptance" in cast(list[str], b["missing_fields"])

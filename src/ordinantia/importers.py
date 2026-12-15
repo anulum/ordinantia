@@ -18,7 +18,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, cast
 from urllib.parse import quote
@@ -26,11 +26,10 @@ from urllib.parse import quote
 from ordinantia.jcs import jcs_sha256
 from ordinantia.schema_validation import validate_instance
 
-_CHECKBOX_RE: Final = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]\s+(?P<text>.+?)\s*$")
 _TABLE_ITEM_RE: Final = re.compile(
-    r"^\|\s*(?P<legacy>[A-Z][A-Z0-9_-]{1,20})\s*\|\s*(?P<title>[^|]{3,160})\|"
+    r"^\|\s*(?P<legacy>[A-Z][A-Z0-9_-]{1,20})\s*\|\s*(?P<title>[^|]{3,})\|"
 )
-_LEGACY_ID_RE: Final = re.compile(r"\b([A-Z]{2,10}-[0-9]{1,5})\b")
+_LEGACY_ID_RE: Final = re.compile(r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z]*[0-9]+)(?![\w-])")
 _SECRET_RE: Final = re.compile(
     r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|BEGIN\s+PRIVATE\s+KEY)"
 )
@@ -76,7 +75,7 @@ def _system_temp_roots() -> tuple[Path, ...]:
 
 @dataclass(frozen=True)
 class ImportedCandidate:
-    """One read-only candidate work item extracted from a Markdown or SQLite source."""
+    """One read-only candidate work item extracted from a Markdown, TSV or SQLite source."""
 
     legacy_id: str
     title: str
@@ -86,6 +85,13 @@ class ImportedCandidate:
     tracked: bool
     is_auto_id: bool
     missing_fields: tuple[str, ...]
+    source_line: int | None = None
+    parent_line: int | None = None
+    heading_line: int | None = None
+    source_kind: str = "sqlite"
+    preview_truncated: bool = False
+    row_sha256: str | None = None
+    source_fields: dict[str, str] | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialise candidate metadata to a JSON-compatible dictionary."""
@@ -98,6 +104,13 @@ class ImportedCandidate:
             "tracked": self.tracked,
             "is_auto_id": self.is_auto_id,
             "missing_fields": list(self.missing_fields),
+            "source_line": self.source_line,
+            "parent_line": self.parent_line,
+            "heading_line": self.heading_line,
+            "source_kind": self.source_kind,
+            "preview_truncated": self.preview_truncated,
+            "row_sha256": self.row_sha256,
+            "source_fields": self.source_fields,
         }
 
 
@@ -283,71 +296,222 @@ def open_readonly_sqlite(
             conn.close()
 
 
-def scan_markdown_file_readonly(
-    path: Path,
-    *,
-    display_path: str,
-    tracked: bool,
-) -> tuple[list[ImportedCandidate], str, int]:
-    """Extract candidate work items from one Markdown planning/TODO file without modifying it."""
-    raw_before = path.read_bytes()
-    digest_before = hashlib.sha256(raw_before).hexdigest()
-    path_tag = hashlib.sha256(display_path.encode("utf-8")).hexdigest()[:8].upper()
-    text = raw_before.decode("utf-8", errors="replace")
-    candidates: list[ImportedCandidate] = []
-    redactions = 0
-    auto_idx = 0
-    for line in text.splitlines():
-        m_chk = _CHECKBOX_RE.match(line)
-        if m_chk is not None:
-            auto_idx += 1
-            raw_title = m_chk.group("text").strip()
-            clean_title, n_red = redact_sensitive_text(raw_title)
-            redactions += n_red
-            leg_match = _LEGACY_ID_RE.search(clean_title)
-            if leg_match:
-                legacy_id = leg_match.group(1)
-                is_auto = False
-            else:
-                legacy_id = f"MD-{path_tag}-{auto_idx:04d}"
-                is_auto = True
-            state = "done" if m_chk.group("mark").lower() == "x" else "ready"
-            candidates.append(
-                ImportedCandidate(
-                    legacy_id=legacy_id,
-                    title=clean_title[:160],
-                    state=state,
-                    source_path=display_path,
-                    source_sha256=digest_before,
-                    tracked=tracked,
-                    is_auto_id=is_auto,
-                    missing_fields=("severity", "estimate_hours", "acceptance"),
-                )
-            )
+_LIST_RE = re.compile(r"^(?P<indent>[ \t]*)(?:[-*+]|[0-9]{1,9}[.)])\s+(?P<body>\S.*)$")
+_CHECK_RE = re.compile(r"^\[([ xX])\]\s+(\S.*)$")
+_LABEL_RE = re.compile(r"^\*\*[^*]+,\s*(?:open|blocked|proposed|pending)\b", re.I)
+_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
+_HEADERS = {"ID", "ITEM", "DRAFT", "STATUS", "RULE", "CODE", "NAME"}
+
+
+def _markdown_row(line: str) -> tuple[str, str, str] | None:
+    table = _TABLE_ITEM_RE.match(line)
+    if table and table["legacy"] not in _HEADERS:
+        return "table", table["legacy"], table["title"].strip()
+    item = _LIST_RE.match(line)
+    if item:
+        body = item["body"]
+        check = _CHECK_RE.match(body)
+        if check:
+            return "checkbox", "done" if check[1].lower() == "x" else "ready", check[2]
+        return "list", "review", body
+    if _LABEL_RE.match(line):
+        return "label", "review", line
+    return None
+
+
+def _markdown_lines(text: str) -> Iterator[tuple[int, str, bool]]:
+    # Fenced examples and HTML comments remain visible in the line ledger only.
+    fence = ""
+    comment = False
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
             continue
-        m_tbl = _TABLE_ITEM_RE.match(line)
-        if m_tbl is not None:
-            raw_leg = m_tbl.group("legacy").strip()
-            if raw_leg.lower() in {"id", "item", "draft", "status", "rule", "code", "name"}:
-                continue
-            clean_title, n_red = redact_sensitive_text(m_tbl.group("title").strip())
-            redactions += n_red
-            candidates.append(
-                ImportedCandidate(
-                    legacy_id=raw_leg,
-                    title=clean_title[:160],
-                    state="ready",
-                    source_path=display_path,
-                    source_sha256=digest_before,
-                    tracked=tracked,
-                    is_auto_id=False,
-                    missing_fields=("severity", "estimate_hours", "acceptance"),
-                )
+        if fence:
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = ""
+        elif comment or "<!--" in stripped:
+            comment = "-->" not in stripped.rsplit("<!--", 1)[-1]
+        elif match := _FENCE_RE.match(stripped):
+            fence = match[1]
+        else:
+            yield number, line.rstrip(), False
+            continue
+        yield number, line, True
+
+
+def _scan_tsv(
+    path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
+) -> tuple[list[ImportedCandidate], str, int]:
+    """Keep each physical obligation separate, including plural task cells."""
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    lines = raw.decode("utf-8-sig").splitlines()
+    header = [name.strip().lower() for name in lines[0].split("\t")] if lines else []
+    keys = [i for i, name in enumerate(header) if name in {"task", "tasks"}]
+    if len(keys) != 1 or len(set(header)) != len(header):
+        raise ValueError("TSV requires unique headers and one task or tasks column")
+    candidates = []
+    pending = []
+    redactions = 0
+    for number, line in enumerate(lines[1:], 2):
+        cells = line.split("\t")
+        if len(cells) != len(header) or not cells[keys[0]].strip():
+            pending.append(number)
+            continue
+        clean, count = redact_sensitive_text(cells[keys[0]].strip())
+        redactions += count
+        explicit = re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", clean)
+        candidates.append(
+            ImportedCandidate(
+                legacy_id=clean if explicit else f"ROW-{digest[:12]}-{number}",
+                is_auto_id=not explicit,
+                title=clean[:160],
+                preview_truncated=len(clean) > 160,
+                state="review",
+                source_path=display_path,
+                source_line=number,
+                source_kind="tsv",
+                source_sha256=digest,
+                tracked=tracked,
+                row_sha256=hashlib.sha256(line.encode()).hexdigest(),
+                missing_fields=("severity", "estimate_hours", "acceptance"),
             )
-    digest_after = hashlib.sha256(path.read_bytes()).hexdigest()
-    if digest_after != digest_before:
+        )
+    if path.read_bytes() != raw:
         raise RuntimeError(f"read-only invariant broken for {display_path}")
-    return candidates, digest_before, redactions
+    ledger[display_path] = {
+        "source_sha256": digest,
+        "tracked": tracked,
+        "task_column": header[keys[0]],
+        "candidate_count": len(candidates),
+        "review_lines": pending,
+        "header_line": 1,
+    }
+    return candidates, digest, redactions
+
+
+def _work_tables(text: str) -> dict[int, tuple[str, dict[str, str], int]]:
+    """Bind reviewed-commit rows to their header, never infer a gate from cell position alone."""
+    tables = {}
+    active = False
+    for number, line, skip in _markdown_lines(text):
+        if skip or not line.startswith("|"):
+            active = False
+            continue
+        cells = [part.strip() for part in re.split(r"(?<!\\)\|", line.strip("|"))]
+        if cells[0].lower() == "id":
+            labels = [cell.lower().split(" (")[0] for cell in cells]
+            active = labels == [
+                "id",
+                "track",
+                "work item",
+                "depends on",
+                "acceptance gate",
+                "status",
+            ]
+        elif active and len(cells) == 6 and re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", cells[0]):
+            fields = {}
+            count = 0
+            for key, value in zip(
+                ("track", "work_item", "depends_on", "acceptance", "status"), cells[1:], strict=True
+            ):
+                fields[key], n = redact_sensitive_text(value)
+                count += n
+            tables[number] = (cells[0], fields, count)
+    return tables
+
+
+def _scan_plan(
+    path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
+) -> tuple[list[ImportedCandidate], str, int]:
+    if path.suffix.lower() == ".tsv":
+        return _scan_tsv(path, display_path, tracked, ledger)
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    tag = hashlib.sha256(display_path.encode()).hexdigest()[:8].upper()
+    candidates: list[ImportedCandidate] = []
+    pending: list[int] = []
+    excluded: list[int] = []
+    parents: list[tuple[int, int]] = []
+    heading = None
+    redactions = checkbox_index = 0
+    text = raw.decode("utf-8-sig")
+    hashes = {
+        str(i): hashlib.sha256(row.encode()).hexdigest()
+        for i, row in enumerate(text.splitlines(), 1)
+        if row.strip()
+    }
+    tables = _work_tables(text)
+    for number, line, skip in _markdown_lines(text):
+        if skip:
+            excluded.append(number)
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        indent = len(line[:indent].expandtabs(4))
+        while parents and parents[-1][0] >= indent:
+            parents.pop()
+        fields = None
+        missing = ["severity", "estimate_hours", "acceptance"]
+        if number in tables:
+            item_id, fields, n = tables[number]
+            redactions += n
+            row: tuple[str, str, str] | None = ("table", item_id, fields["work_item"])
+            if fields["acceptance"] not in {"", "-", "—"}:
+                missing.remove("acceptance")
+        else:
+            row = _markdown_row(line)
+        if row is None:
+            if line.lstrip().startswith("#"):
+                heading = number
+                parents.clear()
+            pending.append(number)
+            continue
+        kind, marker, body = row
+        clean, count = redact_sensitive_text(body)
+        redactions += count
+        checkbox_index += int(kind == "checkbox")
+        legacy = _LEGACY_ID_RE.match(clean.lstrip("*` "))
+        explicit = marker if kind == "table" else (legacy[1] if legacy else None)
+        auto = f"MD-{tag}-{checkbox_index:04d}" if kind == "checkbox" else f"ROW-{tag}-{number}"
+        candidates.append(
+            ImportedCandidate(
+                legacy_id=explicit or auto,
+                title=clean[:160],
+                state="review" if kind == "table" else marker,
+                source_path=display_path,
+                source_sha256=digest,
+                tracked=tracked,
+                is_auto_id=explicit is None,
+                missing_fields=tuple(missing),
+                source_fields=fields,
+                source_line=number,
+                row_sha256=hashes[str(number)],
+                parent_line=parents[-1][1] if parents else None,
+                heading_line=heading,
+                source_kind=kind,
+                preview_truncated=len(clean) > 160,
+            )
+        )
+        parents.append((indent, number))
+    if path.read_bytes() != raw:
+        raise RuntimeError(f"read-only invariant broken for {display_path}")
+    ledger[display_path] = {
+        "candidate_count": len(candidates),
+        "review_lines": pending,
+        "excluded_lines": excluded,
+        "row_sha256": hashes,
+        "source_sha256": digest,
+        "tracked": tracked,
+    }
+    return candidates, digest, redactions
+
+
+def scan_markdown_file_readonly(
+    path: Path, *, display_path: str, tracked: bool
+) -> tuple[list[ImportedCandidate], str, int]:
+    """Extract proposals with one-based source coordinates without modifying the plan."""
+    return _scan_plan(path, display_path, tracked, {})
 
 
 def scan_sqlite_tasks_readonly(
@@ -416,6 +580,24 @@ def scan_sqlite_tasks_readonly(
     return candidates, digest, redactions
 
 
+def _source_names(paths: Sequence[Path], base_root: Path | None) -> dict[Path, str]:
+    resolved = [path.resolve() for path in paths]
+    if len(set(resolved)) != len(paths):
+        raise ValueError("duplicate source path in import")
+    root = base_root
+    if root is None and resolved:
+        root = Path(os.path.commonpath([p.parent for p in resolved]))
+    names: dict[Path, str] = {}
+    for path, real in zip(paths, resolved, strict=True):
+        if root is not None and real.is_relative_to(root.resolve()):
+            names[path] = real.relative_to(root.resolve()).as_posix()
+        else:
+            names[path] = path.name
+    if len(set(names.values())) != len(paths):
+        raise ValueError("ambiguous source names outside import root")
+    return names
+
+
 def import_namespace_readonly(
     namespace: str,
     *,
@@ -437,26 +619,25 @@ def import_namespace_readonly(
     untracked_inventory: list[dict[str, object]] = []
     redactions_total = 0
 
-    def _rel(p: Path) -> str:
-        if base_root is not None:
-            try:
-                return p.resolve().relative_to(base_root.resolve()).as_posix()
-            except ValueError:
-                return p.name
-        return p.name
+    ledger: dict[str, object] = {}
+    sources = [*planning_files, *untracked_todo_files]
+    if sqlite_db_path is not None:
+        sources.append(sqlite_db_path)
+    names = _source_names(sources, base_root)
+    missing = sorted(names[p] for p in sources if not p.is_file())
 
     for p in sorted(planning_files):
         if p.is_file():
-            rel = _rel(p)
-            items, sha, n_red = scan_markdown_file_readonly(p, display_path=rel, tracked=True)
+            rel = names[p]
+            items, sha, n_red = _scan_plan(p, rel, True, ledger)
             all_candidates.extend(items)
             base_definitions[rel] = sha
             redactions_total += n_red
 
     for p in sorted(untracked_todo_files):
         if p.is_file():
-            rel = _rel(p)
-            items, sha, n_red = scan_markdown_file_readonly(p, display_path=rel, tracked=False)
+            rel = names[p]
+            items, sha, n_red = _scan_plan(p, rel, False, ledger)
             all_candidates.extend(items)
             base_definitions[rel] = sha
             redactions_total += n_red
@@ -488,25 +669,27 @@ def import_namespace_readonly(
             fs_type_getter=fs_type_getter,
         )
         sqlite_ids = {c.legacy_id for c in db_items}
-        all_candidates.extend(db_items)
-        base_definitions[_rel(sqlite_db_path)] = db_sha
+        all_candidates.extend(replace(c, source_path=names[sqlite_db_path]) for c in db_items)
+        base_definitions[names[sqlite_db_path]] = db_sha
         redactions_total += n_red
 
-    # Only report genuine explicit legacy-ID collisions (path-scoped auto IDs never collide)
-    seen_explicit: set[str] = set()
+    # Never merge colliding rows. The source coordinates distinguish proposals.
+    seen_ids: set[str] = set()
     duplicate_legacy_ids: list[str] = []
     for cand in all_candidates:
-        if cand.is_auto_id:
-            continue
-        if cand.legacy_id in seen_explicit and cand.legacy_id not in duplicate_legacy_ids:
+        if cand.legacy_id in seen_ids and cand.legacy_id not in duplicate_legacy_ids:
             duplicate_legacy_ids.append(cand.legacy_id)
-        seen_explicit.add(cand.legacy_id)
+        seen_ids.add(cand.legacy_id)
 
+    tsv = {k: v for k, v in ledger.items() if k.lower().endswith(".tsv")}
+    markdown = {k: v for k, v in ledger.items() if k not in tsv}
     lock_seed = jcs_sha256(
         {
             "namespace": namespace,
             "base_definitions": base_definitions,
-            "candidate_count": len(all_candidates),
+            "candidates": [c.to_dict() for c in all_candidates],
+            "missing_sources": missing,
+            "markdown_sources": ledger,
         }
     )
     patches: list[dict[str, object]] = [
@@ -549,6 +732,15 @@ def import_namespace_readonly(
         "requires_manager_agree": True,
         "zero_automatic_deletion": True,
         "total_candidates": len(all_candidates),
+        "markdown_sources": markdown,
+        "tsv_sources": tsv,
+        "missing_sources": missing,
+        "draft_only": True,
+        "review_line_count": sum(
+            len(cast(list[int], cast(dict[str, object], entry)["review_lines"]))
+            for entry in ledger.values()
+        ),
+        "truncated_previews": sum(c.preview_truncated for c in all_candidates),
         "tracked_source_files": len(base_definitions) - len(untracked_inventory),
         "untracked_todo_files": untracked_inventory,
         "duplicate_legacy_ids": sorted(duplicate_legacy_ids),
@@ -571,6 +763,9 @@ def render_discrepancy_markdown(report: dict[str, object]) -> str:
         f"- **Draft Change-Set ID:** `{report['changeset_id']}`",
         f"- **Manager Approval Required (`AGREE`):** `{report['requires_manager_agree']}`",
         f"- **Zero Automatic Deletion:** `{report['zero_automatic_deletion']}`",
+        f"- **Non-candidate lines to review:** `{report['review_line_count']}`",
+        f"- **Missing sources:** `{len(cast(list[str], report['missing_sources']))}`",
+        f"- **Truncated previews:** `{report['truncated_previews']}`",
         f"- **Total Discovered Candidates:** `{report['total_candidates']}`",
         f"- **Missing Triage Fields (`severity`/`estimate_hours`/`acceptance`):** "
         f"`{report['missing_required_fields_count']}`",

@@ -23,7 +23,7 @@ CEILINGS = {
     "src/ordinantia/generators.py:render_readme_standards_section": 11,
     "src/ordinantia/generators.py:_render_p12_markdown_for_locale": 14,
     "src/ordinantia/generators.py:generate_p12_profile_aggregate": 18,
-    "src/ordinantia/importers.py:import_namespace_readonly": 15,
+    "src/ordinantia/importers.py:import_namespace_readonly": 12,
     "src/ordinantia/jcs.py:canonicalise_jcs": 11,
     "src/ordinantia/model_check.py:check_invariants": 13,
     "src/ordinantia/model_check.py:_next_transitions": 29,

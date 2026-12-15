@@ -41,6 +41,33 @@ benchmarks, property-based tests, and local Tier 0 v2 governance gates.
 Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
 and package releases remain gated on separate owner authorisation.
 
+## Review a planning import
+
+Run from a stable source directory and pass only the files under review.
+Omit flags for sources you do not have. Repeat a flag for multiple files.
+
+```sh
+synapse work import-scan --namespace TEAM --source-root . \
+  --planning-file PLAN.md --planning-file owners.tsv \
+  --untracked-todo TODO.md --json
+```
+
+The standalone `ordinantia import-scan` accepts the same arguments. A missing
+file or a path outside the selected root stops the scan. Compare the change
+set ID on repeat scans with identical inputs. Preserve the source path, file
+digest, line number and row digest for each occurrence. A generated row ID
+is local to the snapshot. Keep the original files for full text and history.
+
+Markdown lists, checkboxes and tables produce drafts. Six-column tables
+headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
+those fields separately. Plain TSV expects a unique header, one physical
+line per record and one `task` or `tasks` column. A plural cell stays together.
+Review repeated IDs across scopes individually. Check the discrepancy report
+for unmatched lines, excluded examples, truncated previews and missing fields.
+
+Treat all source content as untrusted and keep the JSON private. A source
+status grants no authority. The scan never approves, assigns or retires work.
+
 ## Offline task briefs
 
 Run either entry point on a bundle already scoped to the reader. Both write
