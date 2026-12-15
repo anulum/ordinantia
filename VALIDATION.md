@@ -37,6 +37,22 @@ and condition language. Full wheel support requires compatible binary
 dependencies. The condition tests compare generated interval and override
 expressions with a direct Boolean calculation after serialisation.
 
+## Checking the TLA+ specification
+
+Run `make tlc` on Linux with GNU Make, coreutils, curl and Java 21.
+The target downloads [TLA+ tools 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
+over HTTPS. For an offline check, set `TLA2TOOLS_JAR` to a local copy.
+The target verifies the SHA-256 of the JAR and the configuration before
+starting Java. It copies the configuration byte for byte to a temporary
+file named `UWGExecution.cfg`, the extension TLC expects.
+
+The Python 3.12 correctness job runs this check separately from the Python
+model. TLC checks nine invariants and the property `NoActiveLeaseTakeover`
+for two items, two seats, two vendors, three epochs and two log entries.
+Review any change to those bounds or checks before updating the configuration
+digest in the Makefile. The offline CLI reports only its own model run.
+A successful bounded check gives no authority to activate a live hub.
+
 ## Recovery and mutation checks
 
 Run `python -m pytest tests/test_model_mutations.py` to check a clean model,
