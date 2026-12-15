@@ -1313,3 +1313,84 @@ def test_monitor_restart_and_idle_recovery(tmp_path: Path) -> None:
         assert monitor.poll().pending == ()
         assert calls[12:] == ["ops"]
         assert audit(db) == {}
+
+
+def test_monitored_writer_lifecycle(tmp_path: Path) -> None:
+    """A real event loop checks idle pressure, flushes refusals and stops on close."""
+    import asyncio
+
+    from ordinantia.storage import Capacity, PressureAlert, PressureQueue, StorageMonitor
+    from ordinantia.writer import JournalWriter
+
+    async def exercise(db: sqlite3.Connection) -> None:
+        usage = Capacity(10, 10, 500, 0)
+        sampled = asyncio.Event()
+        samples: list[int] = []
+        notices: list[int] = []
+        broken = False
+
+        def sample(conn: sqlite3.Connection) -> Capacity:
+            assert conn is db
+            samples.append(usage.free_bytes)
+            if not conn.in_transaction:
+                sampled.set()
+            if broken:
+                raise OSError("sample failed")
+            return usage
+
+        def notify(alert: PressureAlert) -> bool:
+            notices.append(alert.observation.free_bytes)
+            return True
+
+        queue = PressureQueue(
+            operations=notify,
+            compact_cold=lambda _: True,
+            audit_scratch=lambda _: True,
+        )
+        monitor = StorageMonitor(
+            db, peak_bytes_per_second=1, autonomy_seconds=1, sample=sample, queue=queue
+        )
+        handlers = {REQ.method: claim}
+        with pytest.raises(ValueError, match="interval"):
+            JournalWriter(handlers, monitor, 0)
+        writer = JournalWriter(handlers, monitor, 10)
+        handlers.clear()
+        with pytest.raises(RuntimeError, match="inactive"):
+            writer.write(REQ, NOW)
+        with writer.running():
+            with pytest.raises(RuntimeError, match="already used"), writer.running():
+                pytest.fail("nested writer")
+            sampled.clear()
+            usage = replace(usage, free_bytes=40)
+            await asyncio.wait_for(sampled.wait(), timeout=5)
+            assert (writer.report.level, notices) == ("critical", [40])
+            usage = replace(usage, free_bytes=500)
+            receipt = writer.write(REQ, NOW)
+            assert not receipt.replayed
+            broken = True
+            assert writer.write(REQ, NOW) == replace(receipt, replayed=True)
+            await asyncio.sleep(0)
+            error = writer.sample_error
+            assert error == "OSError"
+            other = replace(REQ, key="second", subject="ABC-2")
+            with pytest.raises(OSError, match="sample failed"):
+                writer.write(other, NOW)
+            broken = False
+            await asyncio.sleep(0)
+            assert (writer.sample_error, writer.report.level) == (None, "normal")
+            usage = replace(usage, free_bytes=0)
+            with pytest.raises(PermissionError, match="HARD_WATERMARK"):
+                writer.write(other, NOW)
+            assert notices == [40]
+        assert notices == [40, 0]
+        with pytest.raises(RuntimeError, match="inactive"):
+            writer.write(other, NOW)
+        before = len(samples)
+        await asyncio.sleep(0.03)
+        assert len(samples) == before
+        with JournalWriter({}, monitor, 1000).running():
+            assert len(list(journal.verified_digests(db))) == 1
+
+    with closing(sqlite3.connect(tmp_path / "monitored.sqlite")) as db:
+        initialize(db)
+        asyncio.run(exercise(db))

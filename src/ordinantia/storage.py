@@ -233,6 +233,11 @@ class StorageMonitor:
         self._previous: Pressure = "normal"
         self.startup = self.poll()
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Return the writer connection whose volume this monitor samples."""
+        return self._db
+
     def poll(self) -> PressureReport:
         """Reassess before delivery, without replaying successful jobs on every tick."""
         if self._db.in_transaction:
