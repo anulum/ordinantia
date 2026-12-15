@@ -118,6 +118,23 @@ for unmatched lines, excluded examples, truncated previews and missing fields.
 Treat all source content as untrusted and keep the JSON private. A source
 status grants no authority. The scan never approves, assigns or retires work.
 
+## Check a draft definition
+
+Run `ordinantia definition-digest --file item.json` or
+`synapse work definition-digest --file item.json` on one local
+`work_item.v1` object. The file stays unchanged. Every required field
+except the digest must be present, including `requires.estimate_hours`.
+Keep incomplete proposals pending until the estimate has a documented basis.
+
+The proposed offline projection removes only the top-level
+`definition_sha256`, encodes the remaining object as RFC 8785 canonical
+UTF-8 JSON without a trailing newline and hashes those bytes with SHA-256.
+Array order and nested fields are significant. A supplied digest must match.
+Use `--expect-sha256 HEX` to compare with an independently reviewed pin.
+An invalid record or mismatch exits with code 4 without printing task text.
+The receipt checks schema and identity only. Bundle validation, approval
+and live admission remain separate.
+
 ## Offline task briefs
 
 Run either entry point on a bundle already scoped to the reader. Both write

@@ -440,11 +440,22 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
-    from ordinantia.context import brief, intake, intake_events, read_record, receive
+    from ordinantia.context import (
+        brief,
+        definition_receipt,
+        intake,
+        intake_events,
+        read_record,
+        receive,
+    )
     from ordinantia.jcs import canonicalise_jcs
     from ordinantia.obligations import queue_projection
 
     try:
+        if args.work_command == "definition-digest":
+            result = definition_receipt(args.file, expected=args.expect_sha256)
+            stream.write(canonicalise_jcs(result) + "\n")
+            return 0
         if args.work_command == "receive":
             received = receive(
                 args.file if args.file is not None else sys.stdin.buffer,
@@ -518,7 +529,15 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
         code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
-    elif subcmd in {"why", "brief", "follow-up", "intake", "intake-events", "receive"}:
+    elif subcmd in {
+        "definition-digest",
+        "why",
+        "brief",
+        "follow-up",
+        "intake",
+        "intake-events",
+        "receive",
+    }:
         return _project(args, stream)
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
@@ -619,6 +638,15 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     intake_cmd.add_argument("--instruction-file", type=Path)
     intake_cmd.add_argument("--instruction-sha256")
     intake_cmd.add_argument("--json", action="store_true", default=True)
+
+    digest_cmd = sub.add_parser(
+        "definition-digest", help="Calculate or verify a draft work_item.v1 digest offline."
+    )
+    digest_cmd.add_argument("--file", type=Path, required=True)
+    digest_cmd.add_argument(
+        "--expect-sha256", help="Require an independently reviewed definition digest."
+    )
+    digest_cmd.add_argument("--json", action="store_true", default=True)
 
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
     brief_cmd.add_argument("item_id")

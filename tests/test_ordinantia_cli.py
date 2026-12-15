@@ -121,3 +121,42 @@ def test_registry_cli_sources_and_refusals(tmp_path: Path, monkeypatch: pytest.M
     assert json.loads(out.getvalue())["issues"] == []
     monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(SYNTHETIC_REGISTRY_DIR))
     assert main(command) == 0
+
+
+def test_definition_digest_round_trip(tmp_path: Path) -> None:
+    """Preserve every schema field except the digest itself and refuse stale pins."""
+    item = json.loads((Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes())
+    del item["definition_sha256"]
+    path = tmp_path / "private-item.json"
+    args = ["definition-digest", "--file", str(path)]
+    pin = "fa4eb035af007b5869787e97eb269182e19b3fb57556d44fdb04e9245ae63969"
+    path.write_text(json.dumps(item))
+    original = path.read_bytes()
+    output = io.StringIO()
+    assert main(args, stdout=output) == 0
+    receipt = json.loads(output.getvalue())
+    assert receipt["draft_only"] and receipt["definition_sha256"] == pin
+    assert not receipt["embedded_checked"] and not receipt["expected_checked"]
+    assert path.read_bytes() == original and item["title"] not in output.getvalue()
+    item["definition_sha256"] = pin
+    item["requires"]["estimate_hours"] = 2
+    path.write_text(json.dumps(dict(reversed(item.items())), indent=4))
+    output = io.StringIO()
+    assert main([*args, "--expect-sha256", pin], stdout=output) == 0
+    checked = json.loads(output.getvalue())
+    assert checked["embedded_checked"] and checked["expected_checked"]
+    assert main([*args, "--expect-sha256", "0" * 64], stdout=io.StringIO()) == 4
+    for field in ("outcome", "edges", "acceptance"):
+        path.write_text(json.dumps({**item, field: "changed" if field == "outcome" else []}))
+        assert main(args, stdout=io.StringIO()) == 4
+    del item["definition_sha256"]
+    del item["requires"]["estimate_hours"]
+    for raw in (json.dumps(item), '{"outcome":"private","outcome":"other"}'):
+        path.write_text(raw)
+        output = io.StringIO()
+        assert main(args, stdout=output) == 4
+        assert json.loads(output.getvalue()) == {
+            "command": "definition-digest",
+            "mode": "offline",
+            "status": "invalid_input",
+        }

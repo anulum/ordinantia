@@ -167,6 +167,28 @@ def _decode_record(text: str) -> Record:
     return cast(Record, raw)
 
 
+def definition_receipt(path: Path, *, expected: str | None = None) -> Record:
+    """Check a work_item.v1 candidate against the offline JCS projection."""
+    item = _decode_record(_bounded(path).decode("utf-8"))
+    digest = jcs_sha256({key: value for key, value in item.items() if key != "definition_sha256"})
+    if item.get("definition_sha256", digest) != digest:
+        raise ValueError("embedded definition digest mismatch")
+    if expected is not None and expected != digest:
+        raise ValueError("reviewed definition digest mismatch")
+    if validate_instance("work_item.v1", {**item, "definition_sha256": digest}):
+        raise ValueError("invalid work definition")
+    return {
+        "command": "definition-digest",
+        "mode": "offline",
+        "status": "ok",
+        "draft_only": True,
+        "projection": "work_item.v1/jcs-without-definition_sha256",
+        "definition_sha256": digest,
+        "embedded_checked": "definition_sha256" in item,
+        "expected_checked": expected is not None,
+    }
+
+
 def _matches(entry: Mapping[str, object], runtime: str, category: object) -> bool:
     """Use exact list membership so partial names cannot match.
 
