@@ -1050,3 +1050,60 @@ def test_import_receipt_binds_full_output(tmp_path: Path, monkeypatch: pytest.Mo
         assert main([*scan, "--receipt-only"], stdout=output) == 2
         assert json.loads(output.getvalue())["status"] == "refused"
         assert "private" not in output.getvalue().lower()
+
+
+def test_attach_evidence_to_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve two obligations even when their target and control are identical."""
+    root = tmp_path / "bundle"
+    root.mkdir()
+    plan = root / "review.tsv"
+    plan.write_text("task\tscope\nLAB-42\tindexed\n")
+    links = root / "links.json"
+    links.write_text('{"indexed":"LAB-42"}')
+    holds = root / "retention.json"
+    holds.write_text(
+        '{"LAB-42":[{"comparison":2,"check":"offset"},{"comparison":4,"check":"offset"}]}'
+    )
+    base = ["import-scan", "--namespace", "LAB", "--source-root", str(root)]
+    inputs = ["--planning-file", str(plan)]
+    one = ["--evidence-file", str(links)]
+    two = ["--evidence-file", str(holds)]
+    args = base + inputs
+    output = io.StringIO()
+    assert main(args + one + two + ["--json"], stdout=output) == 0
+    payload = json.loads(output.getvalue())
+    cs = payload["changeset"]
+    report = payload["discrepancy_report"]
+    assert len(cs["patches"]) == report["total_candidates"] == report["tracked_source_files"] == 1
+    assert not cs["approvals"] and "offset" not in output.getvalue()
+    assert report["evidence_files"] == {
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (links, holds)
+    }
+    pin = ["--expect-report-sha256", hashlib.sha256(output.getvalue().encode()).hexdigest()]
+    reviewed = ["--expect-changeset", cs["changeset_id"]]
+    output = io.StringIO()
+    assert main(args + two + one + pin + reviewed, stdout=output) == 0
+    assert json.loads(output.getvalue())["source_count"] == 3
+    assert "retention" not in output.getvalue()
+    for invalid in (base + one, base[:3] + inputs + one, args + one + one, args + one + reviewed):
+        assert main(invalid, stdout=io.StringIO()) == 2
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"opaque")
+    with pytest.raises(ValueError, match="invalid evidence path"):
+        import_namespace_readonly(
+            "LAB", planning_files=[plan], base_root=root, evidence_files=[outside]
+        )
+    holds.write_text('{"LAB-42":[{"comparison":2,"check":"offset"}]}')
+    for check in (pin, reviewed):
+        assert main(args + one + two + check, stdout=io.StringIO()) == 2
+    original = Path.read_bytes
+
+    def change_during_scan(path: Path) -> bytes:
+        if path == plan:
+            holds.write_bytes(b"changed")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", change_during_scan)
+    output = io.StringIO()
+    assert main(args + two + ["--json"], stdout=output) == 2
+    assert json.loads(output.getvalue())["error"] == "evidence changed during scan"

@@ -885,6 +885,15 @@ def _source_names(paths: Sequence[Path], base_root: Path | None) -> dict[Path, s
     return names
 
 
+def _evidence_digest(path: Path, root: Path, name: str) -> str:
+    """Hash an opaque attachment without parsing it or buffering its contents."""
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(root) or resolved != root / name or not resolved.is_file():
+        raise ValueError("invalid evidence path")
+    with resolved.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _recheck_plans(
     paths: Sequence[Path], names: dict[Path, str], definitions: dict[str, str], missing: list[str]
 ) -> None:
@@ -931,6 +940,7 @@ def import_namespace_readonly(
     root_device: int | None = None,
     fs_type_getter: Callable[[Path], int] | None = None,
     base_root: Path | None = None,
+    evidence_files: Sequence[Path] = (),
 ) -> tuple[dict[str, object], dict[str, object]]:
     """Run zero-mutation D08 import for ``namespace`` returning (changeset, discrepancy_report)."""
     all_candidates: list[ImportedCandidate] = []
@@ -942,7 +952,16 @@ def import_namespace_readonly(
     sources = [*planning_files, *untracked_todo_files]
     if sqlite_db_path is not None:
         sources.append(sqlite_db_path)
-    names = _source_names(sources, base_root)
+    if evidence_files and (base_root is None or not sources):
+        raise ValueError("evidence requires a source root and an import source")
+    names = _source_names([*sources, *evidence_files], base_root)
+    evidence_root = base_root.resolve() if base_root is not None else None
+    evidence: dict[str, str] = {}
+    if evidence_root is not None:
+        for path in evidence_files:
+            name = names[path]
+            evidence[name] = _evidence_digest(path, evidence_root, name)
+    base_definitions.update(evidence)
     missing = sorted(names[p] for p in sources if not p.is_file())
 
     # Keep component ordering stable across aliases and mixed absolute/relative inputs.
@@ -1065,7 +1084,7 @@ def import_namespace_readonly(
             for entry in ledger.values()
         ),
         "truncated_previews": sum(c.preview_truncated for c in all_candidates),
-        "tracked_source_files": len(base_definitions) - len(untracked_inventory),
+        "tracked_source_files": len(base_definitions) - len(untracked_inventory) - len(evidence),
         "untracked_todo_files": untracked_inventory,
         "duplicate_legacy_ids": sorted(duplicate_legacy_ids),
         "missing_required_fields_count": sum(1 for c in all_candidates if c.missing_fields),
@@ -1074,6 +1093,12 @@ def import_namespace_readonly(
         "markdown_only_ids": sorted(markdown_ids - sqlite_ids) if sqlite_db_path else [],
     }
     _recheck_plans([*planning_files, *untracked_todo_files], names, base_definitions, missing)
+    if evidence and evidence_root is not None:
+        discrepancies["evidence_files"] = evidence
+        for path in evidence_files:
+            name = names[path]
+            if _evidence_digest(path, evidence_root, name) != evidence[name]:
+                raise RuntimeError("evidence changed during scan")
     return changeset, discrepancies
 
 

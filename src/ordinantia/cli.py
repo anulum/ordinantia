@@ -156,6 +156,7 @@ def _offline_import_scan(
     source_root: str | None = None,
     expect_changeset: str | None = None,
     receipt_only: bool = False,
+    evidence_files: Sequence[str] = (),
     expect_report_sha256: str | None = None,
     planning_files: Sequence[str],
     untracked_files: Sequence[str],
@@ -173,7 +174,7 @@ def _offline_import_scan(
         configured_allowed = [p for p in env_roots.split(os.pathsep) if p.strip()]
 
     try:
-        sources = [Path(p) for p in (*planning_files, *untracked_files)]
+        sources = [Path(p) for p in (*planning_files, *untracked_files, *evidence_files)]
         if sqlite_db is not None:
             sources.append(Path(sqlite_db))
         base = Path(source_root).resolve() if source_root is not None else None
@@ -188,6 +189,7 @@ def _offline_import_scan(
             namespace,
             base_root=base,
             planning_files=[Path(p) for p in planning_files],
+            evidence_files=[Path(p) for p in evidence_files],
             untracked_todo_files=[Path(p) for p in untracked_files],
             sqlite_db_path=Path(sqlite_db) if sqlite_db else None,
             scratch_root=Path(scratch_root) if scratch_root else None,
@@ -519,6 +521,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _offline_import_scan(
             str(args.namespace),
             source_root=args.source_root,
+            evidence_files=args.evidence_file,
             expect_changeset=args.expect_changeset,
             receipt_only=args.receipt_only,
             expect_report_sha256=args.expect_report_sha256,
@@ -646,6 +649,12 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     imp_cmd.add_argument(
         "--expect-report-sha256",
         help="Require the reviewed full JSON digest. Implies --receipt-only.",
+    )
+    imp_cmd.add_argument(
+        "--evidence-file",
+        action="append",
+        default=[],
+        help="Hash an opaque supporting file under --source-root (repeatable).",
     )
     imp_cmd.add_argument("--source-root", help="Keep stable relative paths beneath this directory.")
     imp_cmd.add_argument(

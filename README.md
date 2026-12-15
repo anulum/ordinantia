@@ -70,6 +70,22 @@ code 2 on mismatch. Even a version or discrepancy change requires fresh
 review. Both modes require at least one source. A match establishes
 reproducibility and grants no approval to migrate.
 
+To bind supporting evidence to a draft, supply `--source-root` and one
+`--evidence-file PATH` per attachment alongside the import sources. For
+example, keep the original review table and both predecessor obligations.
+
+```console
+ordinantia import-scan --namespace TEAM --source-root . --planning-file review.tsv \
+  --evidence-file links.json --evidence-file retention.json --receipt-only
+```
+
+The reader hashes each attachment twice. Its relative path and digest
+enter the full report and draft ID. Attachments count toward the receipt's
+source count and create no tasks. Changing or omitting a file invalidates
+the previous review. Include the files themselves when their contents
+matter. The reader does not follow references inside manifests or evaluate
+evidence. Review the obligations separately before approving any work.
+
 Markdown lists, checkboxes and tables produce drafts. Six-column tables
 headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
 those fields separately. Recognised Markdown headers also map Item or Work
