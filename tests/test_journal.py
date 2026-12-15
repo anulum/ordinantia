@@ -34,6 +34,7 @@ from ordinantia.recovery import (
 )
 from ordinantia.validator import validate_work_bundle
 
+DEST = delivery.Destination("test-hub", "seat-a")
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
 REQ = Request("worker-a", "first", "ABC", "ABC-1", "work.claim_exec", {"a": 1, "b": 2})
 
@@ -373,34 +374,54 @@ def test_durable_notification_progress(tmp_path: Path) -> None:
         commit(db, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
         cp = capture_dry_run(db)
         pin = manifest_digest([cp])
-        plan = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        plan = delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
         first, second = plan.events
         assert plan.board_refresh == second
         with pytest.raises(ValueError, match="noncontiguous"):
-            delivery.record_ack(db, "work.event_published", second)
+            delivery.record_ack(
+                db, "work.event_published", second, destination=DEST, authenticated=DEST
+            )
         with pytest.raises(ValueError, match="board ahead"):
-            delivery.record_ack(db, "work.board_summary", first)
-        assert delivery.record_ack(db, "work.event_published", first)
-        assert not delivery.record_ack(db, "work.event_published", first)
+            delivery.record_ack(
+                db, "work.board_summary", first, destination=DEST, authenticated=DEST
+            )
+        assert delivery.record_ack(
+            db, "work.event_published", first, destination=DEST, authenticated=DEST
+        )
+        assert not delivery.record_ack(
+            db, "work.event_published", first, destination=DEST, authenticated=DEST
+        )
     with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(path)) as delayed:
         leases.configure(db)
         leases.configure(delayed)
-        retry = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        retry = delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
         assert retry.events == (second,)
-        assert delivery.record_ack(db, "work.event_published", second)
-        assert not delivery.record_ack(delayed, "work.event_published", first)
+        assert delivery.record_ack(
+            db, "work.event_published", second, destination=DEST, authenticated=DEST
+        )
+        assert not delivery.record_ack(
+            delayed, "work.event_published", first, destination=DEST, authenticated=DEST
+        )
         with pytest.raises(ValueError, match="does not match"):
             delivery.record_ack(
-                delayed, "work.event_published", replace(first, event_sha256="0" * 64)
+                delayed,
+                "work.event_published",
+                replace(first, event_sha256="0" * 64),
+                destination=DEST,
+                authenticated=DEST,
             )
     with closing(sqlite3.connect(path)) as db:
         leases.configure(db)
-        refresh = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        refresh = delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
         assert refresh.events == () and refresh.board_refresh == second
-        assert delivery.record_ack(db, "work.board_summary", second)
-        assert not delivery.record_ack(db, "work.board_summary", first)
+        assert delivery.record_ack(
+            db, "work.board_summary", second, destination=DEST, authenticated=DEST
+        )
+        assert not delivery.record_ack(
+            db, "work.board_summary", first, destination=DEST, authenticated=DEST
+        )
     with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
-        done = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        done = delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
         assert done.events == () and done.board_refresh is None
         assert done.history == plan.history
 
@@ -413,21 +434,95 @@ def test_invalid_delivery_progress() -> None:
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
         pin = manifest_digest([cp])
-        (first,) = delivery.pending(db, [cp], expected_manifest_sha256=pin).events
+        (first,) = delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST).events
         for seq in (True, 0, 2**63, 2):
             with pytest.raises(ValueError, match="acknowledgement"):
-                delivery.record_ack(db, "work.event_published", Watermark(seq, first.event_sha256))
+                delivery.record_ack(
+                    db,
+                    "work.event_published",
+                    Watermark(seq, first.event_sha256),
+                    destination=DEST,
+                    authenticated=DEST,
+                )
         with pytest.raises(ValueError, match="unknown delivery"):
-            delivery.record_ack(db, cast(delivery.Topic, "chat"), first)
+            delivery.record_ack(
+                db, cast(delivery.Topic, "chat"), first, destination=DEST, authenticated=DEST
+            )
         with leases.transaction(db):
             db.execute(
-                "INSERT INTO uwg_delivery VALUES ('work.board_summary',1,?)", (first.event_sha256,)
+                "INSERT INTO uwg_delivery_v2 VALUES ('test-hub','seat-a','work.board_summary',1,?)",
+                (first.event_sha256,),
             )
         with pytest.raises(ValueError, match="board ahead"):
-            delivery.pending(db, [cp], expected_manifest_sha256=pin)
+            delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
         with leases.transaction(db):
-            db.execute("INSERT INTO uwg_delivery VALUES ('work.event_published',1,?)", ("0" * 64,))
+            db.execute(
+                "INSERT INTO uwg_delivery_v2 VALUES "
+                "('test-hub','seat-a','work.event_published',1,?)",
+                ("0" * 64,),
+            )
         with pytest.raises(ValueError, match="does not match"):
-            delivery.record_ack(db, "work.event_published", first)
+            delivery.record_ack(
+                db, "work.event_published", first, destination=DEST, authenticated=DEST
+            )
         with pytest.raises(ValueError, match="digest mismatch"):
-            delivery.pending(db, [cp], expected_manifest_sha256=pin)
+            delivery.pending(db, [cp], expected_manifest_sha256=pin, destination=DEST)
+
+
+def test_destination_bound_restarts(tmp_path: Path) -> None:
+    """Never inherit another hub's, receiver's or unattributed delivery state."""
+    path = tmp_path / "destinations.sqlite"
+    other = replace(DEST, receiver="seat-b")
+    moved = replace(DEST, hub="other-hub")
+    with closing(sqlite3.connect(path)) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        cp = capture_dry_run(db)
+        pin = manifest_digest([cp])
+        db.execute(
+            "CREATE TABLE uwg_delivery(topic TEXT PRIMARY KEY,uwgseq INTEGER,event_sha256 TEXT)"
+        )
+        with leases.transaction(db):
+            db.execute(
+                "INSERT INTO uwg_delivery SELECT 'work.event_published',"
+                "uwgseq,event_sha256 FROM uwg_events"
+            )
+        db.executescript(delivery.SCHEMA)
+        (first,) = delivery.pending(db, [cp], destination=DEST, expected_manifest_sha256=pin).events
+        for peer in (other, moved):
+            with pytest.raises(ValueError, match="destination mismatch"):
+                delivery.record_ack(
+                    db, "work.event_published", first, destination=DEST, authenticated=peer
+                )
+        assert db.execute("SELECT count(*) FROM uwg_delivery_v2").fetchone() == (0,)
+        for topic in ("work.event_published", "work.board_summary"):
+            assert delivery.record_ack(db, topic, first, destination=DEST, authenticated=DEST)
+        with pytest.raises(ValueError, match="board ahead"):
+            delivery.record_ack(
+                db, "work.board_summary", first, destination=other, authenticated=other
+            )
+        assert delivery.record_ack(
+            db, "work.event_published", first, destination=other, authenticated=other
+        )
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        plans = [
+            delivery.pending(db, [cp], destination=dest, expected_manifest_sha256=pin)
+            for dest in (DEST, other, moved)
+        ]
+        assert [(p.events, p.board_refresh) for p in plans] == [
+            ((), None),
+            ((), first),
+            ((first,), first),
+        ]
+        assert db.execute("SELECT event_sha256 FROM uwg_delivery").fetchone() == (
+            first.event_sha256,
+        )
+
+
+@pytest.mark.parametrize("identity", ["", " seat-a", "seat-a\n", "seat-a\x00"])
+def test_reject_ambiguous_delivery_identity(identity: str) -> None:
+    """Refuse ambiguous identifiers before touching delivery positions."""
+    with pytest.raises(ValueError, match="identity"):
+        delivery.Destination(identity, "peer")
+    with pytest.raises(ValueError, match="identity"):
+        delivery.Destination("hub", identity)

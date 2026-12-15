@@ -15,6 +15,15 @@ News fragments live in `changelog.d/`.
 
 ## [Unreleased]
 
+### Changed
+
+- In the unreleased Python API, pass an explicit `destination=Destination(hub, receiver)`
+  to `ordinantia.delivery.pending` and `ordinantia.delivery.record_ack`. When recording
+  an acknowledgement, also pass the route from verified transport evidence in
+  `authenticated`. Both routes must match. Install `delivery.SCHEMA` once to
+  create `uwg_delivery_v2`. Keep the old table for audit. Each new route
+  starts with no confirmed deliveries, so consumers must tolerate retries.
+
 ### Fixed
 
 - The Python 3.13 job repeats the tests with runtime type checks, and two

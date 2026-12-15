@@ -5,7 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — durable notification progress
-"""Local topic positions for a single journal and delivery destination.
+"""Local topic positions per journal, transport hub and receiver.
 
 Only a trusted transport adapter may call record_ack after verifying delivery.
 A position is not proof of delivery. This module neither sends nor authenticates
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Literal
 
 from .leases import transaction
@@ -24,18 +25,39 @@ from .recovery import Checkpoint, NotificationPlan, Watermark, rehearse_notifica
 type Topic = Literal["work.event_published", "work.board_summary"]
 
 SCHEMA = """
-CREATE TABLE uwg_delivery (
-    topic TEXT PRIMARY KEY CHECK(topic IN ('work.event_published','work.board_summary')),
+CREATE TABLE uwg_delivery_v2 (
+    hub TEXT NOT NULL,
+    receiver TEXT NOT NULL,
+    topic TEXT NOT NULL CHECK(topic IN ('work.event_published','work.board_summary')),
     uwgseq INTEGER NOT NULL CHECK(uwgseq > 0) REFERENCES uwg_events(uwgseq),
-    event_sha256 TEXT NOT NULL CHECK(length(event_sha256) = 64)
+    event_sha256 TEXT NOT NULL CHECK(length(event_sha256) = 64),
+    PRIMARY KEY(hub,receiver,topic)
 ) STRICT, WITHOUT ROWID;
 """
 
 
-def _positions(db: sqlite3.Connection) -> tuple[Watermark | None, Watermark | None]:
+@dataclass(frozen=True)
+class Destination:
+    """Exact route from trusted configuration or verified transport evidence."""
+
+    hub: str
+    receiver: str
+
+    def __post_init__(self) -> None:
+        for value in (self.hub, self.receiver):
+            if not value or not value.isprintable() or value.strip() != value:
+                raise ValueError("invalid delivery identity")
+
+
+def _positions(
+    db: sqlite3.Connection, destination: Destination
+) -> tuple[Watermark | None, Watermark | None]:
     marks = {
         topic: Watermark(seq, digest)
-        for topic, seq, digest in db.execute("SELECT topic,uwgseq,event_sha256 FROM uwg_delivery")
+        for topic, seq, digest in db.execute(
+            "SELECT topic,uwgseq,event_sha256 FROM uwg_delivery_v2 WHERE hub=? AND receiver=?",
+            (destination.hub, destination.receiver),
+        )
     }
     event = marks.get("work.event_published")
     board = marks.get("work.board_summary")
@@ -54,12 +76,21 @@ def _check_reference(db: sqlite3.Connection, mark: Watermark) -> None:
         raise ValueError("acknowledgement does not match journal")
 
 
-def record_ack(db: sqlite3.Connection, topic: Topic, mark: Watermark) -> bool:
+def record_ack(
+    db: sqlite3.Connection,
+    topic: Topic,
+    mark: Watermark,
+    *,
+    destination: Destination,
+    authenticated: Destination,
+) -> bool:
     """Advance a verified topic acknowledgement, ignoring exact or delayed retries."""
+    if not isinstance(destination, Destination) or authenticated != destination:
+        raise ValueError("delivery destination mismatch")
     if topic not in ("work.event_published", "work.board_summary"):
         raise ValueError("unknown delivery topic")
     with transaction(db):
-        event, board = _positions(db)
+        event, board = _positions(db, destination)
         for ref in (event, board, mark):
             if ref is not None:
                 _check_reference(db, ref)
@@ -72,10 +103,10 @@ def record_ack(db: sqlite3.Connection, topic: Topic, mark: Watermark) -> bool:
         if topic == "work.board_summary" and mark.uwgseq > through:
             raise ValueError("board ahead of acknowledged events")
         db.execute(
-            "INSERT INTO uwg_delivery(topic,uwgseq,event_sha256) VALUES(?,?,?) "
-            "ON CONFLICT(topic) DO UPDATE SET uwgseq=excluded.uwgseq,"
+            "INSERT INTO uwg_delivery_v2(hub,receiver,topic,uwgseq,event_sha256) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(hub,receiver,topic) DO UPDATE SET uwgseq=excluded.uwgseq,"
             "event_sha256=excluded.event_sha256",
-            (topic, mark.uwgseq, mark.event_sha256),
+            (destination.hub, destination.receiver, topic, mark.uwgseq, mark.event_sha256),
         )
         return True
 
@@ -84,15 +115,16 @@ def pending(
     db: sqlite3.Connection,
     checkpoints: Iterable[Checkpoint],
     *,
+    destination: Destination,
     expected_manifest_sha256: str,
     limit: int = 100,
 ) -> NotificationPlan:
     """Rehearse retries from durable progress without changing the journal.
 
     A racing acknowledgement may cause a duplicate retry, never an advance.
-    Consumers deduplicate by topic, sequence and event digest.
+    Consumers deduplicate by destination, topic, sequence and event digest.
     """
-    event, board = _positions(db)
+    event, board = _positions(db, destination)
     return rehearse_notifications(
         db,
         checkpoints,
