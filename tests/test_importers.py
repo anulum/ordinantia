@@ -702,6 +702,7 @@ def test_programme_obligations_keep_distinct_occurrences(
     assert rows[0]["row_sha256"] == hashlib.sha256(first.encode()).hexdigest()
     assert len({r["row_sha256"] for r in rows}) == 3
     assert rows[2]["is_auto_id"] and rows[2]["state"] == "review"
+    assert rows[2]["source_fields"] == {"tasks": "LAB-1, LAB-2", "scope": "C"}
     assert report["review_line_count"] == 2 and report["markdown_sources"] == {}
     assert "owners.tsv" in cast(dict[str, object], report["tsv_sources"])
     for bad in ("", "task\ttasks", "owner\towner\ttask"):
@@ -735,3 +736,54 @@ def test_review_table_preserves_work_dependencies_and_gates(tmp_path: Path) -> N
     )
     assert a["state"] == "review" and a["missing_fields"] == ["severity", "estimate_hours"]
     assert "acceptance" in cast(list[str], b["missing_fields"])
+
+
+def test_reviewed_snapshot_rejects_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change to an early same-name source invalidates review even with unchanged counts."""
+    a, b = [tmp_path / k / "TODO.md" for k in ("a", "b")]
+    for p in (a, b):
+        p.parent.mkdir()
+        p.write_text("- [ ] First item\n")
+    args = [
+        "import-scan",
+        "--namespace",
+        "LAB",
+        "--planning-file",
+        str(a),
+        "--untracked-todo",
+        str(b),
+        "--json",
+    ]
+    output = io.StringIO()
+    assert main(args, stdout=output) == 0
+    snapshot = json.loads(output.getvalue())["changeset"]
+    args.extend(["--expect-changeset", snapshot["changeset_id"]])
+    assert main(args, stdout=io.StringIO()) == 0
+    a.write_text("- [ ] Edited item\n")
+    output = io.StringIO()
+    assert main(args, stdout=output) == 2
+    refusal = json.loads(output.getvalue())
+    assert "stale changeset" in refusal["error"] and "changeset" not in refusal
+    original = Path.read_bytes
+
+    def edit_first(path: Path) -> bytes:
+        if path == b:
+            a.write_text("- [ ] Another edit\n")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", edit_first)
+    with pytest.raises(RuntimeError, match="changed during scan"):
+        import_namespace_readonly("LAB", planning_files=[a, b])
+
+
+def test_tsv_only_projects_known_evidence_fields(tmp_path: Path) -> None:
+    """An unrecognised column stays private and a known gate undergoes redaction."""
+    table = tmp_path / "owners.tsv"
+    table.write_text("task\towner\tgate\tprivate\nLAB-1\tteam\tghp_" + "a" * 24 + "\tdo not copy\n")
+    cs, report = import_namespace_readonly("LAB", planning_files=[table])
+    assert "do not copy" not in json.dumps(cs)
+    assert "ghp_" not in json.dumps(cs)
+    assert report["redactions_applied"] == 1
+    assert cast(dict[str, dict[str, object]], report["tsv_sources"])["owners.tsv"][
+        "unmapped_column_indices"
+    ] == [3]

@@ -340,6 +340,46 @@ def _markdown_lines(text: str) -> Iterator[tuple[int, str, bool]]:
         yield number, line, True
 
 
+_PROGRAMME_FIELDS: Final = frozenset(
+    {
+        "task",
+        "tasks",
+        "owner",
+        "repository",
+        "role",
+        "discipline",
+        "scope",
+        "clause",
+        "gate",
+        "required_gate",
+        "approved work and acceptance",
+        "acceptance",
+        "duty",
+        "positive",
+        "negative",
+        "adverse",
+        "accept_control",
+        "positive_control",
+        "refusal_control",
+        "main",
+        "architecture_sha256",
+        "mirror_row_sha256",
+        "v19_row_sha256",
+    }
+)
+
+
+def _programme_fields(header: list[str], cells: list[str]) -> tuple[dict[str, str], int]:
+    """Project only known evidence fields. Control descriptions remain inert text."""
+    fields = {}
+    redactions = 0
+    for key, value in zip(header, cells, strict=True):
+        if key in _PROGRAMME_FIELDS:
+            fields[key], count = redact_sensitive_text(value.strip())
+            redactions += count
+    return fields, redactions
+
+
 def _scan_tsv(
     path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
 ) -> tuple[list[ImportedCandidate], str, int]:
@@ -359,7 +399,8 @@ def _scan_tsv(
         if len(cells) != len(header) or not cells[keys[0]].strip():
             pending.append(number)
             continue
-        clean, count = redact_sensitive_text(cells[keys[0]].strip())
+        fields, count = _programme_fields(header, cells)
+        clean = fields[header[keys[0]]]
         redactions += count
         explicit = re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", clean)
         candidates.append(
@@ -372,6 +413,7 @@ def _scan_tsv(
                 source_path=display_path,
                 source_line=number,
                 source_kind="tsv",
+                source_fields=fields,
                 source_sha256=digest,
                 tracked=tracked,
                 row_sha256=hashlib.sha256(line.encode()).hexdigest(),
@@ -384,6 +426,9 @@ def _scan_tsv(
         "source_sha256": digest,
         "tracked": tracked,
         "task_column": header[keys[0]],
+        "unmapped_column_indices": [
+            i for i, key in enumerate(header) if key not in _PROGRAMME_FIELDS
+        ],
         "candidate_count": len(candidates),
         "review_lines": pending,
         "header_line": 1,
@@ -598,6 +643,20 @@ def _source_names(paths: Sequence[Path], base_root: Path | None) -> dict[Path, s
     return names
 
 
+def _recheck_plans(
+    paths: Sequence[Path], names: dict[Path, str], definitions: dict[str, str], missing: list[str]
+) -> None:
+    """Detect a plan edited while later inputs were being processed."""
+    for path in paths:
+        name = names[path]
+        if name in missing and not path.is_file():
+            continue
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != definitions.get(
+            name
+        ):
+            raise RuntimeError("planning source changed during scan")
+
+
 def import_namespace_readonly(
     namespace: str,
     *,
@@ -749,6 +808,7 @@ def import_namespace_readonly(
         "sqlite_only_ids": sorted(sqlite_ids - markdown_ids),
         "markdown_only_ids": sorted(markdown_ids - sqlite_ids) if sqlite_db_path else [],
     }
+    _recheck_plans([*planning_files, *untracked_todo_files], names, base_definitions, missing)
     return changeset, discrepancies
 
 

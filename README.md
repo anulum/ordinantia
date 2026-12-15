@@ -54,7 +54,9 @@ synapse work import-scan --namespace TEAM --source-root . \
 
 The standalone `ordinantia import-scan` accepts the same arguments. A missing
 file or a path outside the selected root stops the scan. Compare the change
-set ID on repeat scans with identical inputs. Preserve the source path, file
+set ID on repeat scans with identical inputs. Pass `--expect-changeset` with
+the reviewed ID to refuse a changed draft. The reader rechecks planning
+files before returning. It holds no locks against subsequent edits. Preserve the source path, file
 digest, line number and row digest for each occurrence. A generated row ID
 is local to the snapshot. Keep the original files for full text and history.
 
@@ -62,6 +64,9 @@ Markdown lists, checkboxes and tables produce drafts. Six-column tables
 headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
 those fields separately. Plain TSV expects a unique header, one physical
 line per record and one `task` or `tasks` column. A plural cell stays together.
+Known task, ownership, scope, revision and gate fields appear as inert text
+in `source_fields`. Review any zero-based `unmapped_column_indices` against
+the source. Gate text alone provides no evidence of passing a gate.
 Review repeated IDs across scopes individually. Check the discrepancy report
 for unmatched lines, excluded examples, truncated previews and missing fields.
 

@@ -10,3 +10,5 @@ ORDINANTIA — read-only planning import
 Preserve numbered and nested work, table fields and separate TSV obligations
 in draft imports. Report source lines, digests and truncated previews, and
 refuse missing command-line inputs.
+Retain known programme fields and flag unmapped columns.
+Use `--expect-changeset` to reject stale planning drafts on repeat scans.

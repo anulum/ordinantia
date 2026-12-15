@@ -152,6 +152,7 @@ def _offline_import_scan(
     namespace: str,
     *,
     source_root: str | None = None,
+    expect_changeset: str | None = None,
     planning_files: Sequence[str],
     untracked_files: Sequence[str],
     sqlite_db: str | None,
@@ -187,6 +188,8 @@ def _offline_import_scan(
             scratch_root=Path(scratch_root) if scratch_root else None,
             allowed_scratch_roots=[Path(p) for p in configured_allowed],
         )
+        if expect_changeset is not None and changeset["changeset_id"] != expect_changeset:
+            raise ValueError("stale changeset: refresh the draft and repeat review")
     except (OSError, RuntimeError, ValueError) as exc:
         return 2, {
             "command": "import-scan",
@@ -489,6 +492,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _offline_import_scan(
             str(args.namespace),
             source_root=args.source_root,
+            expect_changeset=args.expect_changeset,
             planning_files=list(args.planning_file or ()),
             untracked_files=list(args.untracked_todo or ()),
             sqlite_db=args.sqlite_db,
@@ -604,6 +608,9 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
     imp_cmd = sub.add_parser("import-scan", help="Run read-only D08 import and discrepancy scan.")
     imp_cmd.add_argument("--namespace", required=True, help="Target UWG namespace code.")
+    imp_cmd.add_argument(
+        "--expect-changeset", help="Refuse a draft different from the reviewed ID."
+    )
     imp_cmd.add_argument("--source-root", help="Keep stable relative paths beneath this directory.")
     imp_cmd.add_argument(
         "--planning-file", action="append", default=[], help="Planning Markdown or task TSV."
