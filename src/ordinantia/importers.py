@@ -575,11 +575,94 @@ def _valid_row_key(item_id: str, fields: dict[str, str]) -> bool:
     return bool(fields.get("work_item") and ("ordinal" in fields or "priority" in fields))
 
 
+_REGISTERS: Final = {
+    ("item", "status", "priority", "required outcome"): (
+        "id",
+        "status",
+        "priority",
+        "required_outcome",
+    ),
+    ("private finding", "status", "priority", "owning project/group", "required outcome"): (
+        "id",
+        "status",
+        "priority",
+        "owning_project_group",
+        "required_outcome",
+    ),
+    ("id", "outcome", "state", "owner", "specification"): (
+        "id",
+        "work_item",
+        "status",
+        "owner",
+        "specification",
+    ),
+}
+
+
+def _register_rows(text: str, structure: dict[str, str]) -> dict[int, tuple[list[str], str]]:
+    """Keep wrapped outcome rows together and account for each physical line."""
+    rows: dict[int, tuple[list[str], str]] = {}
+    columns: list[str] = []
+    start = previous = end = 0
+    parts: list[str] = []
+    for number, line, skip in _markdown_lines(text):
+        if skip or number != previous + 1 or line.lstrip().startswith("#"):
+            columns = []
+            parts.clear()
+        previous = number
+        if structure.get(str(number)) == "structural_header":
+            names = tuple(cell.casefold() for cell in _table_cells(line))
+            columns = list(_REGISTERS.get(names, ()))
+            parts.clear()
+            start = end = 0
+        elif columns and str(number) not in structure:
+            closed = line.endswith("|") and not line.endswith("\\|")
+            if line.startswith("|"):
+                if end and end != number - 1:
+                    columns = []
+                    continue
+                start, end = number, 0
+                parts = [line]
+                structure[str(start)] = "unterminated_register_row"
+            elif parts:
+                parts.append(line)
+                structure[str(number)] = f"continuation_of:{start}"
+            elif end and closed:
+                # Two possible closing delimiters. Do not promote intervening bullets.
+                rows.pop(start, None)
+                structure[str(start)] = "ambiguous_register_end"
+                for extra in range(end + 1, number + 1):
+                    structure[str(extra)] = f"ambiguous_tail_of:{start}"
+                end = number
+                continue
+            else:
+                continue
+            if closed:
+                end = number
+                rows[start] = (columns, "\n".join(parts))
+                del structure[str(start)]
+                parts = []
+    return rows
+
+
+def _register_key(item_id: str, fields: dict[str, str]) -> str:
+    """Preserve compound IDs, separating a title only at an explicit em dash."""
+    key, _, title = item_id.partition(" — ")
+    if not 2 <= len(key) <= 160 or not re.fullmatch(
+        r"[A-Z][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*", key
+    ):
+        return ""
+    if title:
+        fields["item_title" if "work_item" in fields else "work_item"] = title
+    return key
+
+
 def _work_tables(
     text: str, structure: dict[str, str]
 ) -> dict[int, tuple[str, dict[str, str], int]]:
     """Bind only contiguous table rows. Never shift a field across a missing cell."""
     tables = {}
+    registers = _register_rows(text, structure)
     columns: list[str] = []
     previous = 0
     for number, line, skip in _markdown_lines(text):
@@ -592,6 +675,8 @@ def _work_tables(
         if skip or not line.startswith("|"):
             columns = []
             continue
+        if number in registers:
+            columns, line = registers[number]
         cells = _table_cells(line)
         reason = structure.get(str(number))
         if reason == "structural_header":
@@ -601,7 +686,12 @@ def _work_tables(
                 structure[str(number)] = "column_count_mismatch"
                 continue
             item_id, fields, count = _project_cells(columns, cells)
-            if _valid_row_key(item_id, fields):
+            if number in registers:
+                item_id = _register_key(item_id, fields)
+                valid = bool(item_id)
+            else:
+                valid = _valid_row_key(item_id, fields)
+            if valid:
                 tables[number] = (item_id, fields, count)
             else:
                 structure[str(number)] = "unresolved_identifier"

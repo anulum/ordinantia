@@ -16,3 +16,4 @@ Keep table headers and owning-register links out of draft tasks.
 Read work titles and source states by header and flag inconsistent row widths.
 Map task ledgers and priority registers while keeping ordinal IDs local.
 Keep draft order stable when the same files use equivalent path spellings.
+Keep multiline outcome register entries together and flag ambiguous endings for review.

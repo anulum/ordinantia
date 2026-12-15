@@ -948,3 +948,72 @@ def test_review_identity_uses_canonical_source_order(tmp_path: Path, tracked: bo
     assert first["missing_fields"] == ["severity", "estimate_hours"]
     assert last["missing_fields"] == ["severity", "estimate_hours", "acceptance"]
     assert cast(dict[str, str], last["source_fields"])["acceptance"] == "Verify"
+
+
+def test_register_multiline_rows_keep_their_physical_evidence(tmp_path: Path) -> None:
+    """A continued status belongs to its row, even when written as a nested checklist."""
+    plan = tmp_path / "plan.md"
+    key = "QA-2026-05-01/" + "a" * 85 + "/v1.2"
+    plan.write_text(
+        "| Private finding | Status | Priority | Owning project/group | Required outcome |\n"
+        "|---|---|---|---|---|\n"
+        f"| {key} | In progress\n"
+        "  - [ ] Never a separate task\n"
+        "    1. patient_id | P1 | Example | Verify |\n"
+        "| QA-2 | Done | P2 | Owner | Inspect |\n"
+        "\n| Item | Status | Priority | Required outcome |\n|---|---|---|---|\n"
+        "| T3.2b — Check output | Pending | Low | Inspect |\n"
+        "| ID | Outcome | State | Owner | Specification |\n|---|---|---|---|---|\n"
+        "| CHECK-3 — Context | Confirm | Done | Example | Guide |\n"
+    )
+    cs, report = import_namespace_readonly("LAB", planning_files=[plan])
+    rows = [p["value"] for p in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["legacy_id"] for r in rows] == [key, "QA-2", "T3.2b", "CHECK-3"]
+    assert [r["source_line"] for r in rows] == [3, 6, 10, 13]
+    assert all(r["state"] == "review" for r in rows)
+    assert rows[0]["source_fields"] == {
+        "status": "In progress\n  - [ ] Never a separate task\n    1. [REDACTED-PII]",
+        "priority": "P1",
+        "owning_project_group": "Example",
+        "required_outcome": "Verify",
+    }
+    assert rows[2]["title"] == "Check output"
+    assert rows[3]["title"] == "Confirm"
+    assert cast(dict[str, str], rows[3]["source_fields"])["item_title"] == "Context"
+    assert "patient_id" not in json.dumps([cs, report])
+    ledger = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])["plan.md"]
+    for line in (4, 5):
+        assert ledger["review_reasons"][str(line)] == "continuation_of:3"
+        raw = plan.read_text().splitlines()[line - 1]
+        assert ledger["row_sha256"][str(line)] == hashlib.sha256(raw.encode()).hexdigest()
+
+
+def test_register_conflicts_remain_reviewable_without_fragments(tmp_path: Path) -> None:
+    """Refuse ambiguous identifiers, shifted cells and conflicting endings without guessing."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        "| Item | Status | Priority | Required outcome |\n|---|---|---|---|\n"
+        "| A-1 | open | high | Inspect |\n"
+        "  - first continuation\n"
+        "  - second | high | Another ending |\n"
+        "| A-2 | too few |\n"
+        "| A-3/../unsafe | open | P1 | Verify |\n"
+        "| A-4 | incomplete\n"
+        "  - Item\n"
+        "| A-5 | done | low | Correct |\n"
+        "Prose breaks the table\n"
+        "| A-6/ignored | ignored | low | Evidence |\n"
+        "\n- [ ] Separate task\n"
+    )
+    cs, report = import_namespace_readonly("LAB", planning_files=[plan])
+    rows = [p["value"] for p in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["source_line"] for r in rows] == [10, 14]
+    reasons = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])["plan.md"][
+        "review_reasons"
+    ]
+    assert reasons["3"] == "ambiguous_register_end"
+    assert reasons["4"] == reasons["5"] == "ambiguous_tail_of:3"
+    assert reasons["6"] == "column_count_mismatch"
+    assert reasons["7"] == "unresolved_identifier"
+    assert reasons["8"] == "unterminated_register_row"
+    assert reasons["9"] == "continuation_of:8"
