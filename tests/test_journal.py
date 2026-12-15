@@ -1040,3 +1040,118 @@ def test_deferred_board_delivery(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="ticket"):
             b.release(closed, db, [], write=write)
         assert len(sent) == 1
+
+
+def test_guarded_storage_admission(tmp_path: Path) -> None:
+    """Preserve release and retry while blocking new writes at either hard limit."""
+    from ordinantia.storage import Capacity, StoragePolicy, guarded_commit, measure
+
+    index = tmp_path / "index.sqlite"
+    with closing(sqlite3.connect(index)) as idx:
+        idx.execute("CREATE TABLE idx (id TEXT)")
+    with closing(sqlite3.connect(tmp_path / "uwg.sqlite")) as db:
+        initialize(db)
+        actual = measure(db, index, critical_bytes=0)
+        assert actual.index_bytes == index.stat().st_size
+        assert actual.journal_bytes == (tmp_path / "uwg.sqlite").stat().st_size
+        assert actual.free_bytes > 0
+        for invalid in (tmp_path, tmp_path / "uwg.sqlite"):
+            with pytest.raises(ValueError, match="distinct stores"):
+                measure(db, invalid, critical_bytes=0)
+        with (
+            closing(sqlite3.connect(":memory:")) as memory,
+            pytest.raises(ValueError, match="distinct stores"),
+        ):
+            measure(memory, index, critical_bytes=0)
+        with pytest.raises(ValueError, match="measurement"):
+            replace(actual, free_bytes=-1)
+
+        notices: list[tuple[str, Capacity]] = []
+        samples: list[Capacity] = []
+        usage = Capacity(60, 40, 200, 0)
+
+        def sample(conn: sqlite3.Connection) -> Capacity:
+            assert conn is db and conn.in_transaction
+            samples.append(usage)
+            return usage
+
+        policy = StoragePolicy(10, 10, sample, lambda code, info: notices.append((code, info)))
+        with pytest.raises(ValueError, match="burst"):
+            replace(policy, autonomy_seconds=True)
+
+        def release(conn: sqlite3.Connection, req: Request) -> Outcome:
+            leases.release(conn, req.subject, "exec", req.caller, 1, NOW)
+            conn.execute("UPDATE uwg_items SET state='ready' WHERE item_id=?", (req.subject,))
+            return Outcome(2, {"state": "ready"}, {"released": True})
+
+        handlers = {
+            "work.claim_exec": claim,
+            "work.publish_changeset": claim,
+            "work.yield": release,
+            "work.preempt": release,
+            "work.host_reaped": release,
+        }
+
+        def write(request: Request) -> journal.Receipt:
+            return guarded_commit(db, request, NOW, handlers, policy=policy)
+
+        with pytest.raises(PermissionError, match="DISK_PRESSURE_HARD_WATERMARK"):
+            write(REQ)
+        assert notices == [("UWG_STORAGE_PRESSURE_WARN", usage)]
+        assert not db.in_transaction and audit(db) == {}
+        assert db.execute("SELECT count(*) FROM uwg_idempotency").fetchone()[0] == 0
+        usage = replace(usage, free_bytes=400)
+        receipt = write(REQ)
+        assert len(notices) == 2 and not receipt.replayed
+        usage = replace(usage, free_bytes=0)
+        assert write(REQ) == replace(receipt, replayed=True)
+        with pytest.raises(ValueError, match="IDEMPOTENCY_CONFLICT"):
+            write(replace(REQ, method="work.yield"))
+        assert len(samples) == 2
+        assert not write(replace(REQ, key="yield", method="work.yield")).replayed
+        assert len(samples) == 2
+        policy = replace(policy, peak_bytes_per_second=50)
+        usage = replace(usage, free_bytes=500)
+        second = replace(REQ, key="next", subject="ABC-2")
+        with pytest.raises(PermissionError, match="HARD_WATERMARK"):
+            write(replace(second, method="work.publish_changeset"))
+        usage = replace(usage, free_bytes=1001, critical_bytes=1001)
+        with pytest.raises(PermissionError, match="HARD_WATERMARK"):
+            write(second)
+        usage = replace(usage, critical_bytes=0)
+        assert not write(second).replayed
+        assert len(notices) == 4
+        usage = replace(usage, free_bytes=1)
+        assert not write(replace(second, key="preempt", method="work.preempt")).replayed
+        assert len(samples) == 5
+        assert len(list(journal.verified_digests(db))) == 4
+
+        usage = replace(usage, free_bytes=1001)
+        third = replace(REQ, key="third", subject="DEF-1", namespace="DEF")
+        assert not write(third).replayed
+        policy = replace(
+            policy, sample=lambda conn: measure(conn, tmp_path / "missing", critical_bytes=0)
+        )
+        with pytest.raises(FileNotFoundError):
+            write(replace(REQ, key="fail"))
+        assert not db.in_transaction
+        assert not write(replace(third, key="reap", method="work.host_reaped")).replayed
+        assert len(list(journal.verified_digests(db))) == 6
+
+
+def test_storage_wal_footprint(tmp_path: Path) -> None:
+    """Account for both write-ahead logs before checkpointing."""
+    from ordinantia.storage import measure
+
+    paths = [tmp_path / name for name in ("uwg.sqlite", "index.sqlite")]
+    with closing(sqlite3.connect(paths[0])) as db, closing(sqlite3.connect(paths[1])) as index:
+        for conn in (db, index):
+            assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+            conn.execute("CREATE TABLE pages (data BLOB)")
+            with conn:
+                conn.execute("INSERT INTO pages VALUES (zeroblob(65536))")
+        sample = measure(db, paths[1], critical_bytes=0)
+        for path, size in zip(paths, (sample.journal_bytes, sample.index_bytes), strict=True):
+            wal = Path(str(path) + "-wal")
+            assert wal.stat().st_size > 0
+            assert size == path.stat().st_size + wal.stat().st_size
