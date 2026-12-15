@@ -475,34 +475,78 @@ def _table_structure(text: str) -> dict[str, str]:
     return structure
 
 
-def _work_tables(text: str) -> dict[int, tuple[str, dict[str, str], int]]:
-    """Bind reviewed-commit rows to their header, never infer a gate from cell position alone."""
+_COLUMN_NAMES: Final = {
+    "id": "id",
+    "#": "id",
+    "track": "track",
+    "work item": "work_item",
+    "item": "work_item",
+    "depends on": "depends_on",
+    "acceptance gate": "acceptance",
+    "acceptance and gates": "acceptance",
+    "acceptance": "acceptance",
+    "gate:": "acceptance",
+    "gate": "acceptance",
+    "owner": "owner",
+    "builder": "builder",
+    "status": "status",
+    "state": "status",
+    "next action": "next_action",
+    "updated (utc)": "updated_utc",
+}
+
+
+def _work_columns(cells: list[str]) -> list[str]:
+    """Select only known source columns and reject ambiguous aliases."""
+    names = [cell.casefold().removesuffix(" (one reviewed commit)") for cell in cells]
+    if names == ["item", "status", "exact reason"]:
+        return ["id", "status", "exact_reason"]
+    columns = [_COLUMN_NAMES.get(name, "") for name in names]
+    if (
+        "" in columns
+        or len(set(columns)) != len(columns)
+        or not {"id", "work_item"} <= set(columns)
+    ):
+        return []
+    return columns
+
+
+def _project_cells(columns: list[str], cells: list[str]) -> tuple[str, dict[str, str], int]:
+    fields = {}
+    count = 0
+    for key, value in zip(columns, cells, strict=True):
+        fields[key], n = redact_sensitive_text(value)
+        count += n
+    return fields.pop("id"), fields, count
+
+
+def _work_tables(
+    text: str, structure: dict[str, str]
+) -> dict[int, tuple[str, dict[str, str], int]]:
+    """Bind only contiguous table rows. Never shift a field across a missing cell."""
     tables = {}
-    active = False
+    columns: list[str] = []
+    previous = 0
     for number, line, skip in _markdown_lines(text):
+        if number != previous + 1:
+            columns = []
+        previous = number
         if skip or not line.startswith("|"):
-            active = False
+            columns = []
             continue
         cells = _table_cells(line)
-        if cells[0].lower() == "id":
-            labels = [cell.lower().split(" (")[0] for cell in cells]
-            active = labels == [
-                "id",
-                "track",
-                "work item",
-                "depends on",
-                "acceptance gate",
-                "status",
-            ]
-        elif active and len(cells) == 6 and re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", cells[0]):
-            fields = {}
-            count = 0
-            for key, value in zip(
-                ("track", "work_item", "depends_on", "acceptance", "status"), cells[1:], strict=True
-            ):
-                fields[key], n = redact_sensitive_text(value)
-                count += n
-            tables[number] = (cells[0], fields, count)
+        reason = structure.get(str(number))
+        if reason == "structural_header":
+            columns = _work_columns(cells)
+        elif columns and not reason:
+            if len(cells) != len(columns):
+                structure[str(number)] = "column_count_mismatch"
+                continue
+            item_id, fields, count = _project_cells(columns, cells)
+            if re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", item_id):
+                tables[number] = (item_id, fields, count)
+            else:
+                structure[str(number)] = "unresolved_identifier"
     return tables
 
 
@@ -535,7 +579,7 @@ def _scan_plan(
         if row.strip()
     }
     structure = _table_structure(text)
-    tables = _work_tables(text)
+    tables = _work_tables(text, structure)
     for number, line, skip in _markdown_lines(text):
         if skip:
             excluded.append(number)
@@ -550,8 +594,8 @@ def _scan_plan(
         if number in tables:
             item_id, fields, n = tables[number]
             redactions += n
-            row: tuple[str, str, str] | None = ("table", item_id, fields["work_item"])
-            if fields["acceptance"] not in {"", "-", "—"}:
+            row: tuple[str, str, str] | None = ("table", item_id, fields.get("work_item", item_id))
+            if fields.get("acceptance", "") not in {"", "-", "—"}:
                 missing.remove("acceptance")
         else:
             row = _markdown_row(line)

@@ -815,3 +815,49 @@ def test_structural_headers_and_registers_are_review_evidence(tmp_path: Path) ->
     }
     assert ledger["review_lines"] == [1, 2, 4, 5, 6, 7, 11]
     assert len(cast(dict[str, str], ledger["row_sha256"])) == 14
+
+
+def test_header_projection_keeps_source_state_separate(tmp_path: Path) -> None:
+    """Project ledgers and registers by name without accepting historical claims."""
+    path = tmp_path / "plan.md"
+    path.write_text(
+        "| ID | Track | Work item | Depends on | Acceptance and gates | Builder | State |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| LAB-1 | SEC | Inspect | LAB-2 | Verify | Team | DONE |\n"
+        "| LAB-2 | Three | cells |\n"
+        "| bad key | QA | Work | — | — | Me | open |\n"
+        "| # | State | Item | gate: | Next action | Updated (UTC) |\n"
+        "|---|---|---|---|---|---|\n"
+        "| L7 | waiting | Review | — | check | today |\n"
+        "| Item | Status | Exact reason |\n|---|---|---|\n"
+        "| A10 | BLOCKED | Missing approval |\n"
+        "| Owner | Work item | ID |\n|---|---|---|\n"
+        "| Team | Release | QA-4 |\n"
+        "\n| QA-5 | Ordinary title |\n"
+        "| ID | Item | Work item |\n|---|---|---|\n"
+    )
+    cs, d = import_namespace_readonly("LAB", planning_files=[path])
+    rows = [patch["value"] for patch in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["title"] for r in rows] == ["Inspect", "Review", "A10", "Release", "Ordinary title"]
+    assert all(r["state"] == "review" for r in rows)
+    assert rows[0]["source_fields"] == {
+        "track": "SEC",
+        "work_item": "Inspect",
+        "depends_on": "LAB-2",
+        "acceptance": "Verify",
+        "builder": "Team",
+        "status": "DONE",
+    }
+    assert rows[1]["source_fields"] == {
+        "status": "waiting",
+        "work_item": "Review",
+        "acceptance": "—",
+        "next_action": "check",
+        "updated_utc": "today",
+    }
+    assert rows[2]["source_fields"] == {"status": "BLOCKED", "exact_reason": "Missing approval"}
+    assert rows[3]["source_fields"] == {"owner": "Team", "work_item": "Release"}
+    reasons = cast(dict[str, dict[str, dict[str, str]]], d["markdown_sources"])["plan.md"][
+        "review_reasons"
+    ]
+    assert reasons["4"] == "column_count_mismatch" and reasons["5"] == "unresolved_identifier"

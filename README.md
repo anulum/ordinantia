@@ -62,7 +62,11 @@ is local to the snapshot. Keep the original files for full text and history.
 
 Markdown lists, checkboxes and tables produce drafts. Six-column tables
 headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
-those fields separately. Plain TSV expects a unique header, one physical
+those fields separately. Recognised Markdown headers also map Item or Work
+item, State or Status, Builder or Owner, Acceptance and gates or Gate, and
+ledger columns by name. The original state appears in `source_fields.status`
+after redaction. The draft remains under review. Check `column_count_mismatch`
+and `unresolved_identifier` lines against the original before mapping them. Plain TSV expects a unique header, one physical
 line per record and one `task` or `tasks` column. A plural cell stays together.
 Known task, ownership, scope, revision and gate fields appear as inert text
 in `source_fields`. Review any zero-based `unmapped_column_indices` against
