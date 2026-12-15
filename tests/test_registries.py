@@ -189,3 +189,83 @@ def test_validate_registries_catches_every_negative_condition(tmp_path: Path) ->
     shutil.copytree(SYNTHETIC_REGISTRY_DIR, copy3)
     (copy3 / "OWNERS").write_text('{"namespaces": []}', encoding="utf-8")
     assert any("OWNERS must define a namespaces mapping" in e for e in validate_registries(copy3))
+
+
+def test_registry_summary_tracks_rows_and_origin_changes(tmp_path: Path) -> None:
+    """Reconcile declared totals against actual rows without requiring live Git access."""
+    registry = tmp_path / "registries"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path = registry / "repositories.json"
+    doc = json.loads(path.read_bytes())
+    summary = {
+        "total": 3,
+        "code_root_entries": 2,
+        "webmaster_site_entries": 1,
+        "with_origin_remote": 1,
+        "without_origin_remote": 2,
+    }
+    doc["denominator_summary"] = summary
+    path.write_text(json.dumps(doc))
+    assert validate_registries(registry) == ()
+    doc["repositories"][2]["remote"] = "https://example.invalid/org/beta.git"
+    path.write_text(json.dumps(doc))
+    assert validate_registries(registry) == (
+        "VAL-13: denominator_summary.with_origin_remote must equal 2",
+        "VAL-13: denominator_summary.without_origin_remote must equal 1",
+    )
+    summary.update(with_origin_remote=2, without_origin_remote=1)
+    path.write_text(json.dumps(doc))
+    assert validate_registries(registry) == ()
+    for field, value in summary.items():
+        doc["denominator_summary"] = {**summary, field: value + 1}
+        path.write_text(json.dumps(doc))
+        assert validate_registries(registry) == (
+            f"VAL-13: denominator_summary.{field} must equal {value}",
+        )
+    for invalid in (
+        None,
+        {},
+        {**summary, "webmaster_site_entries": True},
+        {**summary, "total": 3.0},
+    ):
+        doc["denominator_summary"] = invalid
+        path.write_text(json.dumps(doc))
+        assert any("denominator_summary" in issue for issue in validate_registries(registry))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".",
+        "../private",
+        "dir/../private",
+        "/private",
+        "dir//private",
+        "dir/.",
+        "C:/private",
+        "dir\\private",
+        "dir\x00private",
+        None,
+    ],
+)
+def test_registry_refuses_ambiguous_checkout_paths(tmp_path: Path, name: str | None) -> None:
+    """Reject ambiguous repository addresses before any lookup against a checkout."""
+    registry = tmp_path / "registries"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path = registry / "repositories.json"
+    doc = json.loads(path.read_bytes())
+    doc["repositories"][0]["monorepo_relpath"] = name
+    path.write_text(json.dumps(doc))
+    assert any("VAL-13" in issue for issue in validate_registries(registry))
+
+
+def test_distinct_keys_cannot_claim_the_same_checkout(tmp_path: Path) -> None:
+    """Reject two otherwise valid rows that identify one repository."""
+    registry = tmp_path / "registries"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path = registry / "repositories.json"
+    doc = json.loads(path.read_bytes())
+    rows = doc["repositories"]
+    rows[2]["monorepo_relpath"] = rows[0]["monorepo_relpath"]
+    path.write_text(json.dumps(doc))
+    assert validate_registries(registry) == ("VAL-02: duplicate repository path at row[2]",)

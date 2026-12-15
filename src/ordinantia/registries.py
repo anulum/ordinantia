@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from jsonschema import Draft202012Validator
@@ -178,6 +178,9 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
 
     row_validator = _repository_row_validator()
     seen_keys: set[str] = set()
+    seen_paths: set[str] = set()
+    websites = 0
+    origins = 0
     errors: list[str] = []
     for idx, repo in enumerate(raw_repos):
         if not isinstance(repo, dict):
@@ -186,6 +189,24 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
         row_errs = sorted(row_validator.iter_errors(repo), key=lambda e: str(e.message))
         for err in row_errs:
             errors.append(f"VAL-13: repository row[{idx}] schema error: {err.message}")
+        websites += int(repo.get("kind") == "website")
+        origins += int(repo.get("remote") is not None)
+        path = repo.get("monorepo_relpath")
+        if isinstance(path, str):
+            relative = PurePosixPath(path)
+            if (
+                not relative.parts
+                or relative.is_absolute()
+                or ".." in relative.parts
+                or str(relative) != path
+                or "\\" in path
+                or "\x00" in path
+                or re.match(r"^[A-Za-z]:", path)
+            ):
+                errors.append(f"VAL-13: repository row[{idx}] requires a canonical relative path")
+            elif path in seen_paths:
+                errors.append(f"VAL-02: duplicate repository path at row[{idx}]")
+            seen_paths.add(path)
         key = repo.get("repo_key")
         if isinstance(key, str) and key:
             if key in seen_keys:
@@ -196,6 +217,22 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
             errors.append(f"VAL-02: repository {key!r} references unknown namespace {owner_ns!r}")
         if repo.get("has_git") is False and repo.get("remote") is not None:
             errors.append(f"VAL-13: repository {key!r} without .git must have remote=null")
+    if "denominator_summary" in repos_doc:
+        summary = repos_doc["denominator_summary"]
+        if not isinstance(summary, dict):
+            errors.append("VAL-13: denominator_summary must be an object")
+            return errors
+        total = len(raw_repos)
+        for field, expected in (
+            ("total", total),
+            ("code_root_entries", total - websites),
+            ("webmaster_site_entries", websites),
+            ("with_origin_remote", origins),
+            ("without_origin_remote", total - origins),
+        ):
+            count = summary.get(field)
+            if type(count) is not int or count != expected:
+                errors.append(f"VAL-13: denominator_summary.{field} must equal {expected}")
     return errors
 
 

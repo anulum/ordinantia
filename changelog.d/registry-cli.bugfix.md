@@ -9,3 +9,5 @@ ORDINANTIA — offline registry checks
 -->
 The documented `validate-registries` command is available through both
 `ordinantia` and `synapse work`. It checks packaged examples only when requested.
+Both commands reject duplicate or ambiguous checkout paths and verify declared
+repository and origin counts against the registry rows without network access.
