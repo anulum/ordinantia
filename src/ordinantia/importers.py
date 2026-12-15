@@ -17,6 +17,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -599,6 +600,20 @@ _REGISTERS: Final = {
 }
 
 
+def _mark_ambiguous_tail(
+    rows: dict[int, tuple[list[str], str]],
+    structure: dict[str, str],
+    start: int,
+    end: int,
+    number: int,
+) -> None:
+    """Return the whole ambiguous span to manual review."""
+    rows.pop(start, None)
+    structure[str(start)] = "ambiguous_register_end"
+    for extra in range(end + 1, number + 1):
+        structure[str(extra)] = f"ambiguous_tail_of:{start}"
+
+
 def _register_rows(text: str, structure: dict[str, str]) -> dict[int, tuple[list[str], str]]:
     """Keep wrapped outcome rows together and account for each physical line."""
     rows: dict[int, tuple[list[str], str]] = {}
@@ -629,10 +644,7 @@ def _register_rows(text: str, structure: dict[str, str]) -> dict[int, tuple[list
                 structure[str(number)] = f"continuation_of:{start}"
             elif end and closed:
                 # Two possible closing delimiters. Do not promote intervening bullets.
-                rows.pop(start, None)
-                structure[str(start)] = "ambiguous_register_end"
-                for extra in range(end + 1, number + 1):
-                    structure[str(extra)] = f"ambiguous_tail_of:{start}"
+                _mark_ambiguous_tail(rows, structure, start, end, number)
                 end = number
                 continue
             else:
@@ -655,6 +667,19 @@ def _register_key(item_id: str, fields: dict[str, str]) -> str:
     if title:
         fields["item_title" if "work_item" in fields else "work_item"] = title
     return key
+
+
+def _table_candidate(
+    columns: list[str], cells: list[str], register: bool
+) -> tuple[str, dict[str, str], int] | None:
+    """Validate a projected key using the grammar for its table."""
+    item_id, fields, count = _project_cells(columns, cells)
+    if register:
+        item_id = _register_key(item_id, fields)
+        valid = bool(item_id)
+    else:
+        valid = _valid_row_key(item_id, fields)
+    return (item_id, fields, count) if valid else None
 
 
 def _work_tables(
@@ -685,14 +710,9 @@ def _work_tables(
             if len(cells) != len(columns):
                 structure[str(number)] = "column_count_mismatch"
                 continue
-            item_id, fields, count = _project_cells(columns, cells)
-            if number in registers:
-                item_id = _register_key(item_id, fields)
-                valid = bool(item_id)
-            else:
-                valid = _valid_row_key(item_id, fields)
-            if valid:
-                tables[number] = (item_id, fields, count)
+            candidate = _table_candidate(columns, cells, number in registers)
+            if candidate is not None:
+                tables[number] = candidate
             else:
                 structure[str(number)] = "unresolved_identifier"
     return tables
@@ -926,6 +946,38 @@ def _review_company_checkboxes(
     ]
 
 
+def _bind_evidence(
+    sources: Sequence[Path], evidence_files: Sequence[Path], base_root: Path | None
+) -> tuple[dict[Path, str], Path | None, dict[str, str]]:
+    """Resolve names across all inputs and fingerprint supporting files."""
+    if evidence_files and (base_root is None or not sources):
+        raise ValueError("evidence requires a source root and an import source")
+    names = _source_names([*sources, *evidence_files], base_root)
+    evidence_root = base_root.resolve() if base_root is not None else None
+    evidence: dict[str, str] = {}
+    if evidence_root is not None:
+        for path in evidence_files:
+            name = names[path]
+            evidence[name] = _evidence_digest(path, evidence_root, name)
+    return names, evidence_root, evidence
+
+
+def _recheck_evidence(
+    evidence_files: Sequence[Path],
+    names: dict[Path, str],
+    evidence_root: Path | None,
+    evidence: dict[str, str],
+    discrepancies: dict[str, object],
+) -> None:
+    """Bind attachment inventory to the report only for unchanged scans."""
+    if evidence and evidence_root is not None:
+        discrepancies["evidence_files"] = evidence
+        for path in evidence_files:
+            name = names[path]
+            if _evidence_digest(path, evidence_root, name) != evidence[name]:
+                raise RuntimeError("evidence changed during scan")
+
+
 def import_namespace_readonly(
     namespace: str,
     *,
@@ -952,15 +1004,7 @@ def import_namespace_readonly(
     sources = [*planning_files, *untracked_todo_files]
     if sqlite_db_path is not None:
         sources.append(sqlite_db_path)
-    if evidence_files and (base_root is None or not sources):
-        raise ValueError("evidence requires a source root and an import source")
-    names = _source_names([*sources, *evidence_files], base_root)
-    evidence_root = base_root.resolve() if base_root is not None else None
-    evidence: dict[str, str] = {}
-    if evidence_root is not None:
-        for path in evidence_files:
-            name = names[path]
-            evidence[name] = _evidence_digest(path, evidence_root, name)
+    names, evidence_root, evidence = _bind_evidence(sources, evidence_files, base_root)
     base_definitions.update(evidence)
     missing = sorted(names[p] for p in sources if not p.is_file())
 
@@ -1017,12 +1061,8 @@ def import_namespace_readonly(
     all_candidates = _review_company_checkboxes(namespace, all_candidates)
 
     # Never merge colliding rows. The source coordinates distinguish proposals.
-    seen_ids: set[str] = set()
-    duplicate_legacy_ids: list[str] = []
-    for cand in all_candidates:
-        if cand.legacy_id in seen_ids and cand.legacy_id not in duplicate_legacy_ids:
-            duplicate_legacy_ids.append(cand.legacy_id)
-        seen_ids.add(cand.legacy_id)
+    counts = Counter(c.legacy_id for c in all_candidates)
+    duplicate_legacy_ids = [key for key, count in counts.items() if count > 1]
 
     tsv = {k: v for k, v in ledger.items() if k.lower().endswith(".tsv")}
     markdown = {k: v for k, v in ledger.items() if k not in tsv}
@@ -1093,12 +1133,7 @@ def import_namespace_readonly(
         "markdown_only_ids": sorted(markdown_ids - sqlite_ids) if sqlite_db_path else [],
     }
     _recheck_plans([*planning_files, *untracked_todo_files], names, base_definitions, missing)
-    if evidence and evidence_root is not None:
-        discrepancies["evidence_files"] = evidence
-        for path in evidence_files:
-            name = names[path]
-            if _evidence_digest(path, evidence_root, name) != evidence[name]:
-                raise RuntimeError("evidence changed during scan")
+    _recheck_evidence(evidence_files, names, evidence_root, evidence, discrepancies)
     return changeset, discrepancies
 
 

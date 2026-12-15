@@ -170,6 +170,40 @@ def _validate_namespace_entries(
     return known_ns, errors
 
 
+def _repository_identity_errors(
+    repo: dict[str, object], idx: int, seen_paths: set[str], seen_keys: set[str], known_ns: set[str]
+) -> list[str]:
+    """Check path and key uniqueness, owner membership and remote consistency."""
+    errors: list[str] = []
+    path = repo.get("monorepo_relpath")
+    if isinstance(path, str):
+        relative = PurePosixPath(path)
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or str(relative) != path
+            or "\\" in path
+            or "\x00" in path
+            or re.match(r"^[A-Za-z]:", path)
+        ):
+            errors.append(f"VAL-13: repository row[{idx}] requires a canonical relative path")
+        elif path in seen_paths:
+            errors.append(f"VAL-02: duplicate repository path at row[{idx}]")
+        seen_paths.add(path)
+    key = repo.get("repo_key")
+    if isinstance(key, str) and key:
+        if key in seen_keys:
+            errors.append(f"VAL-02: duplicate repo_key {key!r}")
+        seen_keys.add(key)
+    owner_ns = repo.get("owner_group")
+    if isinstance(owner_ns, str) and owner_ns not in known_ns:
+        errors.append(f"VAL-02: repository {key!r} references unknown namespace {owner_ns!r}")
+    if repo.get("has_git") is False and repo.get("remote") is not None:
+        errors.append(f"VAL-13: repository {key!r} without .git must have remote=null")
+    return errors
+
+
 def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str]) -> list[str]:
     """Validate every repository row against registry_repository.v1.schema.json and invariants."""
     raw_repos = repos_doc.get("repositories")
@@ -191,32 +225,7 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
             errors.append(f"VAL-13: repository row[{idx}] schema error: {err.message}")
         websites += int(repo.get("kind") == "website")
         origins += int(repo.get("remote") is not None)
-        path = repo.get("monorepo_relpath")
-        if isinstance(path, str):
-            relative = PurePosixPath(path)
-            if (
-                not relative.parts
-                or relative.is_absolute()
-                or ".." in relative.parts
-                or str(relative) != path
-                or "\\" in path
-                or "\x00" in path
-                or re.match(r"^[A-Za-z]:", path)
-            ):
-                errors.append(f"VAL-13: repository row[{idx}] requires a canonical relative path")
-            elif path in seen_paths:
-                errors.append(f"VAL-02: duplicate repository path at row[{idx}]")
-            seen_paths.add(path)
-        key = repo.get("repo_key")
-        if isinstance(key, str) and key:
-            if key in seen_keys:
-                errors.append(f"VAL-02: duplicate repo_key {key!r}")
-            seen_keys.add(key)
-        owner_ns = repo.get("owner_group")
-        if isinstance(owner_ns, str) and owner_ns not in known_ns:
-            errors.append(f"VAL-02: repository {key!r} references unknown namespace {owner_ns!r}")
-        if repo.get("has_git") is False and repo.get("remote") is not None:
-            errors.append(f"VAL-13: repository {key!r} without .git must have remote=null")
+        errors.extend(_repository_identity_errors(repo, idx, seen_paths, seen_keys, known_ns))
     if "denominator_summary" in repos_doc:
         summary = repos_doc["denominator_summary"]
         if not isinstance(summary, dict):

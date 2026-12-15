@@ -150,6 +150,19 @@ def _offline_model_check(disabled_guard: str) -> tuple[int, dict[str, object]]:
     return (0 if res.violated_invariant is None else 2), payload
 
 
+def _import_root(source_root: str | None, sources: Sequence[Path]) -> Path | None:
+    """Check the selected directory and every supplied input before parsing."""
+    base = Path(source_root).resolve() if source_root is not None else None
+    if base is not None and not base.is_dir():
+        raise ValueError("import root must be a directory")
+    for path in sources:
+        if not path.is_file():
+            raise ValueError("import source unavailable")
+        if base is not None and not path.resolve().is_relative_to(base):
+            raise ValueError("import source outside selected root")
+    return base
+
+
 def _offline_import_scan(
     namespace: str,
     *,
@@ -177,14 +190,7 @@ def _offline_import_scan(
         sources = [Path(p) for p in (*planning_files, *untracked_files, *evidence_files)]
         if sqlite_db is not None:
             sources.append(Path(sqlite_db))
-        base = Path(source_root).resolve() if source_root is not None else None
-        if base is not None and not base.is_dir():
-            raise ValueError("import root must be a directory")
-        for path in sources:
-            if not path.is_file():
-                raise ValueError("import source unavailable")
-            if base is not None and not path.resolve().is_relative_to(base):
-                raise ValueError("import source outside selected root")
+        base = _import_root(source_root, sources)
         changeset, report = import_namespace_readonly(
             namespace,
             base_root=base,
