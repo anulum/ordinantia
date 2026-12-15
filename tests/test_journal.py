@@ -706,16 +706,39 @@ def test_session_retry_after_rollback() -> None:
 
 def test_committed_top_board() -> None:
     """Keep the ranked projection bounded and bound to the journal head."""
-    from ordinantia.board import Rank, board_summary
+    from ordinantia.board import board_summary, rank_candidates
     from ordinantia.validator import explain_priority
 
     with closing(sqlite3.connect(":memory:")) as db:
         initialize(db)
+        items: list[dict[str, object]] = [
+            {
+                "id": f"ABC-{n}",
+                "severity": "P2",
+                "claimable": True,
+                "kind": "task",
+                "estimate_hours": 2 if n == 2 else 1,
+            }
+            for n in range(1, 104)
+        ]
+        items.append(
+            {
+                "id": "DEF-1",
+                "severity": "P0",
+                "claimable": False,
+                "edges": [{"kind": "depends_on", "target": "ABC-99"}],
+            }
+        )
+        pins = {str(item["id"]): jcs_sha256(item) for item in items}
         with leases.transaction(db):
             db.executemany(
                 "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
                 "VALUES (?,'ABC','ready',?)",
                 [(f"ABC-{n}", "a" * 64) for n in range(3, 104)],
+            )
+            db.executemany(
+                "UPDATE uwg_items SET definition_sha256=? WHERE item_id=?",
+                [(digest, uid) for uid, digest in pins.items()],
             )
             leases.grant(
                 db,
@@ -727,21 +750,12 @@ def test_committed_top_board() -> None:
         commit(db, REQ, NOW, claim)
         seq, digest = db.execute("SELECT uwgseq,event_sha256 FROM uwg_events").fetchone()
         mark = Watermark(seq, digest)
-        items: list[dict[str, object]] = [
-            {
-                "id": f"ABC-{n}",
-                "severity": "P1" if n == 99 else "P2",
-                "estimate_hours": 2 if n == 2 else 1,
-            }
-            for n in range(1, 104)
-        ]
-        ranks = {}
-        for item in items[:-1]:
-            uid = str(item["id"])
-            score = explain_priority(uid, items)
-            ranks[uid] = Rank(
-                mark, "a" * 64, str(score["inherited_band"]), cast(float, score["wsjf_score"])
-            )
+        admitted = frozenset(f"ABC-{n}" for n in range(1, 103))
+        ranks = rank_candidates(items, mark, definition_pins=pins, admitted=admitted)
+        score = explain_priority("ABC-99", items)
+        assert ranks["ABC-99"].wsjf_score == score["wsjf_score"]
+        assert ranks["ABC-99"].inherited_band == "P0"
+        assert "DEF-1" not in ranks
         summary = board_summary(db, "ABC", mark, ranks)
         assert summary["counts"] == {"total": 103, "ready": 102, "claimable": 100}
         records = cast(list[dict[str, object]], summary["records"])
@@ -768,3 +782,27 @@ def test_committed_top_board() -> None:
         commit(db, replace(REQ, subject="ABC-2", key="second"), NOW, claim)
         with pytest.raises(ValueError, match="journal head"):
             board_summary(db, "ABC", mark, ranks)
+
+
+def test_scheduler_snapshot_refusals() -> None:
+    """An excluded consumer must not be able to change another item's score."""
+    from ordinantia.board import rank_candidates
+
+    mark = Watermark(1, "b" * 64)
+    row: dict[str, object] = {"id": "ABC-1", "claimable": True}
+    consumer: dict[str, object] = {"id": "DEF-1", "claimable": False, "severity": "P0"}
+    pins = {"ABC-1": jcs_sha256(row), "DEF-1": jcs_sha256(consumer)}
+    ids = frozenset({"ABC-1"})
+    with pytest.raises(ValueError, match="snapshot"):
+        rank_candidates([row], mark, definition_pins=pins, admitted=ids)
+    with pytest.raises(ValueError, match="changed"):
+        rank_candidates(
+            [row, dict(consumer, severity="P4")], mark, definition_pins=pins, admitted=ids
+        )
+    with pytest.raises(ValueError, match="ineligible"):
+        rank_candidates([row, consumer], mark, definition_pins=pins, admitted=frozenset({"DEF-1"}))
+    for kind in ("blocks", "depends_on"):
+        consumer["edges"] = [{"kind": kind, "target": "ZZ-1"}]
+        pins["DEF-1"] = jcs_sha256(consumer)
+        with pytest.raises(ValueError, match="unresolved"):
+            rank_candidates([row, consumer], mark, definition_pins=pins, admitted=ids)

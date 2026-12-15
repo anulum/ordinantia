@@ -566,10 +566,20 @@ def explain_priority(
     lambda_fan: float = 0.15,
 ) -> dict[str, object]:
     """Compute and explain CPM-Submodular-WSJF score and non-dilutive inherited band."""
-    by_id = {str(i["id"]): i for i in items}
-    if item_id not in by_id:
-        raise ValueError(f"unknown work item: {item_id}")
+    return explain_priorities(frozenset({item_id}), items, lambda_fan=lambda_fan)[item_id]
 
+
+def explain_priorities(
+    item_ids: frozenset[str],
+    items: list[dict[str, object]],
+    *,
+    lambda_fan: float = 0.15,
+) -> dict[str, dict[str, object]]:
+    """Propagate costs once across the full graph before selecting output IDs."""
+    by_id = {str(i["id"]): i for i in items}
+    missing = item_ids.difference(by_id)
+    if missing:
+        raise ValueError(f"unknown work item: {min(missing)}")
     if len(by_id) != len(items):
         raise ValueError("duplicate work item")
     consumers: dict[str, set[str]] = {k: set() for k in by_id}
@@ -590,17 +600,20 @@ def explain_priority(
         floor = min([band, *(child[1] for child in children)])
         scores[uid] = max([own, *costs]) + bonus, floor, bonus, own
 
-    eff_cod, band_idx, fan_bonus, own_cost = scores[item_id]
-    estimate = _estimate(by_id[item_id])
-    est = max(0.25, float(cast(float, 1.0 if estimate is None else estimate)))
-    return {
-        "item_id": item_id,
-        "own_cod": round(own_cost, 4),
-        "effective_cod": round(eff_cod, 4),
-        "fan_out_bonus": round(fan_bonus, 4),
-        "inherited_band": _BAND_ORDER[band_idx],
-        "wsjf_score": round(eff_cod / est, 4),
-    }
+    result: dict[str, dict[str, object]] = {}
+    for item_id in sorted(item_ids):
+        eff_cod, band_idx, fan_bonus, own_cost = scores[item_id]
+        estimate = _estimate(by_id[item_id])
+        est = max(0.25, float(cast(float, 1.0 if estimate is None else estimate)))
+        result[item_id] = {
+            "item_id": item_id,
+            "own_cod": round(own_cost, 4),
+            "effective_cod": round(eff_cod, 4),
+            "fan_out_bonus": round(fan_bonus, 4),
+            "inherited_band": _BAND_ORDER[band_idx],
+            "wsjf_score": round(eff_cod / est, 4),
+        }
+    return result
 
 
 def _check_obligations(

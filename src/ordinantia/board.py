@@ -19,8 +19,11 @@ import sqlite3
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from heapq import nsmallest
+from typing import cast
 
+from .jcs import jcs_sha256
 from .recovery import Watermark
+from .validator import dependency_graph, explain_priorities
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,46 @@ class Rank:
     definition_sha256: str
     inherited_band: str
     wsjf_score: float
+
+
+def rank_candidates(
+    items: list[dict[str, object]],
+    mark: Watermark,
+    *,
+    definition_pins: Mapping[str, str],
+    admitted: frozenset[str],
+) -> dict[str, Rank]:
+    """Score a complete pinned graph using a trusted service admission set.
+
+    Supply validated definitions and independent pins from the same snapshot.
+    Non-admitted consumers still influence their prerequisites. No caller may
+    derive admission from work item fields alone.
+    """
+    by_id = {str(row["id"]): row for row in items}
+    if by_id.keys() != definition_pins.keys() or len(by_id) != len(items):
+        raise ValueError("incomplete or duplicate scheduler snapshot")
+    for uid, row in by_id.items():
+        digest = jcs_sha256(
+            {key: value for key, value in row.items() if key != "definition_sha256"}
+        )
+        if digest != definition_pins[uid] or row.get("definition_sha256", digest) != digest:
+            raise ValueError("changed scheduler definition")
+    graph = dependency_graph(items)
+    if graph.keys() != by_id.keys() or any(not deps.issubset(by_id) for deps in graph.values()):
+        raise ValueError("unresolved scheduler dependency")
+    scores = explain_priorities(admitted, items)
+    ranks = {}
+    for uid, score in scores.items():
+        row = by_id[uid]
+        if row.get("claimable") is not True or row.get("kind") == "container":
+            raise ValueError("ineligible scheduler candidate")
+        ranks[uid] = Rank(
+            mark,
+            definition_pins[uid],
+            str(score["inherited_band"]),
+            cast(float, score["wsjf_score"]),
+        )
+    return ranks
 
 
 def board_summary(
