@@ -1017,3 +1017,36 @@ def test_register_conflicts_remain_reviewable_without_fragments(tmp_path: Path) 
     assert reasons["7"] == "unresolved_identifier"
     assert reasons["8"] == "unterminated_register_row"
     assert reasons["9"] == "continuation_of:8"
+
+
+def test_import_receipt_binds_full_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A change outside the changeset still invalidates the reviewed report."""
+    path = tmp_path / "private-plan.md"
+    path.write_text("- [ ] Private label Ω\n- [ ] Private label Ω\n", encoding="utf-8")
+    args = ["import-scan", "--namespace", "PRIVATE", "--planning-file", str(path)]
+    output = io.StringIO()
+    assert main([*args, "--json"], stdout=output) == 0
+    digest = hashlib.sha256(output.getvalue().encode()).hexdigest()
+    ident = json.loads(output.getvalue())["changeset"]["changeset_id"]
+    args.extend(["--expect-changeset", ident])
+    pin = ["--expect-report-sha256", digest]
+    for flags in (["--receipt-only"], pin):
+        output = io.StringIO()
+        assert main([*args, *flags], stdout=output) == 0
+        receipt = json.loads(output.getvalue())
+        assert receipt["draft_only"] and receipt["report_sha256"] == digest
+        assert receipt["changeset_id"] == ident and receipt["source_count"] == 1
+        assert receipt["total_candidates"] == 2
+        assert "private" not in output.getvalue().lower()
+    monkeypatch.setattr("ordinantia.cli.__version__", "changed")
+    assert main(args, stdout=io.StringIO()) == 0
+    output = io.StringIO()
+    assert main([*args, *pin], stdout=output) == 2
+    assert json.loads(output.getvalue())["error"] == "import report digest mismatch"
+    assert "private" not in output.getvalue().lower()
+    path.unlink()
+    for scan in (args, args[:3]):
+        output = io.StringIO()
+        assert main([*scan, "--receipt-only"], stdout=output) == 2
+        assert json.loads(output.getvalue())["status"] == "refused"
+        assert "private" not in output.getvalue().lower()

@@ -60,6 +60,16 @@ files before returning. It holds no locks against subsequent edits. Preserve the
 digest, line number and row digest for each occurrence. A generated row ID
 is local to the snapshot. Keep the original files for full text and history.
 
+For a compact handoff, repeat the scan with `--receipt-only`. The JSON
+receipt contains counts, the draft ID and the SHA-256 of the full
+`--json` output (UTF-8 with a final LF). Keep that full report private.
+To verify a review, obtain the digest from a trusted copy of the reviewed
+report and repeat the same scan with `--expect-report-sha256 HEX` using
+lowercase hex. This returns only the receipt on success and exits with
+code 2 on mismatch. Even a version or discrepancy change requires fresh
+review. Both modes require at least one source. A match establishes
+reproducibility and grants no approval to migrate.
+
 Markdown lists, checkboxes and tables produce drafts. Six-column tables
 headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
 those fields separately. Recognised Markdown headers also map Item or Work

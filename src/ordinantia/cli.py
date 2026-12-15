@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -153,6 +155,8 @@ def _offline_import_scan(
     *,
     source_root: str | None = None,
     expect_changeset: str | None = None,
+    receipt_only: bool = False,
+    expect_report_sha256: str | None = None,
     planning_files: Sequence[str],
     untracked_files: Sequence[str],
     sqlite_db: str | None,
@@ -162,6 +166,7 @@ def _offline_import_scan(
     """Run a zero-mutation D08 read-only import scan for ``namespace``."""
     from ordinantia.importers import import_namespace_readonly
 
+    compact = receipt_only or expect_report_sha256 is not None
     configured_allowed = list(allowed_scratch_roots)
     if not configured_allowed:
         env_roots = os.environ.get("ORDINANTIA_ALLOWED_SCRATCH_ROOTS", "")
@@ -190,14 +195,16 @@ def _offline_import_scan(
         )
         if expect_changeset is not None and changeset["changeset_id"] != expect_changeset:
             raise ValueError("stale changeset: refresh the draft and repeat review")
-    except (OSError, RuntimeError, ValueError) as exc:
+        if compact and (not sources or report["missing_sources"]):
+            raise ValueError("incomplete source set")
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         return 2, {
             "command": "import-scan",
             "mode": "offline",
             "package": "ordinantia",
             "version": __version__,
             "status": "refused",
-            "error": str(exc),
+            "error": "cannot verify import sources or draft" if compact else str(exc),
         }
     payload: dict[str, object] = {
         "command": "import-scan",
@@ -205,9 +212,23 @@ def _offline_import_scan(
         "package": "ordinantia",
         "version": __version__,
         "status": "ok",
-        "changeset": changeset,
-        "discrepancy_report": report,
     }
+    full = {**payload, "changeset": changeset, "discrepancy_report": report}
+    if not compact:
+        return 0, full
+    digest = hashlib.sha256(_json_text(full).encode("utf-8")).hexdigest()
+    if expect_report_sha256 is not None and digest != expect_report_sha256:
+        return 2, {**payload, "status": "refused", "error": "import report digest mismatch"}
+    payload.update(
+        draft_only=True,
+        report_sha256=digest,
+        changeset_id=changeset["changeset_id"],
+        source_count=len(cast(dict[str, str], changeset["base_definitions"])),
+        total_candidates=report["total_candidates"],
+        review_line_count=report["review_line_count"],
+        truncated_previews=report["truncated_previews"],
+        missing_required_fields_count=report["missing_required_fields_count"],
+    )
     return 0, payload
 
 
@@ -396,10 +417,15 @@ def _offline_generate_profile_aggregate(
     return 0, payload
 
 
+def _json_text(payload: dict[str, object]) -> str:
+    """Serialize the full CLI report identically for output and offline review."""
+    return json.dumps(payload, sort_keys=True, indent=2) + "\n"
+
+
 def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
     """Write structured JSON or concise plain text to ``stream``."""
     if as_json:
-        stream.write(json.dumps(payload, sort_keys=True, indent=2) + "\n")
+        stream.write(_json_text(payload))
     else:
         stream.write(f"ordinantia {payload['command']} ({payload['mode']}): {payload['status']}\n")
 
@@ -489,10 +515,13 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     elif subcmd == "model-check":
         code, payload = _offline_model_check(str(args.disable_guard))
     elif subcmd == "import-scan":
+        args.json = args.json or args.receipt_only or args.expect_report_sha256 is not None
         code, payload = _offline_import_scan(
             str(args.namespace),
             source_root=args.source_root,
             expect_changeset=args.expect_changeset,
+            receipt_only=args.receipt_only,
+            expect_report_sha256=args.expect_report_sha256,
             planning_files=list(args.planning_file or ()),
             untracked_files=list(args.untracked_todo or ()),
             sqlite_db=args.sqlite_db,
@@ -610,6 +639,13 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     imp_cmd.add_argument("--namespace", required=True, help="Target UWG namespace code.")
     imp_cmd.add_argument(
         "--expect-changeset", help="Refuse a draft different from the reviewed ID."
+    )
+    imp_cmd.add_argument(
+        "--receipt-only", action="store_true", help="Emit only a JSON digest and draft counts."
+    )
+    imp_cmd.add_argument(
+        "--expect-report-sha256",
+        help="Require the reviewed full JSON digest. Implies --receipt-only.",
     )
     imp_cmd.add_argument("--source-root", help="Keep stable relative paths beneath this directory.")
     imp_cmd.add_argument(
