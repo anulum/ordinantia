@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from ordinantia.condition_dsl import ConditionExpression
+from ordinantia.history import HistoryPin, history_available, valid_oid
 from ordinantia.jcs import jcs_sha256
 from ordinantia.journal import check_envelope
 from ordinantia.obligations import _TOKEN, follow_up
@@ -271,11 +272,42 @@ def _check_val02_ids_refs(
     return seen
 
 
+def _landing_ok(row: dict[str, object], pin: HistoryPin | None) -> bool:
+    tree = row.get("landed_tree")
+    if row.get("landed") is not True or not valid_oid(tree) or tree != row.get("approved_tree"):
+        return False
+    if pin is not None:
+        return row.get("measured_commit") == pin.measured and history_available(
+            pin, cast(str, tree)
+        )
+    if "measured_commit" in row or row.get("history_required", False) is not False:
+        return False
+    stand_in = row.get("stand_in_base_tree")
+    return row.get("base_is_ancestor") is True or (
+        valid_oid(stand_in) and stand_in == row.get("canonical_base_tree")
+    )
+
+
+def _landings_ok(rows: object, required: dict[str, HistoryPin]) -> bool:
+    if not isinstance(rows, list) or not rows:
+        return False
+    pending = required.copy()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        repo = row.get("repository", "")
+        if not isinstance(repo, str) or not _landing_ok(row, required.get(repo)):
+            return False
+        pending.pop(repo, None)
+    return not pending
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
     permits_by_id: dict[str, dict[str, object]],
     frozen_digests: dict[str, str],
+    history: dict[str, dict[str, HistoryPin]],
     out: list[ValidationFinding],
 ) -> None:
     """Enforce item-scoped rules VAL-03..VAL-18, VAL-20, VAL-24..28, VAL-31..33."""
@@ -352,25 +384,10 @@ def _check_item_rules(
     # VAL-08: code item done only via landed, tree equality, base ancestry or stand-in base
     receipt = cast(dict[str, object] | None, item.get("receipt"))
     if state == "done" and kind in {"task", "code", "release"}:
-        if not item.get("was_landed", False):
+        if item.get("was_landed") is not True:
             out.append(ValidationFinding("VAL-08", item_id, "code item done without landed state"))
-        work_rows = cast(list[dict[str, object]], item.get("work_landings", []))
-        if any(
-            row.get("landed_tree") != row.get("approved_tree")
-            or (
-                not row.get("base_is_ancestor", False)
-                and not (
-                    row.get("stand_in_base_tree") == row.get("canonical_base_tree")
-                    and row.get("stand_in_base_tree") is not None
-                )
-            )
-            for row in work_rows
-        ):
-            out.append(ValidationFinding("VAL-08", item_id, "tree or base ancestry mismatch"))
-        if len(work_rows) > 1 and not all(row.get("landed") is True for row in work_rows):
-            out.append(
-                ValidationFinding("VAL-08", item_id, "multi-repo landing not all-or-nothing")
-            )
+        if not _landings_ok(item.get("work_landings"), history.get(item_id, {})):
+            out.append(ValidationFinding("VAL-08", item_id, "missing or invalid landing evidence"))
 
     # VAL-09: release/deployment/external publishing needs valid OWNER permit
     action_kind = str(item.get("publish_action_kind", ""))
@@ -650,8 +667,13 @@ def validate_work_bundle(
     bundle: dict[str, object],
     *,
     registry_dir: Path | None = None,
+    history: dict[str, dict[str, HistoryPin]] | None = None,
 ) -> tuple[ValidationFinding, ...]:
-    """Run all 33 blocking UWG v0.4 validation rules (VAL-01..VAL-33) offline."""
+    """Run all 33 blocking UWG v0.4 validation rules offline.
+
+    Supply trusted history pins by item ID and repository identity. History-dependent
+    landings without an external pin fail even if their stand-in trees match.
+    """
     findings: list[ValidationFinding] = []
     known_ns: set[str] = set()
     owners_map: dict[str, object] = {}
@@ -671,11 +693,12 @@ def validate_work_bundle(
     }
     frozen_digests = cast(dict[str, str], bundle.get("frozen_artefacts", {}))
 
+    pins = history if history is not None else {}
     _check_val01_acyclic(items, findings)
     _check_val02_ids_refs(bundle, items, known_ns, findings)
     _check_obligations(bundle, items_by_id, findings)
     for item in items:
-        _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, findings)
+        _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, pins, findings)
 
     # VAL-12: Forbidden vocabulary / vendor disclosure + unbroken JCS event hash chain
     for item in items:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -20,6 +21,7 @@ import pytest
 
 from ordinantia.cli import main
 from ordinantia.condition_dsl import ConditionExpression
+from ordinantia.history import HistoryPin, history_available
 from ordinantia.jcs import jcs_sha256
 from ordinantia.model_check import (
     INVARIANT_NAMES,
@@ -588,3 +590,91 @@ def test_bad_item_identity_precedes_obligations(ids: list[str | None]) -> None:
     findings = validate_work_bundle({"items": [{"id": key} for key in ids]})
     assert "VAL-02" in {f.rule for f in findings}
     assert "VAL-18" not in {f.rule for f in findings}
+
+
+def test_incomplete_landing_evidence() -> None:
+    """Never treat missing tree values or textual booleans as evidence."""
+    for rows in (
+        [],
+        [None],
+        [{"landed": True, "base_is_ancestor": True}],
+        [
+            {
+                "landed": True,
+                "base_is_ancestor": "false",
+                "landed_tree": "1" * 40,
+                "approved_tree": "1" * 40,
+            }
+        ],
+    ):
+        bundle = _clean_bundle()
+        item = cast(list[dict[str, object]], bundle["items"])[0]
+        item["work_landings"] = rows
+        assert [f.rule for f in validate_work_bundle(bundle)] == ["VAL-08"]
+
+
+@pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
+def test_history_sensitive_landing(tmp_path: Path, algorithm: str) -> None:
+    """Require complete ancestry even when the source tree and approval match."""
+    env = {
+        "HOME": str(tmp_path),
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, env=env, text=True).strip()
+
+    git("init", "-q", f"--object-format={algorithm}")
+    (tmp_path / "source").write_text("unchanged", encoding="utf-8")
+    git("add", "source")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    left = git("commit-tree", tree, "-p", base, "-m", "left")
+    right = git("commit-tree", tree, "-p", base, "-m", "right")
+    measured = git("commit-tree", tree, "-p", left, "-p", right, "-m", "merged")
+    git("update-ref", "HEAD", measured)
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    row = cast(list[dict[str, object]], item["work_landings"])[0]
+    row.update(
+        repository="demo",
+        landed_tree=tree,
+        approved_tree=tree,
+        history_required=True,
+        measured_commit=measured,
+        base_is_ancestor=True,
+    )
+    pin = HistoryPin(tmp_path, measured, base)
+    pins = {"ALPHA-1": {"demo": pin}}
+    assert validate_work_bundle(bundle, history=pins) == ()
+    assert [f.rule for f in validate_work_bundle(bundle)] == ["VAL-08"]
+    assert not history_available(pin, "2" * 40)
+    assert not history_available(HistoryPin(tmp_path, measured, "HEAD"), tree)
+    assert not history_available(HistoryPin(tmp_path, measured, "3" * 40), tree)
+    assert not history_available(HistoryPin(tmp_path / "missing", measured, base), tree)
+    git("update-ref", "HEAD", left)
+    assert git("rev-parse", "HEAD^{tree}") == tree
+    assert [f.rule for f in validate_work_bundle(bundle, history=pins)] == ["VAL-08"]
+    git("update-ref", "HEAD", measured)
+    shallow = tmp_path / ".git" / "shallow"
+    shallow.write_text(right + "\n", encoding="ascii")
+    assert [f.rule for f in validate_work_bundle(bundle, history=pins)] == ["VAL-08"]
+    shallow.unlink()
+    obj = tmp_path / ".git" / "objects" / right[:2] / right[2:]
+    content = obj.read_bytes()
+    obj.unlink()
+    assert [f.rule for f in validate_work_bundle(bundle, history=pins)] == ["VAL-08"]
+    obj.write_bytes((tmp_path / ".git" / "objects" / left[:2] / left[2:]).read_bytes())
+    assert not history_available(pin, tree)
+    obj.write_bytes(content)
+    assert validate_work_bundle(bundle, history=pins) == ()
+    del row["measured_commit"]
+    del row["history_required"]
+    row["repository"] = "changed"
+    assert [f.rule for f in validate_work_bundle(bundle, history=pins)] == ["VAL-08"]
+    (tmp_path / ".git" / "HEAD").write_text(tree + "\n", encoding="ascii")
+    assert not history_available(HistoryPin(tmp_path, tree, base), tree)

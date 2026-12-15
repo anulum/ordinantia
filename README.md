@@ -135,6 +135,29 @@ An invalid record or mismatch exits with code 4 without printing task text.
 The receipt checks schema and identity only. Bundle validation, approval
 and live admission remain separate.
 
+## History-dependent reviews
+
+When review evidence depends on Git history, set `history_required` to
+`true` on the work landing and record its `repository` identity and full
+`measured_commit`. Supply the checkout and baseline separately from trusted
+review records through the Python API.
+
+```python
+from ordinantia.history import HistoryPin
+from ordinantia.validator import validate_work_bundle
+
+pin = HistoryPin(checkout, measured_commit, baseline_commit)
+findings = validate_work_bundle(bundle, history={item_id: {repository: pin}})
+```
+
+VAL-08 checks completed code, task and release landings against the measured
+HEAD, approved tree and reachable baseline. It traverses all commit parents
+including merge branches. A shallow boundary, missing commit or inconsistent
+object digest blocks this review even if the files match. Supply a checkout
+at the measured revision. The check covers commit ancestry and the root
+tree. Reviewers still need to verify the actual evidence and working files.
+The offline CLI cannot resolve trusted pins from imported content.
+
 ## Offline task briefs
 
 Run either entry point on a bundle already scoped to the reader. Both write
