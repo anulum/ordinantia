@@ -73,6 +73,7 @@ def _offline_validate(
     *,
     bundle_path: Path | None = None,
     registry_dir: Path | None = None,
+    migration_grades: bool = False,
 ) -> tuple[int, dict[str, object]]:
     """Run offline structural and VAL-01..VAL-33 checks on a root or work bundle."""
     resolved = root.resolve()
@@ -80,12 +81,19 @@ def _offline_validate(
     issues: list[dict[str, str]] = []
     if not exists:
         issues.append({"rule": "VAL-00", "detail": "root directory does not exist"})
-    if bundle_path is not None:
+    if migration_grades and (bundle_path is None or registry_dir is None):
+        issues.append(
+            {"rule": "VAL-00", "detail": "--migration-grades requires --bundle and --registry-dir"}
+        )
+    elif bundle_path is not None:
         from ordinantia.context import read_record
-        from ordinantia.validator import validate_work_bundle
+        from ordinantia.validator import migration_grade_findings, validate_work_bundle
 
         try:
-            findings = validate_work_bundle(read_record(bundle_path), registry_dir=registry_dir)
+            bundle = read_record(bundle_path)
+            findings = validate_work_bundle(bundle, registry_dir=registry_dir)
+            if migration_grades:
+                findings += migration_grade_findings(bundle, cast(Path, registry_dir))
             issues.extend(f.to_dict() for f in findings)
         except (
             ValueError,
@@ -528,7 +536,12 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     elif subcmd == "validate":
         bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
         reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
-        code, payload = _offline_validate(Path(args.root), bundle_path=bundle, registry_dir=reg)
+        code, payload = _offline_validate(
+            Path(args.root),
+            bundle_path=bundle,
+            registry_dir=reg,
+            migration_grades=args.migration_grades,
+        )
     elif subcmd in {
         "definition-digest",
         "why",
@@ -605,6 +618,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     val_cmd.add_argument("--root", default=".", help="Work directory or repository root.")
     val_cmd.add_argument("--bundle", default=None, help="JSON work bundle to check (VAL-01..33).")
     val_cmd.add_argument("--registry-dir", default=None, help="Runtime registry directory.")
+    val_cmd.add_argument(
+        "--migration-grades",
+        action="store_true",
+        help="Check migration classes and severities with --bundle and --registry-dir.",
+    )
     val_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 
     pending = sub.add_parser(

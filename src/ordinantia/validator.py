@@ -846,3 +846,45 @@ def validate_work_bundle(
                 )
 
     return tuple(findings)
+
+
+def migration_grade_findings(
+    bundle: dict[str, object], registry_dir: Path
+) -> tuple[ValidationFinding, ...]:
+    """Check migration vocabulary without translating source grades or priority bands."""
+    from ordinantia.context import read_record
+    from ordinantia.schema_validation import load_schema
+
+    rows = read_record(registry_dir / "classes.json").get("classes")
+    items = bundle.get("items")
+    if not isinstance(rows, list) or not rows or not isinstance(items, list) or not items:
+        raise ValueError("migration requires class rows and work items")
+    registered: set[str] = set()
+    for row in rows:
+        code = row.get("code") if isinstance(row, dict) else None
+        if not isinstance(code, str) or not code.strip() or code in registered:
+            raise ValueError("invalid or duplicate class")
+        registered.add(code)
+    properties = cast(dict[str, dict[str, list[object]]], load_schema("work_item.v1")["properties"])
+    classes = properties["class"]["enum"]
+    grades = properties["severity"]["enum"]
+    findings: list[ValidationFinding] = []
+    for item in items:
+        subject = str(item.get("id", ""))
+        label = item.get("class")
+        if label not in classes:
+            findings.append(
+                ValidationFinding("D08-CLASS", subject, "class absent from work_item.v1")
+            )
+        elif label not in registered:
+            findings.append(
+                ValidationFinding("D08-CLASS", subject, "class absent from classes.json")
+            )
+        severity = item.get("severity")
+        if severity not in grades or (
+            severity is None and item.get("kind") not in ("container", "review")
+        ):
+            findings.append(
+                ValidationFinding("D08-GRADE", subject, "explicit work_item.v1 severity required")
+            )
+    return tuple(findings)

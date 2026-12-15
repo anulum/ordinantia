@@ -678,3 +678,43 @@ def test_history_sensitive_landing(tmp_path: Path, algorithm: str) -> None:
     assert [f.rule for f in validate_work_bundle(bundle, history=pins)] == ["VAL-08"]
     (tmp_path / ".git" / "HEAD").write_text(tree + "\n", encoding="ascii")
     assert not history_available(HistoryPin(tmp_path, tree, base), tree)
+
+
+def test_migration_grade_cli(tmp_path: Path) -> None:
+    """Do not infer aliases or turn source priority into a severity."""
+    import shutil
+
+    registry = tmp_path / "registries"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path = tmp_path / "bundle.json"
+    bundle = _clean_bundle()
+    items = cast(list[dict[str, object]], bundle["items"])
+    args = ["validate", "--offline", "--migration-grades", "--json"]
+    assert main(args, stdout=io.StringIO()) == 2
+    args.extend(["--bundle", str(path), "--registry-dir", str(registry)])
+
+    def check(status: int) -> list[dict[str, str]]:
+        raw = json.dumps(bundle)
+        path.write_text(raw, encoding="utf-8")
+        out = io.StringIO()
+        assert main(args, stdout=out) == status
+        assert path.read_text(encoding="utf-8") == raw
+        return cast(list[dict[str, str]], json.loads(out.getvalue())["issues"])
+
+    issues = check(2)
+    assert {i["detail"] for i in issues if i["rule"] == "D08-CLASS"} == {
+        "class absent from work_item.v1",
+        "class absent from classes.json",
+    }
+    assert sum(i["rule"] == "D08-GRADE" for i in issues) == 3
+    for item in items:
+        item["class"] = "feature"
+        if "severity" in item:
+            item["severity"] = "P2"
+    assert check(0) == []
+    items[0]["priority"] = "P1"
+    items[0]["severity"] = None
+    assert {"VAL-13", "D08-GRADE"} <= {i["rule"] for i in check(2)}
+    for rows in ([], [None], [{"code": "feature"}] * 2):
+        (registry / "classes.json").write_text(json.dumps({"classes": rows}), encoding="utf-8")
+        assert any(i["rule"] == "VAL-00" for i in check(2))
