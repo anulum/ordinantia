@@ -64,9 +64,17 @@ Markdown lists, checkboxes and tables produce drafts. Six-column tables
 headed ID, Track, Work item, Depends on, Acceptance gate and Status preserve
 those fields separately. Recognised Markdown headers also map Item or Work
 item, State or Status, Builder or Owner, Acceptance and gates or Gate, and
-ledger columns by name. The original state appears in `source_fields.status`
+ledger columns by name. A numeric ledger position stays in the source fields.
+Rows without permanent IDs receive snapshot-local keys. Keep a header above
+each separate table. Detached rows require review against the source.
+For COMPANY, both checked and unchecked boxes require review. Check deadlines
+and evidence before triage. Prepare sanitised inputs before scanning.
+Pattern redaction cannot guarantee removal of names, amounts or identifiers.
+Keep originals restricted and retain a private digest mapping. The original state appears in `source_fields.status`
 after redaction. The draft remains under review. Check `column_count_mismatch`
-and `unresolved_identifier` lines against the original before mapping them. Plain TSV expects a unique header, one physical
+and `unresolved_identifier` lines against the original before mapping them.
+
+Plain TSV expects a unique header, one physical
 line per record and one `task` or `tasks` column. A plural cell stays together.
 Known task, ownership, scope, revision and gate fields appear as inert text
 in `source_fields`. Review any zero-based `unmapped_column_indices` against

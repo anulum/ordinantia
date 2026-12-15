@@ -493,7 +493,38 @@ _COLUMN_NAMES: Final = {
     "state": "status",
     "next action": "next_action",
     "updated (utc)": "updated_utc",
+    "row id": "id",
+    "task": "work_item",
+    "atomic work unit": "work_item",
+    "target repository": "repository",
+    "repository": "repository",
+    "priority": "priority",
+    "owner seat": "owner",
+    "owner of next step": "next_owner",
+    "owner / requester": "owner_requester",
+    "next": "next_action",
+    "updated": "updated",
+    "note": "note",
+    "date": "date",
+    "topic": "work_item",
+    "invention": "work_item",
+    "key file": "key_file",
+    "urgency": "urgency",
+    "prior request / topic": "work_item",
+    "closed (utc)": "closed_utc",
+    "verified (utc)": "verified_utc",
+    "settling evidence (canonical record path & sha-256 proof)": "settlement",
+    "settling evidence (commit sha / canonical record path)": "settlement",
+    "source": "source",
+    "settled by or gate": "settlement_or_gate",
+    "machine-checkable gate": "acceptance",
 }
+
+
+def _column_name(name: str) -> str:
+    if re.fullmatch(r"acceptance gate \(dod [0-9]{4}-[0-9]{2}-[0-9]{2}\)", name):
+        return "acceptance"
+    return _COLUMN_NAMES.get(name, "")
 
 
 def _work_columns(cells: list[str]) -> list[str]:
@@ -501,7 +532,21 @@ def _work_columns(cells: list[str]) -> list[str]:
     names = [cell.casefold().removesuffix(" (one reviewed commit)") for cell in cells]
     if names == ["item", "status", "exact reason"]:
         return ["id", "status", "exact_reason"]
-    columns = [_COLUMN_NAMES.get(name, "") for name in names]
+    if names == ["finding", "state", "accountable owner", "acceptance / next action"]:
+        return ["id", "status", "owner", "acceptance_or_next_action"]
+    if names == ["finding", "state", "owner", "acceptance"]:
+        return ["id", "status", "owner", "acceptance"]
+    columns = [_column_name(name) for name in names]
+    if columns == [
+        "priority",
+        "work_item",
+        "repository",
+        "owner",
+        "depends_on",
+        "acceptance",
+        "status",
+    ]:
+        return columns
     if (
         "" in columns
         or len(set(columns)) != len(columns)
@@ -517,7 +562,17 @@ def _project_cells(columns: list[str], cells: list[str]) -> tuple[str, dict[str,
     for key, value in zip(columns, cells, strict=True):
         fields[key], n = redact_sensitive_text(value)
         count += n
-    return fields.pop("id"), fields, count
+    item_id = fields.pop("id", "").removeprefix("`").removesuffix("`")
+    if re.fullmatch(r"[0-9]+[a-z]?", item_id):
+        fields["ordinal"] = item_id
+        item_id = ""
+    return item_id, fields, count
+
+
+def _valid_row_key(item_id: str, fields: dict[str, str]) -> bool:
+    if item_id:
+        return bool(re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}(?:[.][0-9]+)?", item_id))
+    return bool(fields.get("work_item") and ("ordinal" in fields or "priority" in fields))
 
 
 def _work_tables(
@@ -531,6 +586,9 @@ def _work_tables(
         if number != previous + 1:
             columns = []
         previous = number
+        if skip and re.fullmatch(r"\|.*<!--.*-->.*\|\s*", line):
+            structure[str(number)] = "inline_comment"
+            continue
         if skip or not line.startswith("|"):
             columns = []
             continue
@@ -543,7 +601,7 @@ def _work_tables(
                 structure[str(number)] = "column_count_mismatch"
                 continue
             item_id, fields, count = _project_cells(columns, cells)
-            if re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", item_id):
+            if _valid_row_key(item_id, fields):
                 tables[number] = (item_id, fields, count)
             else:
                 structure[str(number)] = "unresolved_identifier"
@@ -610,7 +668,7 @@ def _scan_plan(
         redactions += count
         checkbox_index += int(kind == "checkbox")
         legacy = _LEGACY_ID_RE.match(clean.lstrip("*` "))
-        explicit = marker if kind == "table" else (legacy[1] if legacy else None)
+        explicit = (marker or None) if kind == "table" else (legacy[1] if legacy else None)
         auto = f"MD-{tag}-{checkbox_index:04d}" if kind == "checkbox" else f"ROW-{tag}-{number}"
         candidates.append(
             ImportedCandidate(
@@ -751,6 +809,24 @@ def _recheck_plans(
             raise RuntimeError("planning source changed during scan")
 
 
+def _review_company_checkboxes(
+    namespace: str, rows: list[ImportedCandidate]
+) -> list[ImportedCandidate]:
+    """Keep time-limited obligations under review regardless of checkbox state."""
+    if namespace != "COMPANY":
+        return rows
+    return [
+        replace(
+            row,
+            state="review",
+            source_fields={"checkbox": "unchecked" if row.state == "ready" else "checked"},
+        )
+        if row.source_kind == "checkbox"
+        else row
+        for row in rows
+    ]
+
+
 def import_namespace_readonly(
     namespace: str,
     *,
@@ -825,6 +901,8 @@ def import_namespace_readonly(
         all_candidates.extend(replace(c, source_path=names[sqlite_db_path]) for c in db_items)
         base_definitions[names[sqlite_db_path]] = db_sha
         redactions_total += n_red
+
+    all_candidates = _review_company_checkboxes(namespace, all_candidates)
 
     # Never merge colliding rows. The source coordinates distinguish proposals.
     seen_ids: set[str] = set()

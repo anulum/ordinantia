@@ -861,3 +861,60 @@ def test_header_projection_keeps_source_state_separate(tmp_path: Path) -> None:
         "review_reasons"
     ]
     assert reasons["4"] == "column_count_mismatch" and reasons["5"] == "unresolved_identifier"
+
+
+def test_register_without_id_and_local_ledger_ordinals(tmp_path: Path) -> None:
+    """Keep ledger numbers scoped to a file and separate deadlines from readiness."""
+    p = tmp_path / "plan.md"
+    p.write_text(
+        "| Priority | Item | Target Repository | Owner Seat | Depends On | "
+        "Acceptance Gate (DoD 2026-11-07) | Status |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| P1 | Inspect | repo | Team | — | tests | open |\n"
+        "| Row ID | Repository | Track | Atomic Work Unit | "
+        "Depends on | Acceptance Gate | Status |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| `ORG-12` | repo | QA | Check | — | test | open |\n"
+        "| Finding | State | Accountable owner | Acceptance / next action |\n|---|---|---|---|\n"
+        "| QA-2 | VERIFY | Team | Request review |\n"
+        "| Finding | State | Owner | Acceptance |\n|---|---|---|---|\n"
+        "| QA-3 | OPEN | Team | Confirm |\n"
+        "- [ ] Past due\n- [x] Marked complete\n"
+    )
+    ledgers = [tmp_path / f"ledger{i}.md" for i in range(2)]
+    for ledger in ledgers:
+        ledger.write_text(
+            "| # | Task | Status | Owner | Next | Updated |\n|---|---|---|---|---|---|\n"
+            "| 0 | Review | Waiting | Team | Reply | Today |\n"
+        )
+    cs, d = import_namespace_readonly("COMPANY", planning_files=[p, *ledgers])
+    rows = [patch["value"] for patch in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["title"] for r in rows] == [
+        "Review",
+        "Review",
+        "Inspect",
+        "Check",
+        "QA-2",
+        "QA-3",
+        "Past due",
+        "Marked complete",
+    ]
+    assert all(r["state"] == "review" for r in rows)
+    assert all(r["is_auto_id"] for r in rows[:3]) and not d["duplicate_legacy_ids"]
+    assert rows[3]["legacy_id"] == "ORG-12"
+    assert cast(dict[str, str], rows[0]["source_fields"])["ordinal"] == "0"
+    assert rows[-2]["source_fields"] == {"checkbox": "unchecked"}
+    assert rows[-1]["source_fields"] == {"checkbox": "checked"}
+
+
+def test_inline_comment_holds_one_row_and_preserves_table_context(tmp_path: Path) -> None:
+    """Keep excluded text private and resume only a contiguous table."""
+    p = tmp_path / "ledger.md"
+    p.write_text(
+        "| ID | Task | Status | Date |\n|---|---|---|---|\n"
+        "| T0.1 | <!-- ignore this --> | done | today |\n"
+        "| T0.2 | Review | waiting | today |\n"
+    )
+    cs, d = import_namespace_readonly("COMPANY", planning_files=[p])
+    assert d["total_candidates"] == 1 and "ignore this" not in json.dumps(cs)
+    assert "T0.2" in json.dumps(cs) and "inline_comment" in json.dumps(d)

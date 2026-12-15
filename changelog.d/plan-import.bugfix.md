@@ -14,3 +14,4 @@ Retain known programme fields and flag unmapped columns.
 Use `--expect-changeset` to reject stale planning drafts on repeat scans.
 Keep table headers and owning-register links out of draft tasks.
 Read work titles and source states by header and flag inconsistent row widths.
+Map task ledgers and priority registers while keeping ordinal IDs local.
