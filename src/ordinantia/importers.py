@@ -855,7 +855,10 @@ def import_namespace_readonly(
     names = _source_names(sources, base_root)
     missing = sorted(names[p] for p in sources if not p.is_file())
 
-    for p in sorted(planning_files):
+    # Keep component ordering stable across aliases and mixed absolute/relative inputs.
+    source_order = {path: Path(name) for path, name in names.items()}
+
+    for p in sorted(planning_files, key=source_order.__getitem__):
         if p.is_file():
             rel = names[p]
             items, sha, n_red = _scan_plan(p, rel, True, ledger)
@@ -863,7 +866,7 @@ def import_namespace_readonly(
             base_definitions[rel] = sha
             redactions_total += n_red
 
-    for p in sorted(untracked_todo_files):
+    for p in sorted(untracked_todo_files, key=source_order.__getitem__):
         if p.is_file():
             rel = names[p]
             items, sha, n_red = _scan_plan(p, rel, False, ledger)

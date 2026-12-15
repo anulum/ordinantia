@@ -918,3 +918,33 @@ def test_inline_comment_holds_one_row_and_preserves_table_context(tmp_path: Path
     cs, d = import_namespace_readonly("COMPANY", planning_files=[p])
     assert d["total_candidates"] == 1 and "ignore this" not in json.dumps(cs)
     assert "T0.2" in json.dumps(cs) and "inline_comment" in json.dumps(d)
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_review_identity_uses_canonical_source_order(tmp_path: Path, tracked: bool) -> None:
+    """Equivalent spellings must preserve patch order and review identity for both roles."""
+    for folder in ("0", "a", "b"):
+        (tmp_path / folder).mkdir()
+    a = tmp_path / "a" / "plan.md"
+    b = tmp_path / "b" / "owners.tsv"
+    a.write_text("| ID | Work item | Acceptance |\n|---|---|---|\n| QA-1 | Audit | Verify |\n")
+    b.write_text("task\tacceptance\nQA-2\tVerify\n")
+    alias = tmp_path / "0" / ".." / "b" / "owners.tsv"
+
+    def scan(second: Path) -> tuple[dict[str, object], dict[str, object]]:
+        paths = [second, a]
+        return import_namespace_readonly(
+            "LAB",
+            base_root=tmp_path,
+            planning_files=paths if tracked else (),
+            untracked_todo_files=() if tracked else paths,
+        )
+
+    expected = scan(b)
+    assert scan(alias) == expected
+    patches = cast(list[dict[str, dict[str, object]]], expected[0]["patches"])
+    first, last = (patch["value"] for patch in patches)
+    assert first["source_path"] == "a/plan.md"
+    assert first["missing_fields"] == ["severity", "estimate_hours"]
+    assert last["missing_fields"] == ["severity", "estimate_hours", "acceptance"]
+    assert cast(dict[str, str], last["source_fields"])["acceptance"] == "Verify"
