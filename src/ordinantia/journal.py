@@ -20,6 +20,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from uuid import uuid4
 
 from .jcs import canonicalise_jcs, jcs_sha256
@@ -187,6 +188,24 @@ def prune(db: sqlite3.Connection, now: datetime) -> int:
         ).rowcount
 
 
+def check_envelope(event: Document, seq: int, tips: dict[str, str]) -> str:
+    """Verify one full journal envelope and advance its namespace only on success."""
+    if not valid_event(event):
+        raise ValueError("invalid stored event")
+    data = cast(Document, event["data"])
+    namespace = data.get("namespace")
+    if not isinstance(namespace, str) or not namespace.strip():
+        raise ValueError("missing event namespace")
+    if (
+        event["seq"] != seq
+        or event["prev_event_sha256"] != tips.get(namespace, _genesis(namespace))
+        or event["jcs_sha256"] != jcs_sha256(data)
+    ):
+        raise ValueError("event integrity failure")
+    tips[namespace] = jcs_sha256(event)
+    return namespace
+
+
 def audit(db: sqlite3.Connection) -> dict[str, str]:
     """Check each envelope and its SQL projection in one snapshot before replay.
 
@@ -198,10 +217,8 @@ def audit(db: sqlite3.Connection) -> dict[str, str]:
         "payload_jcs,prevsha256,event_sha256 FROM uwg_events ORDER BY uwgseq"
     )
     for seq, row in enumerate(rows, 1):
-        namespace, payload = row[7], row[8]
-        event = json.loads(payload)
-        if not valid_event(event):
-            raise ValueError("invalid stored event")
+        event = json.loads(row[8])
+        namespace = check_envelope(event, seq, tips)
         expected = (
             seq,
             event["id"],
@@ -210,17 +227,11 @@ def audit(db: sqlite3.Connection) -> dict[str, str]:
             event["source"],
             event["subject"],
             event["time"],
-            event["data"].get("namespace"),
+            namespace,
             canonicalise_jcs(event),
-            tips.get(namespace, _genesis(namespace)),
-            jcs_sha256(event),
+            event["prev_event_sha256"],
+            tips[namespace],
         )
-        if (
-            tuple(row) != expected
-            or event["seq"] != seq
-            or event["prev_event_sha256"] != row[9]
-            or event["jcs_sha256"] != jcs_sha256(event["data"])
-        ):
+        if tuple(row) != expected:
             raise ValueError("event integrity failure")
-        tips[namespace] = row[10]
     return tips

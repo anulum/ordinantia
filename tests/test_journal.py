@@ -22,6 +22,7 @@ import pytest
 from ordinantia import journal, leases
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.journal import Outcome, Request, audit, commit, prune
+from ordinantia.validator import validate_work_bundle
 
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
 REQ = Request("worker-a", "first", "ABC", "ABC-1", "work.claim_exec", {"a": 1, "b": 2})
@@ -159,3 +160,36 @@ def test_bounded_pruning() -> None:
         assert prune(db, later) == 1000
         assert prune(db, later) == 1
         assert db.execute("SELECT count(*) FROM uwg_events").fetchone() == (1001,)
+
+
+def test_offline_history_from_live_rows() -> None:
+    """Check an interleaved export through the public offline validator."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        commit(db, replace(REQ, caller="b", namespace="DEF", subject="DEF-1"), NOW, claim)
+        commit(db, replace(REQ, key="third", subject="ABC-2"), NOW, claim)
+        events = [
+            json.loads(row[0])
+            for row in db.execute("SELECT payload_jcs FROM uwg_events ORDER BY uwgseq")
+        ]
+    assert validate_work_bundle({"events": events}) == ()
+    first, second, third = events
+    legacy = {"id": "legacy", "uwgseq": 1}
+    for bad in (
+        None,
+        [None],
+        [first, third],
+        [first, legacy],
+        [legacy, first],
+        [dict(first, uwgseq=1)],
+        [dict(first, prev_event_sha256="0" * 64)],
+        [dict(first, data={})],
+        [dict(first, data={"namespace": " "})],
+        [first, dict(second, id=first["id"])],
+        [first, second, dict(third, prev_event_sha256=jcs_sha256(second))],
+        [dict(first, data={**first["data"], "seat": "changed"})],
+        [legacy, {"uwgseq": 2, "prevsha256": "0" * 64}],
+        [{"uwgseq": True}],
+    ):
+        assert [f.rule for f in validate_work_bundle({"events": bad})] == ["VAL-12"]

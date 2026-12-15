@@ -19,6 +19,7 @@ from typing import Final, cast
 
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import jcs_sha256
+from ordinantia.journal import check_envelope
 from ordinantia.obligations import _TOKEN, follow_up
 from ordinantia.registries import (
     load_namespaces,
@@ -615,6 +616,36 @@ def _check_obligations(
             findings.append(ValidationFinding("VAL-18", key, f"unresolved obligation {row['id']}"))
 
 
+def _validate_events(events: object) -> None:
+    if not isinstance(events, list) or any(not isinstance(e, dict) for e in events):
+        raise ValueError("expected event records")
+    if all("uwgseq" in event for event in events):
+        _validate_legacy_chain(events)
+        return
+    tips: dict[str, str] = {}
+    ids: set[str] = set()
+    for seq, event in enumerate(events, 1):
+        check_envelope(event, seq, tips)
+        if event["id"] in ids:
+            raise ValueError("duplicate event")
+        ids.add(event["id"])
+
+
+def _validate_legacy_chain(events: list[dict[str, object]]) -> None:
+    previous: str | None = None
+    last = 0
+    for event in events:
+        if event.keys() & {"seq", "schema_version", "prev_event_sha256", "jcs_sha256"}:
+            raise ValueError("mixed event formats")
+        seq = event["uwgseq"]
+        if type(seq) is not int or seq <= last:
+            raise ValueError("non-monotonic uwgseq")
+        if previous is not None and event.get("prevsha256") != previous:
+            raise ValueError("broken legacy chain")
+        previous = jcs_sha256(event)
+        last = seq
+
+
 def validate_work_bundle(
     bundle: dict[str, object],
     *,
@@ -654,18 +685,10 @@ def validate_work_bundle(
                 findings.append(
                     ValidationFinding("VAL-12", str(item.get("id")), f"forbidden term {bad_word!r}")
                 )
-    prev_sha: str | None = None
-    prev_seq = 0
-    for ev in cast(list[dict[str, object]], bundle.get("events", [])):
-        seq = int(cast(int, ev.get("uwgseq", 0)))
-        if seq <= prev_seq:
-            findings.append(ValidationFinding("VAL-12", str(ev.get("id")), "non-monotonic uwgseq"))
-        if prev_sha is not None and ev.get("prevsha256") != prev_sha:
-            findings.append(
-                ValidationFinding("VAL-12", str(ev.get("id")), "broken event hash chain")
-            )
-        prev_seq = seq
-        prev_sha = jcs_sha256(ev)
+    try:
+        _validate_events(bundle.get("events", []))
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        findings.append(ValidationFinding("VAL-12", "events", "invalid event history"))
 
     # VAL-19: No orphan commits on post-cut-over main (unless exempted bot/break-glass)
     for commit in cast(list[dict[str, object]], bundle.get("main_commits", [])):
