@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — offline journal recovery rehearsal
+"""Compare committed history with independently pinned pre-K2 checkpoints.
+
+The caller records exclusive batches at service boundaries such as hourly
+ticks or clean shutdown. These unsigned records never authorize dispatch.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from .crypto import merkle_leaf_hash, merkle_node_hash
+from .jcs import jcs_sha256
+from .journal import verified_digests
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """Merkle root over raw event digest bytes for an inclusive sequence range."""
+
+    first: int
+    last: int
+    root: str
+    signature_status: str = "unsigned_pre_k2_dry_run"
+
+
+@dataclass(frozen=True)
+class Rehearsal:
+    """Separate externally pinned history from subsequent locally consistent rows."""
+
+    pinned_through: int
+    observed_through: int
+    namespace_tips: dict[str, str]
+
+
+class _Tree:
+    """Keep only one completed subtree for each occupied binary digit."""
+
+    def __init__(self) -> None:
+        self.peaks: dict[int, bytes] = {}
+
+    def add(self, digest: str) -> None:
+        """Append a leaf and combine consecutive subtrees of equal height."""
+        node = merkle_leaf_hash(bytes.fromhex(digest))
+        height = 0
+        while height in self.peaks:
+            node = merkle_node_hash(self.peaks.pop(height), node)
+            height += 1
+        self.peaks[height] = node
+
+    def root(self) -> str:
+        """Fold the youngest subtree into its older left siblings."""
+        heights = iter(sorted(self.peaks))
+        node = self.peaks[next(heights)]
+        for height in heights:
+            node = merkle_node_hash(self.peaks[height], node)
+        return node.hex()
+
+
+def _require_committed(db: sqlite3.Connection) -> None:
+    if db.in_transaction:
+        raise ValueError("recovery requires a fresh committed snapshot")
+
+
+def capture_dry_run(db: sqlite3.Connection, after: int = 0) -> Checkpoint:
+    """Capture all new rows after the previous externally retained boundary."""
+    _require_committed(db)
+    if type(after) is not int or after < 0:
+        raise ValueError("invalid checkpoint boundary")
+    tree = _Tree()
+    last = 0
+    for last, (_, digest) in enumerate(verified_digests(db), 1):
+        if last > after:
+            tree.add(digest)
+    if last <= after:
+        raise ValueError("no new committed events")
+    return Checkpoint(after + 1, last, tree.root())
+
+
+def manifest_digest(checkpoints: Iterable[Checkpoint]) -> str:
+    """Pin the ordered intervals and their status separately from the database."""
+    return jcs_sha256(
+        {
+            "schema": "ordinantia.uwg.rehearsal.v1",
+            "intervals": [[c.first, c.last, c.root, c.signature_status] for c in checkpoints],
+        }
+    )
+
+
+def _checked_intervals(checkpoints: Iterable[Checkpoint], pin: str) -> tuple[Checkpoint, ...]:
+    intervals = tuple(checkpoints)
+    if not intervals or manifest_digest(intervals) != pin:
+        raise ValueError("missing or mismatched recovery manifest")
+    previous = 0
+    for c in intervals:
+        if (
+            c.signature_status != "unsigned_pre_k2_dry_run"
+            or type(c.first) is not int
+            or type(c.last) is not int
+            or c.first != previous + 1
+            or c.last < c.first
+        ):
+            raise ValueError("invalid dry-run interval")
+        previous = c.last
+    return intervals
+
+
+def rehearse_recovery(
+    db: sqlite3.Connection, checkpoints: Iterable[Checkpoint], *, expected_manifest_sha256: str
+) -> Rehearsal:
+    """Verify every pinned interval plus the unanchored tail in one read snapshot."""
+    intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
+    _require_committed(db)
+    pending = iter(intervals)
+    current = next(pending)
+    tips: dict[str, str] = {}
+    tree = _Tree()
+    seq = 0
+    for seq, (namespace, digest) in enumerate(verified_digests(db), 1):
+        tips[namespace] = digest
+        if seq > intervals[-1].last:
+            continue
+        tree.add(digest)
+        if seq == current.last:
+            if tree.root() != current.root:
+                raise ValueError("checkpoint root mismatch")
+            current = next(pending, current)
+            tree = _Tree()
+    if seq < intervals[-1].last:
+        raise ValueError("journal truncated before checkpoint")
+    return Rehearsal(intervals[-1].last, seq, tips)

@@ -20,8 +20,10 @@ from pathlib import Path
 import pytest
 
 from ordinantia import journal, leases
+from ordinantia.crypto import compute_merkle_root
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.journal import Outcome, Request, audit, commit, prune
+from ordinantia.recovery import capture_dry_run, manifest_digest, rehearse_recovery
 from ordinantia.validator import validate_work_bundle
 
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
@@ -193,3 +195,83 @@ def test_offline_history_from_live_rows() -> None:
         [{"uwgseq": True}],
     ):
         assert [f.rule for f in validate_work_bundle({"events": bad})] == ["VAL-12"]
+
+
+def test_recovery_from_pinned_ranges(tmp_path: Path) -> None:
+    """Check persisted intervals after reconnect and report later unpinned rows."""
+    path = tmp_path / "recovery.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        initialize(db)
+        with pytest.raises(ValueError, match="no new"):
+            capture_dry_run(db)
+        with pytest.raises(ValueError, match="boundary"):
+            capture_dry_run(db, after=True)
+        commit(db, REQ, NOW, claim)
+        first = capture_dry_run(db)
+        assert first.signature_status == "unsigned_pre_k2_dry_run"
+        commit(db, replace(REQ, caller="b", namespace="DEF", subject="DEF-1"), NOW, claim)
+        second = capture_dry_run(db, after=first.last)
+        checkpoints = (first, second)
+        pin = manifest_digest(checkpoints)
+        commit(db, replace(REQ, key="k3", subject="ABC-2"), NOW, claim)
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        result = rehearse_recovery(db, checkpoints, expected_manifest_sha256=pin)
+        assert result.pinned_through == 2 and result.observed_through == 3
+        assert result.namespace_tips == audit(db)
+        with pytest.raises(ValueError, match="manifest"):
+            rehearse_recovery(db, [first], expected_manifest_sha256=pin)
+        for bad in (
+            replace(second, first=1),
+            replace(second, last=1),
+            replace(second, signature_status="signed"),
+            replace(second, last=True),
+        ):
+            mixed = [first, bad]
+            with pytest.raises(ValueError, match="interval"):
+                rehearse_recovery(db, mixed, expected_manifest_sha256=manifest_digest(mixed))
+        db.execute("BEGIN")
+        with pytest.raises(ValueError, match="committed"):
+            capture_dry_run(db)
+
+
+def test_truncation_and_alternate_history() -> None:
+    """Detect a missing suffix and a consistent but different database of equal length."""
+    with (
+        closing(sqlite3.connect(":memory:")) as original,
+        closing(sqlite3.connect(":memory:")) as restored,
+    ):
+        for db in (original, restored):
+            initialize(db)
+        commit(original, REQ, NOW, claim)
+        original.backup(restored)
+        commit(original, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
+        checkpoint = capture_dry_run(original)
+        pin = manifest_digest([checkpoint])
+        assert audit(restored)
+        with pytest.raises(ValueError, match="truncated"):
+            rehearse_recovery(restored, [checkpoint], expected_manifest_sha256=pin)
+        commit(restored, replace(REQ, key="other", subject="ABC-2", caller="seat-c"), NOW, claim)
+        assert audit(restored)
+        with pytest.raises(ValueError, match="root mismatch"):
+            rehearse_recovery(restored, [checkpoint], expected_manifest_sha256=pin)
+
+
+def test_streaming_roots_match_reference() -> None:
+    """Compare uneven and power-of-two interval roots to the existing crypto implementation."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        with leases.transaction(db):
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,'ABC','ready',?)",
+                ((f"ABC-{n}", "a" * 64) for n in range(3, 18)),
+            )
+        for n in range(1, 18):
+            commit(db, replace(REQ, subject=f"ABC-{n}", key=str(n)), NOW, claim)
+        hashes = [
+            bytes.fromhex(row[0])
+            for row in db.execute("SELECT event_sha256 FROM uwg_events ORDER BY uwgseq")
+        ]
+        for start in (0, 1, 2, 4, 9, 16):
+            assert capture_dry_run(db, start).root == compute_merkle_root(hashes[start:]).hex()

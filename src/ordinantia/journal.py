@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -211,6 +211,11 @@ def audit(db: sqlite3.Connection) -> dict[str, str]:
 
     Compare the returned tips to independently retained anchors for truncation detection.
     """
+    return dict(verified_digests(db))
+
+
+def verified_digests(db: sqlite3.Connection) -> Iterator[tuple[str, str]]:
+    """Stream namespace and envelope hash in global order from one verified snapshot."""
     tips: dict[str, str] = {}
     rows = db.execute(
         "SELECT uwgseq,event_id,specversion,type,source,subject,time_utc,namespace,"
@@ -234,4 +239,4 @@ def audit(db: sqlite3.Connection) -> dict[str, str]:
         )
         if tuple(row) != expected:
             raise ValueError("event integrity failure")
-    return tips
+        yield namespace, tips[namespace]
