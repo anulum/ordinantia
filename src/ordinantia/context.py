@@ -167,6 +167,73 @@ def _decode_record(text: str) -> Record:
     return cast(Record, raw)
 
 
+def _draft_gaps(item: Record) -> list[str]:
+    """Check the projected definition without supplying an estimate."""
+    digest = jcs_sha256({k: v for k, v in item.items() if k != "definition_sha256"})
+    gaps: list[str] = []
+    if item.get("definition_sha256", digest) != digest:
+        gaps.append("digest_mismatch")
+    if validate_instance("work_item.v1", {**item, "definition_sha256": digest}):
+        gaps.append("schema")
+    requires = item.get("requires")
+    if not isinstance(requires, dict) or "estimate_hours" not in requires:
+        gaps.append("missing_estimate")
+    return gaps
+
+
+def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
+    """Return positions of gates lacking their condition or specification."""
+    gates = item.get("acceptance")
+    if not isinstance(gates, list):
+        raise ValueError("invalid acceptance list")
+    if item.get("claimable") and not gates:
+        gaps.append("missing_acceptance")
+    incomplete = []
+    for number, gate in enumerate(gates, 1):
+        if not isinstance(gate, dict):
+            raise ValueError("invalid acceptance gate")
+        field = "condition" if gate.get("kind") == "condition" else "spec"
+        if not gate.get(field):
+            incomplete.append(number)
+    if incomplete:
+        gaps.append("missing_gate_detail")
+    return incomplete
+
+
+def review_drafts(path: Path, *, expected: str | None = None) -> Record:
+    """Report draft gaps by one-based position, without disclosing source values."""
+    data = _bounded(path)
+    pin = hashlib.sha256(data).hexdigest()
+    if expected is not None and pin != expected:
+        raise ValueError("draft source changed")
+    items = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+        raise ValueError("expected a bounded array of work items")
+    _check_text(items)
+    seen: set[str] = set()
+    rows: list[Record] = []
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError("invalid draft")
+        uid = item.get("id")
+        if not isinstance(uid, str) or not uid or uid in seen:
+            raise ValueError("missing or duplicate identity")
+        seen.add(uid)
+        gaps = _draft_gaps(item)
+        incomplete = _review_acceptance(item, gaps)
+        if gaps:
+            rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
+    return {
+        "command": "review-drafts",
+        "mode": "offline",
+        "source_sha256": pin,
+        "count": len(items),
+        "findings": rows,
+        "draft_only": True,
+        "permitted_effects": [],
+    }
+
+
 def definition_receipt(path: Path, *, expected: str | None = None) -> Record:
     """Check a work_item.v1 candidate against the offline JCS projection."""
     item = _decode_record(_bounded(path).decode("utf-8"))

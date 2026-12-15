@@ -446,11 +446,23 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
         stream.write(f"ordinantia {payload['command']} ({payload['mode']}): {payload['status']}\n")
 
 
+def _review_definitions(args: argparse.Namespace, stream: TextIO) -> int:
+    """Emit an offline batch report or a single definition receipt."""
+    from ordinantia.context import definition_receipt, review_drafts
+    from ordinantia.jcs import canonicalise_jcs
+
+    if args.work_command == "review-drafts":
+        report = review_drafts(args.file, expected=args.expect_source_sha256)
+    else:
+        report = definition_receipt(args.file, expected=args.expect_sha256)
+    stream.write(canonicalise_jcs(report) + "\n")
+    return 2 if report.get("findings") else 0
+
+
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
     from ordinantia.context import (
         brief,
-        definition_receipt,
         intake,
         intake_events,
         read_record,
@@ -460,10 +472,8 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.obligations import queue_projection
 
     try:
-        if args.work_command == "definition-digest":
-            result = definition_receipt(args.file, expected=args.expect_sha256)
-            stream.write(canonicalise_jcs(result) + "\n")
-            return 0
+        if args.work_command in {"review-drafts", "definition-digest"}:
+            return _review_definitions(args, stream)
         if args.work_command == "receive":
             received = receive(
                 args.file if args.file is not None else sys.stdin.buffer,
@@ -544,6 +554,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         )
     elif subcmd in {
         "definition-digest",
+        "review-drafts",
         "why",
         "brief",
         "follow-up",
@@ -656,6 +667,13 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     intake_cmd.add_argument("--instruction-file", type=Path)
     intake_cmd.add_argument("--instruction-sha256")
     intake_cmd.add_argument("--json", action="store_true", default=True)
+
+    review = sub.add_parser(
+        "review-drafts", help="Check an offline JSON array of up to 1000 definitions for gaps."
+    )
+    review.add_argument("--file", type=Path, required=True)
+    review.add_argument("--expect-source-sha256", help="Require this exact source file SHA-256.")
+    review.set_defaults(json=True)
 
     digest_cmd = sub.add_parser(
         "definition-digest", help="Calculate or verify a draft work_item.v1 digest offline."
