@@ -336,12 +336,18 @@ class DeliverySession:
             return advanced
 
 
+@dataclass(frozen=True, eq=False, slots=True)
+class BoardTicket:
+    """Opaque, single-use queue entry. Only the issuing channel can redeem it."""
+
+
 class BoardChannel:
     """One namespace on a verified connection, owned by a trusted transport adapter.
 
     Resolve recipient-specific admission on every call. The enqueue callback must
     synchronously accept immutable bytes for this exact route or return False.
-    It must not reenter the channel. Transport writes never imply receipt.
+    For deferred writes queue only a ticket and release it at the writer.
+    Callbacks must not reenter the channel. Transport writes never imply receipt.
     """
 
     def __init__(
@@ -359,6 +365,7 @@ class BoardChannel:
         self._namespace = namespace
         self._current = current
         self._lock = Lock()
+        self._queued: tuple[BoardTicket, BoardAdmission] | None = None
         self._active: tuple[BoardAdmission, DeliveryAttempt] | None = None
 
     def close(self) -> None:
@@ -366,6 +373,7 @@ class BoardChannel:
         with self._lock:
             self._nonce = ""
             self._active = None
+            self._queued = None
 
     def _grant(self) -> BoardAdmission:
         grant = self._current(self._identity, self._namespace)
@@ -378,6 +386,18 @@ class BoardChannel:
             raise ValueError("board permission changed")
         return grant
 
+    def reserve(self) -> BoardTicket:
+        """Supersede prior work without placing any board content in the queue."""
+        with self._lock:
+            self._active = None
+            self._queued = None
+            grant = self._grant()
+            if monotonic_ns() >= grant.expires_ns:
+                raise ValueError("expired board permission")
+            ticket = BoardTicket()
+            self._queued = ticket, grant
+            return ticket
+
     def dispatch(
         self,
         db: sqlite3.Connection,
@@ -385,17 +405,30 @@ class BoardChannel:
         *,
         enqueue: Callable[[DeliveryAttempt, bytes], bool],
     ) -> None:
-        """Supersede earlier retries and require a live grant at handoff."""
+        """Immediate handoff for a synchronous writer."""
+        self.release(self.reserve(), db, items, write=enqueue)
+
+    def release(
+        self,
+        ticket: BoardTicket,
+        db: sqlite3.Connection,
+        items: list[dict[str, object]],
+        *,
+        write: Callable[[DeliveryAttempt, bytes], bool],
+    ) -> None:
+        """Consume the ticket even on failure and project under its original grant."""
         with self._lock:
-            self._active = None
-            grant = self._grant()
+            if self._queued is None or self._queued[0] is not ticket:
+                raise ValueError("invalid board ticket")
+            _, grant = self._queued
+            self._queued = None
             payload = project_admitted_board(
                 db, self._namespace, items, current=lambda: self._check(grant)
             )
             attempt = prepare_attempt(self._identity, "work.board_summary", grant.mark, payload)
             wire = canonicalise_jcs(payload).encode()
             self._check(grant)
-            if enqueue(attempt, wire) is not True:
+            if write(attempt, wire) is not True:
                 raise RuntimeError("board handoff failed")
             self._active = grant, attempt
 

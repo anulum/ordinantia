@@ -971,3 +971,72 @@ def test_board_channel_receipts(tmp_path: Path) -> None:
         assert len(sent) == 5
     with closing(sqlite3.connect(path)) as db:
         assert refresh("ABC") is None and refresh("DEF") == mark
+
+
+def test_deferred_board_delivery(tmp_path: Path) -> None:
+    """A slow reader cannot consume another reader's board or a withdrawn grant."""
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+
+    with closing(sqlite3.connect(tmp_path / "queue.sqlite")) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        mark = Watermark(1, audit(db)["ABC"])
+        alice = delivery.SessionIdentity(DEST, "a", "operator")
+        bob = replace(alice, destination=replace(DEST, receiver="bob"), pinned_key_id="b")
+        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+        grants = {alice: grant, bob: replace(grant)}
+
+        def lookup(peer: delivery.SessionIdentity, ns: str) -> BoardAdmission | None:
+            assert ns == "ABC"
+            return grants.get(peer)
+
+        a = delivery.BoardChannel(alice, "s1", "ABC", current=lookup)
+        b = delivery.BoardChannel(bob, "s2", "ABC", current=lookup)
+        sent: list[delivery.DeliveryAttempt] = []
+
+        def write(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+            assert jcs_sha256(json.loads(wire)) == attempt.payload_sha256
+            sent.append(attempt)
+            return True
+
+        old = a.reserve()
+        slow, fast = a.reserve(), b.reserve()
+        for ticket in (old, fast, delivery.BoardTicket()):
+            with pytest.raises(ValueError, match="ticket"):
+                a.release(ticket, db, [], write=write)
+        grants[alice] = replace(grant)
+        with pytest.raises(ValueError, match="permission changed"):
+            a.release(slow, db, [], write=write)
+        grants[alice] = grant
+        with pytest.raises(ValueError, match="ticket"):
+            a.release(slow, db, [], write=write)
+        assert not sent
+        b.release(fast, db, [], write=write)
+        with pytest.raises(ValueError, match="ticket"):
+            b.release(fast, db, [], write=write)
+        assert delivery.record_ack(
+            db,
+            "work.event_published",
+            mark,
+            destination=bob.destination,
+            authenticated=bob.destination,
+        )
+        assert b.acknowledge(
+            db, verified_session=bob, verified_nonce="s2", body=sent[0].acknowledgement()
+        )
+        grants[alice] = replace(grant, expires_ns=0)
+        with pytest.raises(ValueError, match="expired"):
+            a.reserve()
+        grants[alice] = grant
+        delayed = a.reserve()
+        commit(db, replace(REQ, key="other", namespace="DEF", subject="DEF-1"), NOW, claim)
+        with pytest.raises(ValueError, match="stale"):
+            a.release(delayed, db, [], write=write)
+        closed = b.reserve()
+        b.close()
+        with pytest.raises(ValueError, match="ticket"):
+            b.release(closed, db, [], write=write)
+        assert len(sent) == 1
