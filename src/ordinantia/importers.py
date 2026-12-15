@@ -436,6 +436,45 @@ def _scan_tsv(
     return candidates, digest, redactions
 
 
+def _table_cells(line: str) -> list[str]:
+    return [
+        part.strip() for part in re.split(r"(?<!\\)\|", line.removeprefix("|").removesuffix("|"))
+    ]
+
+
+def _table_structure(text: str) -> dict[str, str]:
+    """Keep valid headings and owning-register links as review evidence."""
+    lines = text.splitlines()
+    structure: dict[str, str] = {}
+    directory = False
+    for number, line, skip in _markdown_lines(text):
+        if skip or not line.startswith("|"):
+            directory = False
+            continue
+        if number > 1 and not lines[number - 2].strip():
+            directory = False
+        cells = _table_cells(line)
+        if number < len(lines) and lines[number].startswith("|"):
+            following = _table_cells(lines[number].rstrip())
+            if len(cells) == len(following) and all(re.fullmatch(r":?-+:?", c) for c in following):
+                structure[str(number)] = "structural_header"
+                structure[str(number + 1)] = "separator"
+                directory = [c.casefold() for c in cells] == [
+                    "registered project",
+                    "owning register",
+                ]
+                continue
+        if (
+            directory
+            and len(cells) == 2
+            and all(
+                re.fullmatch(r"\[[^\]]+\]\([^)]+\)", part.strip()) for part in cells[1].split("·")
+            )
+        ):
+            structure[str(number)] = "navigation"
+    return structure
+
+
 def _work_tables(text: str) -> dict[int, tuple[str, dict[str, str], int]]:
     """Bind reviewed-commit rows to their header, never infer a gate from cell position alone."""
     tables = {}
@@ -444,7 +483,7 @@ def _work_tables(text: str) -> dict[int, tuple[str, dict[str, str], int]]:
         if skip or not line.startswith("|"):
             active = False
             continue
-        cells = [part.strip() for part in re.split(r"(?<!\\)\|", line.strip("|"))]
+        cells = _table_cells(line)
         if cells[0].lower() == "id":
             labels = [cell.lower().split(" (")[0] for cell in cells]
             active = labels == [
@@ -467,6 +506,14 @@ def _work_tables(text: str) -> dict[int, tuple[str, dict[str, str], int]]:
     return tables
 
 
+def _align_parents(line: str, parents: list[tuple[int, int]]) -> int:
+    indent = len(line) - len(line.lstrip(" \t"))
+    indent = len(line[:indent].expandtabs(4))
+    while parents and parents[-1][0] >= indent:
+        parents.pop()
+    return indent
+
+
 def _scan_plan(
     path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
 ) -> tuple[list[ImportedCandidate], str, int]:
@@ -487,15 +534,17 @@ def _scan_plan(
         for i, row in enumerate(text.splitlines(), 1)
         if row.strip()
     }
+    structure = _table_structure(text)
     tables = _work_tables(text)
     for number, line, skip in _markdown_lines(text):
         if skip:
             excluded.append(number)
             continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        indent = len(line[:indent].expandtabs(4))
-        while parents and parents[-1][0] >= indent:
-            parents.pop()
+        if str(number) in structure:
+            pending.append(number)
+            parents.clear()
+            continue
+        indent = _align_parents(line, parents)
         fields = None
         missing = ["severity", "estimate_hours", "acceptance"]
         if number in tables:
@@ -546,6 +595,7 @@ def _scan_plan(
         "review_lines": pending,
         "excluded_lines": excluded,
         "row_sha256": hashes,
+        **({"review_reasons": structure} if structure else {}),
         "source_sha256": digest,
         "tracked": tracked,
     }

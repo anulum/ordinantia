@@ -12,3 +12,4 @@ in draft imports. Report source lines, digests and truncated previews, and
 refuse missing command-line inputs.
 Retain known programme fields and flag unmapped columns.
 Use `--expect-changeset` to reject stale planning drafts on repeat scans.
+Keep table headers and owning-register links out of draft tasks.

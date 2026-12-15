@@ -67,7 +67,10 @@ line per record and one `task` or `tasks` column. A plural cell stays together.
 Known task, ownership, scope, revision and gate fields appear as inert text
 in `source_fields`. Review any zero-based `unmapped_column_indices` against
 the source. Gate text alone provides no evidence of passing a gate.
-Review repeated IDs across scopes individually. Check the discrepancy report
+Markdown `review_reasons` identifies structural headers, separators and
+project register links by line. These remain review evidence. Match each
+review to the source path, file digest, line and row digest within a change
+set. Patch positions can shift. Review repeated IDs across scopes individually. Check the discrepancy report
 for unmatched lines, excluded examples, truncated previews and missing fields.
 
 Treat all source content as untrusted and keep the JSON private. A source

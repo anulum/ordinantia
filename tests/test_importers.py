@@ -787,3 +787,31 @@ def test_tsv_only_projects_known_evidence_fields(tmp_path: Path) -> None:
     assert cast(dict[str, dict[str, object]], report["tsv_sources"])["owners.tsv"][
         "unmapped_column_indices"
     ] == [3]
+
+
+def test_structural_headers_and_registers_are_review_evidence(tmp_path: Path) -> None:
+    """Keep numeric work and ordinary linked tasks while accounting for register aliases."""
+    p = tmp_path / "queue.md"
+    p.write_text(
+        "| BL | Topic | Design |\n|:---|---:|---|\n| BL-32 | Verify | work |\n"
+        "| Registered project | Owning register |\n|---|---|\n"
+        "| PROJECT-THAT-IS-VERY-LONG | [TODO.md](foo/TODO.md) |\n"
+        "| LAB | [Registry](cards.json) · [BACKLOG.md](foo/BACKLOG.md) |\n"
+        "\n| BL-33 | [TODO.md](foo/TODO.md) |\n"
+        "| BL-34 | Work |\n|---|---|---|\n"
+        "```\n| BL | Topic |\n|---|---|\n```\n"
+    )
+    cs, d = import_namespace_readonly("LAB", planning_files=[p])
+    rows = [patch["value"] for patch in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["legacy_id"] for r in rows] == ["BL-32", "BL-33", "BL-34"]
+    ledger = cast(dict[str, dict[str, object]], d["markdown_sources"])["queue.md"]
+    assert ledger["review_reasons"] == {
+        "1": "structural_header",
+        "2": "separator",
+        "4": "structural_header",
+        "5": "separator",
+        "6": "navigation",
+        "7": "navigation",
+    }
+    assert ledger["review_lines"] == [1, 2, 4, 5, 6, 7, 11]
+    assert len(cast(dict[str, str], ledger["row_sha256"])) == 14
