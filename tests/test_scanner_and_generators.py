@@ -32,6 +32,9 @@ from ordinantia.generators import (
     HYBRID_RESERVATION_SENTENCE,
     INTERNAL_PREVIEW_MARKER,
     INTERNAL_PREVIEW_NOTICE,
+    LOCK_HEADER_RE,
+    LOGO_END_MARKER,
+    LOGO_START_MARKER,
     PENDING_REGENERATION_MARKER,
     SUPPORTED_P12_LOCALES,
     PublicationGateError,
@@ -584,7 +587,11 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     prac = generate_practices_md(base_prof, internal_preview=True)
     agents = generate_public_agents_md(base_prof, internal_preview=True)
     lock_sha = compute_effective_profile_lock(base_prof)
-    assert f"effective_profile_lock=sha256:{lock_sha}" in prac
+    for document in (prac, agents):
+        assert f"effective_profile_lock=sha256:{lock_sha}" in document
+        header = LOCK_HEADER_RE.fullmatch(document.splitlines()[0])
+        assert header is not None and header.group(1) == lock_sha
+        assert LOCK_HEADER_RE.findall(document) == [lock_sha]
     assert INTERNAL_PREVIEW_MARKER in prac
     assert INTERNAL_PREVIEW_MARKER in agents
     assert "NIST SP 800-218" in prac
@@ -610,6 +617,11 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     assert _checker_r8_readme_end_order(p10_ready)
     rendered = render_readme_standards_section(p10_ready, base_prof, internal_preview=True)
     assert _checker_r8_readme_end_order(rendered)
+    assert rendered.count(LOGO_START_MARKER) == rendered.count(LOGO_END_MARKER) == 1
+    assert (
+        rendered[rendered.index(LOGO_START_MARKER) :]
+        == p10_ready[p10_ready.index(LOGO_START_MARKER) :]
+    )
     assert INTERNAL_PREVIEW_MARKER in rendered
     assert "bestpractices.dev/projects/1/badge" in rendered
     assert rendered.count("<!-- standards:start -->") == 1

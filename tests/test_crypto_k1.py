@@ -33,7 +33,9 @@ from ordinantia.crypto import (
     CUSTODY_SCOPE_NOTICE,
     DELEGATION_PAYLOAD_TYPE,
     HYBRID_DSSE_CONTEXT,
+    HYBRID_DSSE_DOMAIN,
     HYBRID_DSSE_DRY_RUN_CONTEXT,
+    HYBRID_DSSE_DRY_RUN_DOMAIN,
     MIN_OPENSSL_VERSION_NUMBER,
     RAW_PUBKEY_LENGTHS,
     RAW_SIGNATURE_LENGTHS,
@@ -477,6 +479,12 @@ def test_hybrid_dsse_roundtrip_stripping_bare_pae_truncated_keyid_and_dry_run() 
     with pytest.raises(CryptoVerificationError, match="duplicate signature algorithm"):
         verify_hybrid_dsse(dup_env, gate.bundle)
     # R4: exact known-answer preimage vector + stem binding across epochs with the same raw keys
+    assert HYBRID_DSSE_DOMAIN.encode("ascii") == HYBRID_DSSE_CONTEXT == b"gotm.hybrid-dsse.v1"
+    assert (
+        HYBRID_DSSE_DRY_RUN_DOMAIN.encode("ascii")
+        == HYBRID_DSSE_DRY_RUN_CONTEXT
+        == b"gotm.hybrid-dsse.v1.dry-run"
+    )
     assert hybrid_dsse_preimage(gate.stem, "text/plain", b"hi") == (
         HYBRID_DSSE_CONTEXT + b"\x00" + gate.stem.encode("utf-8") + b"\x00DSSEv1 10 text/plain 2 hi"
     )
