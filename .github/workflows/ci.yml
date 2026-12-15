@@ -52,12 +52,12 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           BASE_SHA="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
-          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
-            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
-              BASE_SHA="HEAD~1"
-            else
-              BASE_SHA="HEAD"
-            fi
+          # A replacement root has no common ancestor with the push event's before SHA.
+          parents=$(git log -1 --format=%P HEAD)
+          if [ -z "$PR_BASE_SHA" ] && [ -z "$parents" ] && [ "$(git rev-parse --is-shallow-repository)" = false ]; then
+            BASE_SHA="HEAD"
+          elif [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            BASE_SHA="HEAD~1"
           fi
           tools="$RUNNER_TEMP/ordinantia-validation"
           uv venv --python "$TEST_PYTHON" "$tools"

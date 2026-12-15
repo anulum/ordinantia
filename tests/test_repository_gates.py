@@ -1108,3 +1108,33 @@ def test_release_permissions_preserve_contents(
             assert all(i.external_attr >> 16 == 0o100644 for i in result.infolist())
         outputs.add(wheel.read_bytes())
     assert len(outputs) == 1
+
+
+def test_ci_base_for_replacement_root_and_ordinary_pushes(tmp_path: Path) -> None:
+    """Only a genuine root push can replace a nonempty event base with HEAD."""
+    workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    selector = workflow[workflow.index("BASE_SHA=") : workflow.index('tools="$RUNNER_TEMP')]
+    script = "PR_BASE_SHA=$1; PUSH_BEFORE_SHA=$2\n" + selector + 'echo "$BASE_SHA"'
+
+    def base(before: str, pr: str = "") -> str:
+        return subprocess.check_output(
+            ["bash", "-eu", "-c", script, "base", pr, before], cwd=tmp_path, text=True
+        ).strip()
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    commit = [
+        "git",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+    ]
+    subprocess.run([*commit, "root"], cwd=tmp_path, check=True)
+    assert base("a" * 40) == base("0" * 40) == "HEAD"
+    assert base("a" * 40, "b" * 40) == "b" * 40
+    subprocess.run([*commit, "next"], cwd=tmp_path, check=True)
+    assert base("a" * 40) == "a" * 40
+    assert base("") == base("0" * 40) == "HEAD~1"
