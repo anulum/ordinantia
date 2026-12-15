@@ -702,3 +702,69 @@ def test_session_retry_after_rollback() -> None:
             accept(board)
         assert accept(event)
         assert accept(board)
+
+
+def test_committed_top_board() -> None:
+    """Keep the ranked projection bounded and bound to the journal head."""
+    from ordinantia.board import Rank, board_summary
+    from ordinantia.validator import explain_priority
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        with leases.transaction(db):
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,'ABC','ready',?)",
+                [(f"ABC-{n}", "a" * 64) for n in range(3, 104)],
+            )
+            leases.grant(
+                db,
+                leases.Lease(
+                    "ABC-3", "exec", "worker", "vendor-a", "build", NOW + timedelta(minutes=5)
+                ),
+                NOW,
+            )
+        commit(db, REQ, NOW, claim)
+        seq, digest = db.execute("SELECT uwgseq,event_sha256 FROM uwg_events").fetchone()
+        mark = Watermark(seq, digest)
+        items: list[dict[str, object]] = [
+            {
+                "id": f"ABC-{n}",
+                "severity": "P1" if n == 99 else "P2",
+                "estimate_hours": 2 if n == 2 else 1,
+            }
+            for n in range(1, 104)
+        ]
+        ranks = {}
+        for item in items[:-1]:
+            uid = str(item["id"])
+            score = explain_priority(uid, items)
+            ranks[uid] = Rank(
+                mark, "a" * 64, str(score["inherited_band"]), cast(float, score["wsjf_score"])
+            )
+        summary = board_summary(db, "ABC", mark, ranks)
+        assert summary["counts"] == {"total": 103, "ready": 102, "claimable": 100}
+        records = cast(list[dict[str, object]], summary["records"])
+        expected = ["ABC-99", *sorted(f"ABC-{n}" for n in range(4, 103) if n != 99)[:24]]
+        assert [r["id"] for r in records] == expected
+        assert set(records[0]) == {"id", "inherited_band", "wsjf_score"}
+        assert board_summary(db, "ZZ", mark, ranks)["records"] == []
+        assert len(json.dumps(summary).encode()) < 65536
+        session = delivery.SessionIdentity(DEST, "key", "operator")
+        assert delivery.prepare_attempt(session, "work.board_summary", mark, summary).mark == mark
+        for bad in [
+            replace(ranks["ABC-2"], mark=Watermark(2, digest)),
+            replace(ranks["ABC-2"], definition_sha256="b" * 64),
+            replace(ranks["ABC-2"], wsjf_score=float("nan")),
+        ]:
+            with pytest.raises(ValueError, match="candidate"):
+                board_summary(db, "ABC", mark, {"ABC-2": bad})
+        with pytest.raises(ValueError, match="namespace"):
+            board_summary(db, "*", mark, ranks)
+        with pytest.raises(ValueError, match="watermark"):
+            board_summary(db, "ABC", Watermark(0, digest), ranks)
+        with leases.transaction(db), pytest.raises(ValueError, match="committed"):
+            board_summary(db, "ABC", mark, ranks)
+        commit(db, replace(REQ, subject="ABC-2", key="second"), NOW, claim)
+        with pytest.raises(ValueError, match="journal head"):
+            board_summary(db, "ABC", mark, ranks)

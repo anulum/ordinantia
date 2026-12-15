@@ -40,6 +40,8 @@ CREATE TABLE uwg_items (
   unclean_attempt_count  INTEGER NOT NULL DEFAULT 0 CHECK (unclean_attempt_count >= 0)
 ) STRICT, WITHOUT ROWID;
 
+CREATE INDEX idx_uwg_items_namespace ON uwg_items(namespace);
+
 CREATE TRIGGER trg_uwg_items_no_replace
 BEFORE INSERT ON uwg_items
 WHEN EXISTS (SELECT 1 FROM uwg_items WHERE item_id = NEW.item_id)
