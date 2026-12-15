@@ -16,9 +16,12 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from heapq import nsmallest
+from time import monotonic_ns
+from types import MappingProxyType
 from typing import cast
 
 from .jcs import jcs_sha256
@@ -149,3 +152,69 @@ def board_summary(
         "counts": counts,
         "records": records,
     }
+
+
+@dataclass(frozen=True, eq=False)
+class BoardAdmission:
+    """Process-local policy snapshot issued only by a trusted service.
+
+    Retain the same instance until withdrawal. Replacing it always invalidates
+    in-flight work, even if the next decision grants the same IDs.
+    """
+
+    namespace: str
+    mark: Watermark
+    definition_pins: Mapping[str, str]
+    admitted: frozenset[str]
+    expires_ns: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "definition_pins", MappingProxyType(dict(self.definition_pins)))
+        object.__setattr__(self, "admitted", frozenset(self.admitted))
+        if (
+            type(self.expires_ns) is not int
+            or not re.fullmatch("[A-Z]{2,8}", self.namespace)
+            or any(not uid.startswith(self.namespace + "-") for uid in self.admitted)
+        ):
+            raise ValueError("invalid board admission")
+
+
+def project_admitted_board(
+    db: sqlite3.Connection,
+    namespace: str,
+    items: list[dict[str, object]],
+    *,
+    current: Callable[[], BoardAdmission | None],
+) -> dict[str, object]:
+    """Resolve admission at both ends of a projection on a dedicated connection.
+
+    Take the watermark and selected IDs exclusively from the service. The result
+    is a point-in-time view. Send and claim paths must check their own authority.
+    """
+    decision = current()
+    if decision is None or decision.namespace != namespace:
+        raise ValueError("missing board admission")
+
+    def check_snapshot() -> None:
+        if db.in_transaction:
+            raise ValueError("inactive board admission")
+        head = db.execute(
+            "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+        ).fetchone()
+        if monotonic_ns() >= decision.expires_ns:
+            raise ValueError("inactive board admission")
+        if head is None or tuple(head) != (decision.mark.uwgseq, decision.mark.event_sha256):
+            raise ValueError("stale board admission")
+
+    check_snapshot()
+    ranks = rank_candidates(
+        deepcopy(items),
+        decision.mark,
+        definition_pins=decision.definition_pins,
+        admitted=decision.admitted,
+    )
+    result = board_summary(db, namespace, decision.mark, ranks)
+    if current() is not decision:
+        raise ValueError("board admission withdrawn")
+    check_snapshot()
+    return result

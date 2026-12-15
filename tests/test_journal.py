@@ -806,3 +806,63 @@ def test_scheduler_snapshot_refusals() -> None:
         pins["DEF-1"] = jcs_sha256(consumer)
         with pytest.raises(ValueError, match="unresolved"):
             rank_candidates([row, consumer], mark, definition_pins=pins, admitted=ids)
+
+
+def test_board_admission_lifetime() -> None:
+    """Reject stale policy even when the next event concerns another namespace."""
+    from collections.abc import Iterator
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission, project_admitted_board
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        items: list[dict[str, object]] = [
+            {
+                "id": "ABC-2",
+                "kind": "task",
+                "claimable": True,
+                "severity": "P1",
+                "estimate_hours": 1,
+            }
+        ]
+        pins = {"ABC-2": jcs_sha256(items[0])}
+        with leases.transaction(db):
+            db.execute(
+                "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-2'", (pins["ABC-2"],)
+            )
+        commit(db, REQ, NOW, claim)
+        mark = Watermark(*db.execute("SELECT uwgseq,event_sha256 FROM uwg_events").fetchone())
+        decision = BoardAdmission(
+            "ABC", mark, pins, frozenset({"ABC-2"}), monotonic_ns() + 60_000_000_000
+        )
+        pins.clear()
+
+        def project(*checks: BoardAdmission | None) -> dict[str, object]:
+            return project_admitted_board(db, "ABC", items, current=iter(checks).__next__)
+
+        assert project(decision, decision)["counts"] == {"total": 2, "ready": 1, "claimable": 1}
+        with pytest.raises(ValueError, match="invalid board admission"):
+            replace(decision, admitted=frozenset({"DEF-1"}))
+        with pytest.raises(ValueError, match="missing"):
+            project(None)
+        with pytest.raises(ValueError, match="missing"):
+            project(replace(decision, namespace="DEF", admitted=frozenset()))
+        with pytest.raises(ValueError, match="inactive"):
+            project(replace(decision, expires_ns=monotonic_ns()))
+        with pytest.raises(ValueError, match="withdrawn"):
+            project(decision, None)
+        with pytest.raises(ValueError, match="withdrawn"):
+            project(decision, replace(decision))
+        with leases.transaction(db), pytest.raises(ValueError, match="inactive"):
+            project(decision)
+
+        def policy() -> Iterator[BoardAdmission]:
+            yield decision
+            commit(db, replace(REQ, key="other", namespace="DEF", subject="DEF-1"), NOW, claim)
+            yield decision
+
+        with pytest.raises(ValueError, match="stale"):
+            project_admitted_board(db, "ABC", items, current=policy().__next__)
+        with pytest.raises(ValueError, match="stale"):
+            project(decision)
