@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — durable mutation tests
+"""Exercise atomic task storage across lost responses and restart."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ordinantia import journal, leases
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.journal import Outcome, Request, audit, commit, prune
+
+NOW = datetime(2026, 12, 15, tzinfo=UTC)
+REQ = Request("worker-a", "first", "ABC", "ABC-1", "work.claim_exec", {"a": 1, "b": 2})
+
+
+def initialize(db: sqlite3.Connection) -> None:
+    """Prepare admitted tasks in two namespaces."""
+    leases.configure(db)
+    db.executescript(leases.SCHEMA + journal.SCHEMA)
+    with leases.transaction(db):
+        for item in ("ABC-1", "DEF-1", "ABC-2"):
+            db.execute(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,?,'ready',?)",
+                (item, item[:3], "a" * 64),
+            )
+
+
+def claim(db: sqlite3.Connection, req: Request) -> Outcome:
+    """Store an execution grant, advance the item and return its token."""
+    lease = leases.Lease(
+        req.subject, "exec", req.caller, "vendor-a", "build", NOW + timedelta(hours=1)
+    )
+    epoch = leases.grant(db, lease, NOW)
+    db.execute("UPDATE uwg_items SET state='claimed' WHERE item_id=?", (req.subject,))
+    return Outcome(epoch, {"state": "claimed"}, {"epoch": epoch, "item": req.subject})
+
+
+def test_lost_response(tmp_path: Path) -> None:
+    """Recover the exact response after restart without repeating the transition."""
+    path = tmp_path / "events.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        initialize(db)
+        first = commit(db, REQ, NOW, claim)
+        assert not first.replayed
+    with closing(sqlite3.connect(path)) as db:
+        leases.configure(db)
+        retry = commit(db, replace(REQ, params={"b": 2, "a": 1}), NOW + timedelta(minutes=5), claim)
+        assert retry.replayed and retry.response_jcs == first.response_jcs
+        assert json.loads(first.response_jcs) == {"item": "ABC-1", "epoch": 1}
+        for conflict in (
+            replace(REQ, params={"a": 1}),
+            replace(REQ, method="work.start"),
+            replace(REQ, subject="ABC-2"),
+            replace(REQ, namespace="DEF"),
+        ):
+            with pytest.raises(ValueError, match="IDEMPOTENCY_CONFLICT"):
+                commit(db, conflict, NOW, claim)
+        assert db.execute("SELECT count(*) FROM uwg_events").fetchone() == (1,)
+        assert prune(db, NOW + timedelta(days=1)) == 0
+        assert prune(db, NOW + timedelta(days=1, microseconds=1)) == 1
+        assert set(audit(db)) == {"ABC"}
+
+
+def test_namespace_links() -> None:
+    """Validate interleaved namespace chains and caller-scoped keys."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        commit(db, replace(REQ, caller="worker-b", namespace="DEF", subject="DEF-1"), NOW, claim)
+        commit(db, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
+        rows = db.execute(
+            "SELECT prevsha256,event_sha256 FROM uwg_events ORDER BY uwgseq"
+        ).fetchall()
+        assert rows[0][0] == hashlib.sha256(b"ordinantia.uwg.genesis.v1:ABC").hexdigest()
+        assert rows[1][0] == hashlib.sha256(b"ordinantia.uwg.genesis.v1:DEF").hexdigest()
+        assert rows[2][0] == rows[0][1]
+        assert audit(db) == {"ABC": rows[2][1], "DEF": rows[1][1]}
+        for sql in (
+            "DELETE FROM uwg_events",
+            "UPDATE uwg_events SET subject='ABC-2'",
+            "INSERT OR REPLACE INTO uwg_events SELECT * FROM uwg_events",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql)
+
+
+def test_atomic_failure() -> None:
+    """A rejected receipt must roll back even an already inserted event."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        with pytest.raises(ValueError, match="missing request"):
+            commit(db, replace(REQ, key=" "), NOW, claim)
+        with pytest.raises(ValueError, match="timezone"):
+            commit(db, REQ, NOW.replace(tzinfo=None), claim)
+        with pytest.raises(ValueError, match="invalid event"):
+            commit(db, replace(REQ, method="bad method"), NOW, claim)
+        db.execute(
+            "CREATE TRIGGER reject BEFORE INSERT ON uwg_idempotency "
+            "BEGIN SELECT RAISE(ABORT,'receipt failure'); END;"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="receipt failure"):
+            commit(db, REQ, NOW, claim)
+        assert audit(db) == {}
+        assert db.execute("SELECT count(*) FROM uwg_leases").fetchone() == (0,)
+        assert db.execute(
+            "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
+        ).fetchone() == ("ready", 0)
+        db.execute("DROP TRIGGER reject")
+        commit(db, REQ, NOW, claim)
+        assert set(audit(db)) == {"ABC"}
+
+
+@pytest.mark.parametrize("field", ["subject", "seq", "prev_event_sha256", "jcs_sha256", "epoch"])
+def test_corrupt_envelope(field: str) -> None:
+    """Detect damaged stored records even after recomputation of the outer digest."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        db.execute("DROP TRIGGER immutable_events")
+        event = json.loads(db.execute("SELECT payload_jcs FROM uwg_events").fetchone()[0])
+        event[field] = {"subject": "ABC-2", "seq": 2, "epoch": 0}.get(field, "0" * 64)
+        db.execute(
+            "UPDATE uwg_events SET payload_jcs=?,event_sha256=?",
+            (canonicalise_jcs(event), jcs_sha256(event)),
+        )
+        with pytest.raises(ValueError, match="invalid stored event|integrity failure"):
+            audit(db)
+
+
+def test_bounded_pruning() -> None:
+    """Age a backlog of committed claims and clean it in bounded batches."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        with leases.transaction(db):
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,'ABC','ready',?)",
+                ((f"ABC-{n}", "a" * 64) for n in range(3, 1004)),
+            )
+        for n in range(3, 1004):
+            commit(db, replace(REQ, subject=f"ABC-{n}", key=str(n)), NOW, claim)
+        later = NOW + timedelta(days=2)
+        assert prune(db, later) == 1000
+        assert prune(db, later) == 1
+        assert db.execute("SELECT count(*) FROM uwg_events").fetchone() == (1001,)

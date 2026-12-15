@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -74,3 +75,13 @@ def validate_instance(name: str, instance: object) -> tuple[str, ...]:
     return tuple(
         f"{'/'.join(str(p) for p in err.absolute_path) or '$'}: {err.message}" for err in errors
     )
+
+
+@cache
+def _event_validator() -> Draft202012Validator:
+    return Draft202012Validator(load_schema("event.v1"), format_checker=_UTC_FORMAT_CHECKER)
+
+
+def valid_event(event: object) -> bool:
+    """Check journal envelopes without reloading the schema for each row."""
+    return bool(_event_validator().is_valid(event))
