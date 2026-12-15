@@ -23,6 +23,7 @@ from check_suppression_markers import (
     validate_suppression_markers,
 )
 from check_suppression_markers import main as markers_main
+from ordinantia import cli
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -178,7 +179,7 @@ def test_all_tool_and_cli_main_entrypoints_via_runpy(
             runpy.run_path(str(script_path), run_name="__main__")
         assert exc.value.code == 0
 
-    cli_script = REPO_ROOT / "src" / "ordinantia" / "cli.py"
+    cli_script = Path(cli.__file__)
     monkeypatch.setattr(
         sys, "argv", [str(cli_script), "status", "--root", str(REPO_ROOT), "--json"]
     )

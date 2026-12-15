@@ -507,6 +507,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
 
 def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     """Attach ``status``, ``validate``, ``why`` and ``model-check`` subcommands."""
+    parser.add_argument("--version", action="version", version=f"ordinantia {__version__}")
     sub = parser.add_subparsers(dest="work_command")
 
     status_cmd = sub.add_parser("status", help="Inspect local work-graph state offline.")
@@ -683,7 +684,6 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ordinantia",
         description="Unified Work Graph schemas, registries and offline validator.",
     )
-    parser.add_argument("--version", action="version", version=f"ordinantia {__version__}")
     build_work_subcommands(parser)
     return parser
 

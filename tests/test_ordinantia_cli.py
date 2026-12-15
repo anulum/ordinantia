@@ -56,12 +56,18 @@ def test_cli_status_and_validate_offline(tmp_path: Path) -> None:
     assert vdoc["issues"][0]["rule"] == "VAL-00"
 
 
-def test_synapse_work_plugin_entry_point_without_synapse_import(tmp_path: Path) -> None:
+def test_synapse_work_plugin_entry_point_without_synapse_import(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Registering ``synapse work`` works standalone without importing ``synapse_channel``."""
     parent = argparse.ArgumentParser(prog="synapse")
     sub = parent.add_subparsers(dest="command")
     assert isinstance(sub, get_type_hints(add_synapse_parsers)["subparsers"])
     add_synapse_parsers(sub)
+    with pytest.raises(SystemExit) as version:
+        parent.parse_args(["work", "--version"])
+    assert version.value.code == 0
+    assert capsys.readouterr().out == f"ordinantia {__version__}\n"
     parsed = parent.parse_args(["work", "status", "--offline", "--root", str(tmp_path)])
     assert parsed.command == "work"
     assert parsed.func(parsed) == 0
