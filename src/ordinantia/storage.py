@@ -24,7 +24,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 
-from .journal import Outcome, Receipt, Request, commit
+from .journal import Admission, Outcome, Receipt, Request, commit
 
 type Pressure = Literal["normal", "warning", "critical"]
 type Handler = Callable[[sqlite3.Connection, Request], Outcome]
@@ -117,6 +117,7 @@ def guarded_commit(
     handlers: Mapping[str, Handler],
     *,
     policy: StoragePolicy,
+    admit: Admission | None = None,
 ) -> Receipt:
     """Check after retry lookup under the writer lock, before any new transition."""
     handler = handlers[req.method]
@@ -126,7 +127,7 @@ def guarded_commit(
             policy.check(conn)
         return handler(conn, request)
 
-    return commit(db, req, now, apply)
+    return commit(db, req, now, apply, admit=admit)
 
 
 @dataclass(frozen=True)

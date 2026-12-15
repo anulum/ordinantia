@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 
-from .journal import Receipt, Request
+from .journal import Admission, Receipt, Request
 from .leases import configure
 from .storage import Handler, StorageMonitor, guarded_commit
 
@@ -33,9 +33,12 @@ class JournalWriter:
         handlers: Mapping[str, Handler],
         monitor: StorageMonitor,
         interval_ms: int,
+        *,
+        admit: Admission | None = None,
     ) -> None:
         if type(interval_ms) is not int or interval_ms <= 0:
             raise ValueError("positive monitoring interval required")
+        self._admit = admit
         self._loop = asyncio.get_running_loop()
         self._db = monitor.connection
         self._handlers = dict(handlers)
@@ -89,7 +92,12 @@ class JournalWriter:
             raise RuntimeError("inactive journal writer")
         try:
             return guarded_commit(
-                self._db, request, now, self._handlers, policy=self._monitor.policy
+                self._db,
+                request,
+                now,
+                self._handlers,
+                policy=self._monitor.policy,
+                admit=self._admit,
             )
         finally:
             self._schedule()

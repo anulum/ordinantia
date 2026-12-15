@@ -146,11 +146,16 @@ def _append(db: sqlite3.Connection, req: Request, result: Outcome, stamp: str) -
     )
 
 
+type Admission = Callable[[sqlite3.Connection, Request], None]
+
+
 def commit(
     db: sqlite3.Connection,
     req: Request,
     now: datetime,
     transition: Callable[[sqlite3.Connection, Request], Outcome],
+    *,
+    admit: Admission | None = None,
 ) -> Receipt:
     """Apply once per caller and retained key or return the exact durable response."""
     if not all(s.strip() for s in (req.caller, req.key, req.namespace, req.subject, req.method)):
@@ -158,6 +163,8 @@ def commit(
     stamp = _stamp(now)
     digest = jcs_sha256([req.namespace, req.subject, req.method, req.params])
     with transaction(db):
+        if admit is not None:
+            admit(db, req)
         cached = db.execute(
             "SELECT request_digest,response_jcs FROM uwg_idempotency "
             "WHERE caller_seat=? AND idempotency_key=?",

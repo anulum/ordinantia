@@ -1394,3 +1394,135 @@ def test_monitored_writer_lifecycle(tmp_path: Path) -> None:
     with closing(sqlite3.connect(tmp_path / "monitored.sqlite")) as db:
         initialize(db)
         asyncio.run(exercise(db))
+
+
+def test_signed_registration_before_receipt(tmp_path: Path) -> None:
+    """A captured registration or cached claim must not authenticate a new connection."""
+    import asyncio
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from ordinantia.seats import SCHEMA, SeatBinding, SeatGate, registration_scope
+    from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+    from ordinantia.writer import JournalWriter
+
+    key = Ed25519PrivateKey.generate()
+    peer = delivery.SessionIdentity(delivery.Destination("loop", REQ.caller), "machine", "operator")
+    first = SeatBinding(
+        peer,
+        "socket-one",
+        "project",
+        "vendor",
+        "model",
+        "host",
+        "a" * 64,
+        key.public_key().public_bytes_raw(),
+    )
+    with pytest.raises(ValueError, match="operator"):
+        replace(first, peer=replace(peer, posture="tofu"))
+    with pytest.raises(ValueError, match="commitment"):
+        replace(first, transcript_commitment_sha256="bad")
+    with pytest.raises(ValueError, match="metadata"):
+        replace(first, connection_tag=" ")
+    current: SeatBinding | None = first
+    now = NOW
+
+    def signed(binding: SeatBinding, hours: int = 4) -> Request:
+        issued = now.isoformat().replace("+00:00", "Z")
+        expires = (now + timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+        req = replace(
+            REQ, method="work.register_seat", key=jcs_sha256([binding.connection_tag, issued])
+        )
+        statement = binding.statement(issued, expires, registration_scope(req))
+        signature = key.sign(canonicalise_jcs(statement).encode()).hex()
+        return replace(
+            req,
+            params={"issued": issued, "expires": expires, "signature": signature},
+        )
+
+    original = signed(first)
+    path = tmp_path / "seats.sqlite"
+
+    def writer(db: sqlite3.Connection, binding: SeatBinding) -> JournalWriter:
+        gate = SeatGate(binding, lambda: current, lambda: now)
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: Capacity(1, 1, 100, 0),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+        return JournalWriter(
+            {REQ.method: claim, original.method: gate.register}, monitor, 1000, admit=gate.admit
+        )
+
+    async def exercise() -> None:
+        nonlocal current, now
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db)
+            db.executescript(SCHEMA)
+            with pytest.raises(ValueError, match="transaction"):
+                SeatGate(first, lambda: current, lambda: now).register(db, original)
+            with writer(db, first).running() as active:
+                with pytest.raises(PermissionError, match="UNREGISTERED"):
+                    active.write(REQ, now)
+                with pytest.raises(ValueError, match="fields"):
+                    active.write(
+                        replace(original, params={**original.params, "seat_id": "other"}), now
+                    )
+                with pytest.raises(PermissionError, match="EXPIRED"):
+                    active.write(signed(first, 5), now)
+                for signature in ("bad", "0" * 128):
+                    with pytest.raises(PermissionError, match="signature"):
+                        active.write(
+                            replace(original, params={**original.params, "signature": signature}),
+                            now,
+                        )
+                for spoof in (
+                    replace(first, project="other"),
+                    replace(first, peer=replace(peer, pinned_key_id="other")),
+                ):
+                    with pytest.raises(PermissionError, match="signature"):
+                        active.write(signed(spoof), now)
+                assert audit(db) == {}
+                assert not active.write(original, now).replayed
+                assert active.write(original, now).replayed
+                for altered in (
+                    replace(original, key="other"),
+                    replace(original, subject="ABC-2"),
+                    replace(original, namespace="DEF"),
+                ):
+                    with pytest.raises(PermissionError, match="signature"):
+                        active.write(altered, now)
+                assert not active.write(REQ, now).replayed
+                current = None
+                with pytest.raises(PermissionError, match="inactive"):
+                    active.write(REQ, now)
+        second = replace(first, connection_tag="socket-two")
+        current = second
+        with closing(sqlite3.connect(path)) as db, writer(db, second).running() as live:
+            for req in (original, REQ):
+                with pytest.raises(PermissionError, match="signature"):
+                    live.write(req, now)
+            with pytest.raises(PermissionError, match="inactive"):
+                live.write(replace(REQ, caller="other"), now)
+            with pytest.raises(PermissionError, match="stale"):
+                live.write(signed(second), now)
+            now += timedelta(seconds=1)
+            fresh = signed(second)
+            assert not live.write(fresh, now).replayed
+            assert live.write(REQ, now).replayed
+            now += timedelta(seconds=1)
+            assert not live.write(signed(second), now).replayed
+            with pytest.raises(PermissionError, match="stale"):
+                live.write(fresh, now)
+            now += timedelta(hours=4)
+            with pytest.raises(PermissionError, match="EXPIRED"):
+                live.write(REQ, now)
+            assert len(list(journal.verified_digests(db))) == 4
+            assert db.execute("SELECT generation FROM uwg_registered_seats").fetchone() == (3,)
+            assert not db.in_transaction
+
+    asyncio.run(exercise())
