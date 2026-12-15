@@ -14,11 +14,14 @@ messages. Never use directed chat delivery as acknowledgement of a broadcast.
 
 from __future__ import annotations
 
+import re
+import secrets
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from .jcs import jcs_sha256
 from .leases import transaction
 from .recovery import Checkpoint, NotificationPlan, Watermark, rehearse_notifications
 
@@ -132,4 +135,88 @@ def pending(
         events_ack=event,
         board_ack=board,
         limit=limit,
+    )
+
+
+@dataclass(frozen=True)
+class SessionIdentity:
+    """Hub and gate metadata supplied independently of the acknowledgement body."""
+
+    destination: Destination
+    pinned_key_id: str
+    posture: Literal["operator", "tofu"]
+
+    def __post_init__(self) -> None:
+        if self.posture not in ("operator", "tofu") or not self.pinned_key_id.strip():
+            raise ValueError("invalid session identity")
+
+
+@dataclass(frozen=True)
+class DeliveryAttempt:
+    """Locally retained expectation for a single offline notification attempt."""
+
+    expected: SessionIdentity
+    topic: Topic
+    mark: Watermark
+    payload_sha256: str
+    attempt_id: str
+
+    def acknowledgement(self) -> dict[str, object]:
+        """Return the exact proposed positive acknowledgement body for this attempt."""
+        return {
+            "type": "work.delivery_ack",
+            "version": 1,
+            "hub_id": self.expected.destination.hub,
+            "sender": self.expected.destination.receiver,
+            "topic": self.topic,
+            "uwgseq": self.mark.uwgseq,
+            "event_sha256": self.mark.event_sha256,
+            "payload_sha256": self.payload_sha256,
+            "attempt_id": self.attempt_id,
+            "delivered": True,
+        }
+
+
+def prepare_attempt(
+    expected: SessionIdentity, topic: Topic, mark: Watermark, payload: dict[str, object]
+) -> DeliveryAttempt:
+    """Bind a fresh attempt to the complete outgoing notification before transport."""
+    if topic not in ("work.event_published", "work.board_summary") or payload.get("type") != topic:
+        raise ValueError("invalid notification topic")
+    seq = payload.get("uwgseq")
+    if type(seq) is not int or seq < 1 or seq != mark.uwgseq:
+        raise ValueError("invalid notification sequence")
+    if (
+        not re.fullmatch("[0-9a-f]{64}", mark.event_sha256)
+        or payload.get("event_sha256") != mark.event_sha256
+    ):
+        raise ValueError("invalid notification digest")
+    return DeliveryAttempt(expected, topic, mark, jcs_sha256(payload), secrets.token_hex(32))
+
+
+def record_forwarded_ack(
+    db: sqlite3.Connection,
+    attempt: DeliveryAttempt,
+    *,
+    verified_session: SessionIdentity,
+    body: dict[str, object],
+) -> bool:
+    """Rehearse the service side after Core verifies a frame and enforces replay protection.
+
+    The trusted caller retains the attempt and resolves session metadata from Core.
+    Neither may be populated from the received body. This adapter does no signing.
+    """
+    if verified_session != attempt.expected:
+        raise ValueError("unexpected acknowledgement identity")
+    expected = attempt.acknowledgement()
+    if body.keys() != expected.keys() or any(
+        type(body[k]) is not type(v) or body[k] != v for k, v in expected.items()
+    ):
+        raise ValueError("unexpected acknowledgement body")
+    return record_ack(
+        db,
+        attempt.topic,
+        attempt.mark,
+        destination=attempt.expected.destination,
+        authenticated=verified_session.destination,
     )

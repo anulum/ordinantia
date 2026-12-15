@@ -526,3 +526,81 @@ def test_reject_ambiguous_delivery_identity(identity: str) -> None:
         delivery.Destination(identity, "peer")
     with pytest.raises(ValueError, match="identity"):
         delivery.Destination("hub", identity)
+
+
+def test_forwarded_ack_binding() -> None:
+    """Reject cross-session, cross-topic and stale replies before persisting progress."""
+    session = delivery.SessionIdentity(DEST, "test-key", "operator")
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        cp = capture_dry_run(db)
+        pin = manifest_digest([cp])
+        plan = delivery.pending(db, [cp], destination=DEST, expected_manifest_sha256=pin)
+        (mark,) = plan.events
+        topic: delivery.Topic = "work.event_published"
+        payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
+        attempt = delivery.prepare_attempt(session, topic, mark, payload)
+        body = attempt.acknowledgement()
+        assert body["payload_sha256"] == jcs_sha256(payload)
+        for wrong in (
+            replace(session, pinned_key_id="other"),
+            replace(session, posture="tofu"),
+            replace(session, destination=replace(DEST, receiver="other")),
+        ):
+            with pytest.raises(ValueError, match="identity"):
+                delivery.record_forwarded_ack(db, attempt, verified_session=wrong, body=body)
+        retry = delivery.prepare_attempt(session, topic, mark, payload)
+        assert retry.attempt_id != attempt.attempt_id
+        for bad in (
+            dict(body, delivered=False),
+            dict(body, delivered=1),
+            dict(body, uwgseq=True),
+            dict(body, uwgseq=1.0),
+            dict(body, topic="work.board_summary"),
+            dict(body, attempt_id=retry.attempt_id),
+            dict(body, event_sha256="0" * 64),
+            dict(body, sender="other"),
+            dict(body, hub_id="other"),
+            dict(body, identity="operator"),
+            {k: v for k, v in body.items() if k != "payload_sha256"},
+        ):
+            with pytest.raises(ValueError, match="body"):
+                delivery.record_forwarded_ack(db, attempt, verified_session=session, body=bad)
+        assert db.execute("SELECT count(*) FROM uwg_delivery_v2").fetchone() == (0,)
+        assert delivery.record_forwarded_ack(db, attempt, verified_session=session, body=body)
+        assert not delivery.record_forwarded_ack(db, attempt, verified_session=session, body=body)
+        board = delivery.prepare_attempt(
+            session,
+            "work.board_summary",
+            mark,
+            dict(payload, type="work.board_summary", counts={"ABC": 1}),
+        )
+        changed = board.acknowledgement()
+        changed["payload_sha256"] = jcs_sha256(
+            dict(payload, type="work.board_summary", counts={"ABC": 2})
+        )
+        with pytest.raises(ValueError, match="body"):
+            delivery.record_forwarded_ack(db, board, verified_session=session, body=changed)
+        assert delivery.record_forwarded_ack(
+            db, board, verified_session=session, body=board.acknowledgement()
+        )
+        done = delivery.pending(db, [cp], destination=DEST, expected_manifest_sha256=pin)
+        assert done.events == () and done.board_refresh is None
+
+
+def test_reject_inconsistent_notification() -> None:
+    """Refuse a mismatched notification before issuing its correlation token."""
+    with pytest.raises(ValueError, match="identity"):
+        delivery.SessionIdentity(DEST, " ", "operator")
+    session = delivery.SessionIdentity(DEST, "test-key", "operator")
+    mark = Watermark(1, "a" * 64)
+    payload = {"type": "work.event_published", "uwgseq": 1, "event_sha256": mark.event_sha256}
+    for bad in (
+        dict(payload, type="chat"),
+        dict(payload, uwgseq=True),
+        dict(payload, event_sha256="b" * 64),
+    ):
+        with pytest.raises(ValueError, match="notification"):
+            delivery.prepare_attempt(session, "work.event_published", mark, bad)
