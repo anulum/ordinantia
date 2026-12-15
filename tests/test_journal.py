@@ -604,3 +604,101 @@ def test_reject_inconsistent_notification() -> None:
     ):
         with pytest.raises(ValueError, match="notification"):
             delivery.prepare_attempt(session, "work.event_published", mark, bad)
+
+
+def test_session_reconnect_and_supersession() -> None:
+    """Reject old frames even when a returning receiver has the same identity."""
+    identity = delivery.SessionIdentity(DEST, "key", "operator")
+    with pytest.raises(ValueError, match="nonce"):
+        delivery.DeliverySession(identity, " ")
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        cp = capture_dry_run(db)
+        plan = delivery.pending(
+            db, [cp], destination=DEST, expected_manifest_sha256=manifest_digest([cp])
+        )
+        (mark,) = plan.events
+        topic: delivery.Topic = "work.event_published"
+        payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
+        session = delivery.DeliverySession(identity, "first")
+        previous = session.begin(topic, mark, payload, timeout_ns=10**10)
+        session.close()
+        with pytest.raises(ValueError, match="closed"):
+            session.begin(topic, mark, payload, timeout_ns=10**10)
+        with pytest.raises(ValueError, match="inactive"):
+            session.acknowledge(
+                db,
+                topic,
+                verified_session=identity,
+                verified_nonce="",
+                body=previous.acknowledgement(),
+            )
+        session = delivery.DeliverySession(identity, "second")
+
+        def accept(attempt: delivery.DeliveryAttempt, nonce: str = "second") -> bool:
+            return session.acknowledge(
+                db,
+                topic,
+                verified_session=identity,
+                verified_nonce=nonce,
+                body=attempt.acknowledgement(),
+            )
+
+        with pytest.raises(ValueError, match="timeout"):
+            session.begin(topic, mark, payload, timeout_ns=True)
+        with pytest.raises(ValueError, match="outstanding"):
+            accept(previous)
+        expired = session.begin(topic, mark, payload, timeout_ns=1)
+        with pytest.raises(TimeoutError, match="expired"):
+            accept(expired)
+        with pytest.raises(ValueError, match="outstanding"):
+            accept(expired)
+        old = session.begin(topic, mark, payload, timeout_ns=10**10)
+        current = session.begin(topic, mark, payload, timeout_ns=10**10)
+        with pytest.raises(ValueError, match="inactive"):
+            accept(current, "first")
+        for stale in (old, previous):
+            with pytest.raises(ValueError, match="body"):
+                accept(stale)
+        assert db.execute("SELECT COUNT(*) FROM uwg_delivery_v2").fetchone() == (0,)
+        assert accept(current)
+        with pytest.raises(ValueError, match="outstanding"):
+            accept(current)
+        assert not accept(session.begin(topic, mark, payload, timeout_ns=10**10))
+
+
+def test_session_retry_after_rollback() -> None:
+    """A failed board write must leave both attempts available for ordered retry."""
+    identity = delivery.SessionIdentity(DEST, "key", "operator")
+    session = delivery.DeliverySession(identity, "session")
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        mark = Watermark(1, audit(db)["ABC"])
+
+        def issue(topic: delivery.Topic) -> delivery.DeliveryAttempt:
+            return session.begin(
+                topic,
+                mark,
+                {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256},
+                timeout_ns=10**10,
+            )
+
+        def accept(attempt: delivery.DeliveryAttempt) -> bool:
+            return session.acknowledge(
+                db,
+                attempt.topic,
+                verified_session=identity,
+                verified_nonce="session",
+                body=attempt.acknowledgement(),
+            )
+
+        event = issue("work.event_published")
+        board = issue("work.board_summary")
+        with pytest.raises(ValueError, match="board ahead"):
+            accept(board)
+        assert accept(event)
+        assert accept(board)

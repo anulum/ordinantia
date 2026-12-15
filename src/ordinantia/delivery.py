@@ -19,6 +19,8 @@ import secrets
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
+from threading import Lock
+from time import monotonic_ns
 from typing import Literal
 
 from .jcs import jcs_sha256
@@ -93,25 +95,31 @@ def record_ack(
     if topic not in ("work.event_published", "work.board_summary"):
         raise ValueError("unknown delivery topic")
     with transaction(db):
-        event, board = _positions(db, destination)
-        for ref in (event, board, mark):
-            if ref is not None:
-                _check_reference(db, ref)
-        through = event.uwgseq if event else 0
-        previous = event if topic == "work.event_published" else board
-        if previous and mark.uwgseq <= previous.uwgseq:
-            return False
-        if topic == "work.event_published" and mark.uwgseq != through + 1:
-            raise ValueError("noncontiguous event acknowledgement")
-        if topic == "work.board_summary" and mark.uwgseq > through:
-            raise ValueError("board ahead of acknowledged events")
-        db.execute(
-            "INSERT INTO uwg_delivery_v2(hub,receiver,topic,uwgseq,event_sha256) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(hub,receiver,topic) DO UPDATE SET uwgseq=excluded.uwgseq,"
-            "event_sha256=excluded.event_sha256",
-            (destination.hub, destination.receiver, topic, mark.uwgseq, mark.event_sha256),
-        )
-        return True
+        return _advance(db, topic, mark, destination)
+
+
+def _advance(
+    db: sqlite3.Connection, topic: Topic, mark: Watermark, destination: Destination
+) -> bool:
+    event, board = _positions(db, destination)
+    for ref in (event, board, mark):
+        if ref is not None:
+            _check_reference(db, ref)
+    through = event.uwgseq if event else 0
+    previous = event if topic == "work.event_published" else board
+    if previous and mark.uwgseq <= previous.uwgseq:
+        return False
+    if topic == "work.event_published" and mark.uwgseq != through + 1:
+        raise ValueError("noncontiguous event acknowledgement")
+    if topic == "work.board_summary" and mark.uwgseq > through:
+        raise ValueError("board ahead of acknowledged events")
+    db.execute(
+        "INSERT INTO uwg_delivery_v2(hub,receiver,topic,uwgseq,event_sha256) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(hub,receiver,topic) DO UPDATE SET uwgseq=excluded.uwgseq,"
+        "event_sha256=excluded.event_sha256",
+        (destination.hub, destination.receiver, topic, mark.uwgseq, mark.event_sha256),
+    )
+    return True
 
 
 def pending(
@@ -206,13 +214,7 @@ def record_forwarded_ack(
     The trusted caller retains the attempt and resolves session metadata from Core.
     Neither may be populated from the received body. This adapter does no signing.
     """
-    if verified_session != attempt.expected:
-        raise ValueError("unexpected acknowledgement identity")
-    expected = attempt.acknowledgement()
-    if body.keys() != expected.keys() or any(
-        type(body[k]) is not type(v) or body[k] != v for k, v in expected.items()
-    ):
-        raise ValueError("unexpected acknowledgement body")
+    _check_ack(attempt, verified_session, body)
     return record_ack(
         db,
         attempt.topic,
@@ -220,3 +222,77 @@ def record_forwarded_ack(
         destination=attempt.expected.destination,
         authenticated=verified_session.destination,
     )
+
+
+def _check_ack(
+    attempt: DeliveryAttempt, verified_session: SessionIdentity, body: dict[str, object]
+) -> None:
+    if verified_session != attempt.expected:
+        raise ValueError("unexpected acknowledgement identity")
+    expected = attempt.acknowledgement()
+    if body.keys() != expected.keys() or any(
+        type(body[k]) is not type(v) or body[k] != v for k, v in expected.items()
+    ):
+        raise ValueError("unexpected acknowledgement body")
+
+
+class DeliverySession:
+    """Keep one outstanding attempt per topic for one verified Core connection.
+
+    The service closes the old session before replacing it. Connection metadata
+    comes from Core, never from the message body. Reconnects start empty and
+    recover only durable positions through pending().
+    """
+
+    def __init__(self, identity: SessionIdentity, session_nonce: str) -> None:
+        if not session_nonce.strip():
+            raise ValueError("missing session nonce")
+        self._identity = identity
+        self._nonce = session_nonce
+        self._lock = Lock()
+        self._pending: dict[Topic, tuple[DeliveryAttempt, int]] = {}
+
+    def close(self) -> None:
+        """Invalidate all outstanding attempts and permanently close this connection."""
+        with self._lock:
+            self._nonce = ""
+            self._pending.clear()
+
+    def begin(
+        self, topic: Topic, mark: Watermark, payload: dict[str, object], *, timeout_ns: int
+    ) -> DeliveryAttempt:
+        """Create a new attempt, superseding any previous attempt for this topic."""
+        with self._lock:
+            if not self._nonce:
+                raise ValueError("closed delivery session")
+            if type(timeout_ns) is not int or timeout_ns <= 0:
+                raise ValueError("invalid acknowledgement timeout")
+            attempt = prepare_attempt(self._identity, topic, mark, payload)
+            self._pending[topic] = (attempt, monotonic_ns() + timeout_ns)
+            return attempt
+
+    def acknowledge(
+        self,
+        db: sqlite3.Connection,
+        topic: Topic,
+        *,
+        verified_session: SessionIdentity,
+        verified_nonce: str,
+        body: dict[str, object],
+    ) -> bool:
+        """Consume the current verified reply only after its position commits."""
+        with self._lock:
+            if not self._nonce or self._nonce != verified_nonce:
+                raise ValueError("inactive delivery session")
+            entry = self._pending.get(topic)
+            if entry is None:
+                raise ValueError("no outstanding attempt")
+            attempt, deadline = entry
+            _check_ack(attempt, verified_session, body)
+            with transaction(db):
+                if monotonic_ns() >= deadline:
+                    del self._pending[topic]
+                    raise TimeoutError("expired delivery attempt")
+                advanced = _advance(db, topic, attempt.mark, self._identity.destination)
+            del self._pending[topic]
+            return advanced
