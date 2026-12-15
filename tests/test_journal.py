@@ -1248,3 +1248,68 @@ def test_pressure_queue_concurrent_warning(tmp_path: Path) -> None:
         resume.set()
         assert future.result(timeout=5) == ("operations", "compact_cold", "audit_scratch")
     assert run() == ()
+
+
+def test_monitor_restart_and_idle_recovery(tmp_path: Path) -> None:
+    """Restore current pressure without a new request, then recover during idle time."""
+    from ordinantia.storage import Capacity, PressureQueue, StorageMonitor, guarded_commit
+
+    store = tmp_path / "journal.sqlite"
+    usage = Capacity(60, 40, 200, 0)
+    calls: list[str] = []
+    failed = {"compact"}
+
+    def accept(lane: str) -> bool:
+        calls.append(lane)
+        return lane not in failed
+
+    def start(conn: sqlite3.Connection) -> StorageMonitor:
+        return StorageMonitor(
+            conn,
+            peak_bytes_per_second=10,
+            autonomy_seconds=10,
+            sample=lambda db: usage,
+            queue=PressureQueue(
+                operations=lambda _: accept("ops"),
+                compact_cold=lambda _: accept("compact"),
+                audit_scratch=lambda _: accept("audit"),
+            ),
+        )
+
+    with closing(sqlite3.connect(store)) as db:
+        initialize(db)
+        first = start(db)
+        assert first.startup.level == "critical"
+        assert first.startup.pending == ("compact_cold",)
+        assert calls == ["ops", "compact", "audit"]
+        assert audit(db) == {}
+    calls.clear()
+    with closing(sqlite3.connect(store)) as db:
+        leases.configure(db)
+        monitor = start(db)
+        assert monitor.startup == first.startup
+        assert calls == ["ops", "compact", "audit"]
+        failed.clear()
+        assert monitor.poll().pending == ()
+        assert monitor.poll().level == "critical"
+        assert calls[3:] == ["compact"]
+        with leases.transaction(db), pytest.raises(ValueError, match="completed transaction"):
+            monitor.poll()
+        usage = replace(usage, free_bytes=400)
+        assert monitor.poll().level == "warning"
+        assert calls[4:] == ["ops", "compact", "audit"]
+        usage = replace(usage, free_bytes=199)
+        failed.update(("ops", "compact", "audit"))
+        assert monitor.poll().pending == ("operations", "compact_cold", "audit_scratch")
+        usage = replace(usage, free_bytes=401)
+        assert monitor.poll().pending == ("operations",)
+        failed.clear()
+        assert monitor.poll().level == "normal"
+        assert calls[10:] == ["ops", "ops"]
+        usage = replace(usage, free_bytes=0)
+        with pytest.raises(PermissionError, match="HARD_WATERMARK"):
+            guarded_commit(db, REQ, NOW, {REQ.method: claim}, policy=monitor.policy)
+        usage = replace(usage, free_bytes=401)
+        assert monitor.poll().pending == ()
+        assert calls[12:] == ["ops"]
+        assert audit(db) == {}

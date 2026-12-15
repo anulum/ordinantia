@@ -22,9 +22,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from .journal import Outcome, Receipt, Request, commit
 
+type Pressure = Literal["normal", "warning", "critical"]
 type Handler = Callable[[sqlite3.Connection, Request], Outcome]
 
 
@@ -86,16 +88,25 @@ class StoragePolicy:
             if type(value) is not int or value <= 0:
                 raise ValueError("invalid burst reserve")
 
-    def check(self, db: sqlite3.Connection) -> None:
-        """Signal at the soft boundary and reject at either hard boundary."""
-        usage = self.sample(db)
+    def level(self, usage: Capacity) -> Pressure:
+        """Classify idle and write-time observations using identical thresholds."""
         reserve = max(
             2 * (usage.journal_bytes + usage.index_bytes),
             self.peak_bytes_per_second * self.autonomy_seconds,
         )
-        if usage.free_bytes <= max(2 * reserve, usage.critical_bytes):
-            self.warn("UWG_STORAGE_PRESSURE_WARN", usage)
         if usage.free_bytes <= max(reserve, usage.critical_bytes):
+            return "critical"
+        if usage.free_bytes <= 2 * reserve:
+            return "warning"
+        return "normal"
+
+    def check(self, db: sqlite3.Connection) -> None:
+        """Signal at the soft boundary and reject at either hard boundary."""
+        usage = self.sample(db)
+        level = self.level(usage)
+        if level != "normal":
+            self.warn("UWG_STORAGE_PRESSURE_WARN", usage)
+        if level == "critical":
             raise PermissionError("DISK_PRESSURE_HARD_WATERMARK")
 
 
@@ -156,6 +167,12 @@ class PressureQueue:
         with self._lock:
             self._pending = dict.fromkeys(self._consumers, alert)
 
+    def retire_maintenance(self) -> None:
+        """Drop pending maintenance on recovery without suppressing operations alerts."""
+        with self._lock:
+            self._pending.pop("compact_cold", None)
+            self._pending.pop("audit_scratch", None)
+
     def drain(self, db: sqlite3.Connection) -> tuple[str, ...]:
         """Try each pending lane once outside the writer transaction and report retries."""
         if db.in_transaction:
@@ -179,5 +196,52 @@ class PressureQueue:
             return
         if accepted is True:
             with self._lock:
-                if self._pending[lane] is alert:
+                if self._pending.get(lane) is alert:
                     del self._pending[lane]
+
+
+@dataclass(frozen=True)
+class PressureReport:
+    """Result of one observation and one bounded delivery pass."""
+
+    level: Pressure
+    observation: Capacity
+    pending: tuple[str, ...]
+
+
+class StorageMonitor:
+    """Single-writer adapter for one open journal and a dedicated pressure queue.
+
+    Construct on the writer thread before accepting traffic. Call poll on idle
+    ticks and after writes, including refused writes. Recovery keeps operations
+    alerts but retires stale maintenance requests. The host still checks each
+    write independently using policy, even between ticks.
+    """
+
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        *,
+        peak_bytes_per_second: int,
+        autonomy_seconds: int,
+        sample: Callable[[sqlite3.Connection], Capacity],
+        queue: PressureQueue,
+    ) -> None:
+        self._db = db
+        self._queue = queue
+        self.policy = StoragePolicy(peak_bytes_per_second, autonomy_seconds, sample, queue.notify)
+        self._previous: Pressure = "normal"
+        self.startup = self.poll()
+
+    def poll(self) -> PressureReport:
+        """Reassess before delivery, without replaying successful jobs on every tick."""
+        if self._db.in_transaction:
+            raise ValueError("storage sampling requires a completed transaction")
+        usage = self.policy.sample(self._db)
+        level = self.policy.level(usage)
+        if level == "normal":
+            self._queue.retire_maintenance()
+        elif level != self._previous:
+            self._queue.notify("UWG_STORAGE_PRESSURE_WARN", usage)
+        self._previous = level
+        return PressureReport(level, usage, self._queue.drain(self._db))
