@@ -16,10 +16,11 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from ordinantia import journal, leases
+from ordinantia import delivery, journal, leases
 from ordinantia.crypto import compute_merkle_root
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.journal import Outcome, Request, audit, commit, prune
@@ -359,3 +360,74 @@ def test_notification_batch_requires_valid_suffix() -> None:
                 board_ack=None,
                 limit=1,
             )
+
+
+def test_durable_notification_progress(tmp_path: Path) -> None:
+    """Resume at the first unacknowledged event after two independent reconnects."""
+    path = tmp_path / "progress.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        commit(db, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
+        cp = capture_dry_run(db)
+        pin = manifest_digest([cp])
+        plan = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        first, second = plan.events
+        assert plan.board_refresh == second
+        with pytest.raises(ValueError, match="noncontiguous"):
+            delivery.record_ack(db, "work.event_published", second)
+        with pytest.raises(ValueError, match="board ahead"):
+            delivery.record_ack(db, "work.board_summary", first)
+        assert delivery.record_ack(db, "work.event_published", first)
+        assert not delivery.record_ack(db, "work.event_published", first)
+    with closing(sqlite3.connect(path)) as db, closing(sqlite3.connect(path)) as delayed:
+        leases.configure(db)
+        leases.configure(delayed)
+        retry = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        assert retry.events == (second,)
+        assert delivery.record_ack(db, "work.event_published", second)
+        assert not delivery.record_ack(delayed, "work.event_published", first)
+        with pytest.raises(ValueError, match="does not match"):
+            delivery.record_ack(
+                delayed, "work.event_published", replace(first, event_sha256="0" * 64)
+            )
+    with closing(sqlite3.connect(path)) as db:
+        leases.configure(db)
+        refresh = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        assert refresh.events == () and refresh.board_refresh == second
+        assert delivery.record_ack(db, "work.board_summary", second)
+        assert not delivery.record_ack(db, "work.board_summary", first)
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        done = delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        assert done.events == () and done.board_refresh is None
+        assert done.history == plan.history
+
+
+def test_invalid_delivery_progress() -> None:
+    """Reject unknown references and preserve evidence of damaged stored progress."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        cp = capture_dry_run(db)
+        pin = manifest_digest([cp])
+        (first,) = delivery.pending(db, [cp], expected_manifest_sha256=pin).events
+        for seq in (True, 0, 2**63, 2):
+            with pytest.raises(ValueError, match="acknowledgement"):
+                delivery.record_ack(db, "work.event_published", Watermark(seq, first.event_sha256))
+        with pytest.raises(ValueError, match="unknown delivery"):
+            delivery.record_ack(db, cast(delivery.Topic, "chat"), first)
+        with leases.transaction(db):
+            db.execute(
+                "INSERT INTO uwg_delivery VALUES ('work.board_summary',1,?)", (first.event_sha256,)
+            )
+        with pytest.raises(ValueError, match="board ahead"):
+            delivery.pending(db, [cp], expected_manifest_sha256=pin)
+        with leases.transaction(db):
+            db.execute("INSERT INTO uwg_delivery VALUES ('work.event_published',1,?)", ("0" * 64,))
+        with pytest.raises(ValueError, match="does not match"):
+            delivery.record_ack(db, "work.event_published", first)
+        with pytest.raises(ValueError, match="digest mismatch"):
+            delivery.pending(db, [cp], expected_manifest_sha256=pin)
