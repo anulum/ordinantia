@@ -213,3 +213,39 @@ def test_review_drafts(tmp_path: Path) -> None:
     ):
         assert run(json.dumps(bad), 4)["status"] == "invalid_input"
     run('[{"id":"a","id":"b"}]', 4)
+
+
+def test_draft_approval_conditions(tmp_path: Path) -> None:
+    """Presence of an owner decision can mean refusal, even with a valid DSL digest."""
+    from ordinantia.condition_dsl import ConditionExpression as Expr
+
+    item = json.loads((Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes())
+    del item["definition_sha256"]
+    path = tmp_path / "drafts.json"
+    owner = "record.owner-decision.sdae-13"
+    review = "review.sdae-25.verdict"
+    approval = Expr.build("eq", reference=owner, value=True)
+    landed = Expr.build("eq", reference=review, value="LAND")
+    valid = Expr.build("all", children=(approval, landed))
+    presence = Expr.build("exists", reference=owner)
+    assert presence.evaluate({"record": {"owner-decision": {"sdae-13": False}}})
+    assert not approval.evaluate({"record": {"owner-decision": {"sdae-13": False}}})
+    for expr, code in (
+        (valid, 0),
+        (presence, 2),
+        (Expr.build("eq", reference="record.sealed.sdae-05", value=1), 2),
+        (Expr.build("eq", reference=review, value="REVISE"), 2),
+        (Expr.build("any", children=(approval, landed)), 2),
+        (Expr.build("exists", reference="repo.metadata"), 0),
+    ):
+        item["acceptance"][0]["condition"] = expr.to_dict()
+        path.write_text(json.dumps([item]))
+        output = io.StringIO()
+        assert main(["review-drafts", "--file", str(path)], stdout=output) == code
+        if code:
+            assert "invalid_gate_condition" in output.getvalue()
+    item["acceptance"][0]["condition"]["expression_digest"] = "0" * 64
+    path.write_text(json.dumps([item]))
+    output = io.StringIO()
+    assert main(["review-drafts", "--file", str(path)], stdout=output) == 2
+    assert "invalid_gate_condition" in output.getvalue()

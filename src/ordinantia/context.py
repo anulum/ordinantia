@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, cast
 
+from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.obligations import follow_up
 from ordinantia.schema_validation import validate_instance
@@ -181,6 +182,31 @@ def _draft_gaps(item: Record) -> list[str]:
     return gaps
 
 
+def _affirmative(expr: ConditionExpression) -> bool:
+    """Require positive evidence for protected facts without changing DSL semantics."""
+    protected = any(
+        ref.startswith(("record.sealed.", "record.owner-decision."))
+        or re.fullmatch(r"review\..+\.verdict", ref)
+        for ref in expr.references
+    )
+    if not protected:
+        return True
+    if expr.operator == "all":
+        return all(_affirmative(child) for child in expr.children)
+    if expr.operator != "eq":
+        return False
+    if expr.reference.startswith("review."):
+        return expr.value == "LAND"
+    return expr.value is True
+
+
+def _valid_gate_condition(value: object) -> bool:
+    try:
+        return _affirmative(ConditionExpression.from_dict(value))
+    except ValueError:
+        return False
+
+
 def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     """Return positions of gates lacking their condition or specification."""
     gates = item.get("acceptance")
@@ -189,13 +215,21 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     if item.get("claimable") and not gates:
         gaps.append("missing_acceptance")
     incomplete = []
+    invalid = False
+    missing = False
     for number, gate in enumerate(gates, 1):
         if not isinstance(gate, dict):
             raise ValueError("invalid acceptance gate")
         field = "condition" if gate.get("kind") == "condition" else "spec"
         if not gate.get(field):
+            missing = True
             incomplete.append(number)
-    if incomplete:
+        elif field == "condition" and not _valid_gate_condition(gate[field]):
+            invalid = True
+            incomplete.append(number)
+    if invalid:
+        gaps.append("invalid_gate_condition")
+    if missing:
         gaps.append("missing_gate_detail")
     return incomplete
 
