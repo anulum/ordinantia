@@ -1719,6 +1719,10 @@ def test_shared_work_service(tmp_path: Path) -> None:
             seats["worker-a"] = original
             assert not host.dispatch(a).replayed
             assert not host.dispatch(b).replayed
+            with pytest.raises(PermissionError, match="completion authority"):
+                host.dispatch(
+                    dict(a, method="complete", body=dict(item, params={"receipt_sha256": pin}))
+                )
             with pytest.raises(PermissionError, match="capability"):
                 host.dispatch(call)
             for refused in (
@@ -1852,6 +1856,11 @@ def test_shared_work_service(tmp_path: Path) -> None:
         from ordinantia import completion, landing, receipts
 
         closure: completion.Permit | None = None
+        decisions: list[completion.Permit | None] = []
+
+        def completion_policy(*_: object) -> completion.Permit | None:
+            return decisions.pop(0) if decisions else closure
+
         local: receipts.LocalEvidence | None = None
         authority: landing.Permit | None = None
         approval: ReviewPermit | None = None
@@ -1869,7 +1878,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             verification_evidence=lambda *_: authorization,
             landing_policy=lambda *_: authority,
             local_landing=lambda *_: local,
-            completion_policy=lambda *_: closure,
+            completion_policy=completion_policy,
             blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
@@ -2632,6 +2641,11 @@ def test_shared_work_service(tmp_path: Path) -> None:
             with pytest.raises(PermissionError, match="not bound"):
                 resumed.dispatch(closing_frame(jcs_sha256(altered)))
             replace_receipt(receipt, signed_digest)
+            for changed in (None, replace(approved_closure, graph_sha256="f" * 64)):
+                decisions.extend([approved_closure, changed])
+                with pytest.raises(PermissionError, match="authority changed"):
+                    resumed.dispatch(done)
+                assert not decisions
             assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
                 "landed",
             )

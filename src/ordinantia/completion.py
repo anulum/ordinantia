@@ -33,6 +33,8 @@ class Permit:
     Without the graph and its trusted digest, completion is denied.
     Supply the verified history when the graph tracks follow-up effects.
     Resolve the receipt key against the current delegation and withdrawals.
+    The host must support repeated read-only decisions under the policy lock
+    through commit. A withdrawal or change during verification aborts the write.
     No caller-provided graph, key or status is accepted.
     """
 
@@ -52,7 +54,7 @@ type Policy = Callable[[sqlite3.Connection, SeatBinding, str], Permit | None]
 
 
 def _approved(permit: Permit) -> tuple[dict[str, Document], dict[str, str]]:
-    graph = deepcopy(permit.definitions)
+    graph = permit.definitions
     if jcs_sha256(graph) != permit.graph_sha256 or permit.item not in graph:
         raise PermissionError("unapproved completion graph")
     pins: dict[str, str] = {}
@@ -123,7 +125,10 @@ def complete(
     digest = req.params.get("receipt_sha256")
     if req.params.keys() != {"receipt_sha256"} or not isinstance(digest, str):
         raise ValueError("expected only a receipt digest")
-    permit = policy(db, gate.binding, req.subject) if policy else None
+    if policy is None:
+        raise PermissionError("local completion authority required")
+    # Frozen decisions still contain mutable graph, key and history records.
+    permit = deepcopy(policy(db, gate.binding, req.subject))
     if (
         permit is None
         or permit.action != "local_code"
@@ -170,6 +175,8 @@ def complete(
     ):
         raise PermissionError("receipt not bound to local landing")
     dependencies = _dependencies(db, permit, gate)
+    if policy(db, gate.binding, req.subject) != permit:
+        raise PermissionError("completion authority changed during validation")
     gate.admit(db, req)
     db.execute("UPDATE uwg_items SET state='done' WHERE item_id=?", (req.subject,))
     return Outcome(
