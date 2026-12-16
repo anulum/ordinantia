@@ -1811,6 +1811,14 @@ def test_shared_work_service(tmp_path: Path) -> None:
             return dict(current, method="yield", body=dict(item, key="yield", params=data))
 
         params: dict[str, object] = {"epoch": 1, "checkpoint_sha256": jcs_sha256(record)}
+        from ordinantia.service import Preemption
+
+        priority: Preemption | None = None
+
+        def scheduler(conn: sqlite3.Connection, active: str, epoch: int) -> Preemption | None:
+            assert conn.in_transaction and active == "ABC-1" and epoch == 5
+            return priority
+
         resumed = ExecutionService(
             "loop",
             "ABC",
@@ -1821,6 +1829,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             clock=lambda: NOW + timedelta(seconds=7),
             build_policy=policy,
             checkpoint=lambda *_: proof,
+            preemption=scheduler,
         )
         with resumed.running():
             assert not resumed.dispatch(current).replayed
@@ -1908,7 +1917,65 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
                 "WHERE item_id='ABC-1'"
             ).fetchone() == ("ready", 4, 0)
-            assert len(list(journal.verified_digests(db))) == 10
+            with db:
+                db.execute(
+                    "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                    "VALUES ('ABC-3','ABC','ready',?)",
+                    ("b" * 64,),
+                )
+            resumed.dispatch(dict(swapped, method="claim_exec", body=dict(item, key="third")))
+            proof = CheckpointProof(
+                dict(saved.record, lease_ref="ABC-1@e5.a1", ended_by="preempted"), 0
+            )
+
+            def interrupt(contender: str) -> dict[str, object]:
+                args = dict(
+                    epoch=5, checkpoint_sha256=jcs_sha256(proof.record), contender=contender
+                )
+                return dict(
+                    swapped, method="preempt", body=dict(item, key="interrupt", params=args)
+                )
+
+            urgent = Preemption("ABC-3", "P0", "P2", NOW + timedelta(seconds=8))
+            with pytest.raises(PermissionError, match="authority"):
+                resumed.dispatch(interrupt("ABC-3"))
+            priority = urgent
+            with pytest.raises(PermissionError, match="denied"):
+                resumed.dispatch(interrupt("ABC-3"))
+            resumed.dispatch(
+                dict(swapped, method="start", body=dict(item, key="go", params={"epoch": 5}))
+            )
+            for priority in (
+                replace(urgent, contender_band="P1"),
+                replace(urgent, active_band="P0"),
+                replace(urgent, active_band="unknown"),
+                replace(urgent, protected_from=NOW + timedelta(seconds=7)),
+                replace(urgent, protected_from=NOW.replace(tzinfo=None)),
+                replace(urgent, contender="DEF-1"),
+                replace(urgent, contender="ABC-2"),
+            ):
+                with pytest.raises(PermissionError, match="denied"):
+                    resumed.dispatch(interrupt(priority.contender))
+            priority = urgent
+            with pytest.raises(PermissionError, match="denied"):
+                resumed.dispatch(interrupt("DEF-1"))
+            with pytest.raises(PermissionError, match="HOLDER"):
+                resumed.dispatch(
+                    dict(
+                        interrupt("ABC-3"),
+                        identity=current["identity"],
+                        connection_tag=current["connection_tag"],
+                    )
+                )
+            preempt = interrupt("ABC-3")
+            assert not resumed.dispatch(preempt).replayed
+            priority = None
+            assert resumed.dispatch(preempt).replayed
+            assert db.execute(
+                "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
+                "WHERE item_id='ABC-1'"
+            ).fetchone() == ("ready", 6, 0)
+            assert len(list(journal.verified_digests(db))) == 13
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

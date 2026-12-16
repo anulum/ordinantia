@@ -114,6 +114,40 @@ class BuildPermit:
             raise PermissionError("vendor outside approved lane")
 
 
+@dataclass(frozen=True)
+class Preemption:
+    """Trusted scheduler decision for one active lease and one ready contender.
+
+    Use inherited bands. Return no decision if the tail boundary is unknown
+    or a protected phase (such as final verification) has already started.
+    """
+
+    contender: str
+    contender_band: str
+    active_band: str
+    protected_from: datetime
+
+    def check(self, db: sqlite3.Connection, req: Request, now: datetime) -> None:
+        """Require a runnable P0 in the same queue before the protected tail."""
+        if (
+            self.contender != req.params["contender"]
+            or self.contender_band != "P0"
+            or self.active_band not in ("P1", "P2", "P3", "P4")
+            or self.protected_from.utcoffset() is None
+            or now >= self.protected_from
+            or not db.execute(
+                "SELECT 1 FROM uwg_items AS active JOIN uwg_items AS urgent "
+                "ON urgent.namespace=active.namespace "
+                "WHERE active.namespace=? AND active.item_id=? AND active.state='in_progress' "
+                "AND urgent.item_id=? AND urgent.state='ready' "
+                "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=urgent.item_id) "
+                "AND NOT EXISTS (SELECT 1 FROM uwg_leases WHERE item_id=urgent.item_id)",
+                (req.namespace, req.subject, self.contender),
+            ).fetchone()
+        ):
+            raise PermissionError("preemption denied")
+
+
 type BuildPolicy = Callable[[sqlite3.Connection, SeatBinding, str], BuildPermit | None]
 
 
@@ -228,7 +262,9 @@ class ExecutionService(WorkService):
         build_policy: BuildPolicy,
         checkpoint: Callable[[SeatBinding, str, int, str], maintenance.CheckpointProof]
         | None = None,
+        preemption: Callable[[sqlite3.Connection, str, int], Preemption | None] | None = None,
     ) -> None:
+        self._preemption = preemption
         self._db = monitor.connection
         self._build_policy = build_policy
         self._checkpoint = checkpoint
@@ -244,7 +280,12 @@ class ExecutionService(WorkService):
         )
 
     def _routes(self, claim: Handler) -> dict[str, Handler]:
-        return {**super()._routes(claim), "work.start": self._start, "work.yield": self._yield_work}
+        return {
+            **super()._routes(claim),
+            "work.start": self._start,
+            "work.yield": self._yield_work,
+            "work.preempt": self._yield_work,
+        }
 
     def host_reaped(
         self, job: maintenance.Cleanup, vendor: str, proof: maintenance.CheckpointProof
@@ -331,8 +372,11 @@ class ExecutionService(WorkService):
     def _yield_work(self, db: sqlite3.Connection, req: Request) -> Outcome:
         epoch = req.params.get("epoch")
         digest = req.params.get("checkpoint_sha256")
+        fields = {"epoch", "checkpoint_sha256"}
+        if req.method == "work.preempt":
+            fields.add("contender")
         if (
-            req.params.keys() != {"epoch", "checkpoint_sha256"}
+            req.params.keys() != fields
             or type(epoch) is not int
             or not isinstance(digest, str)
             or not re.fullmatch("[a-f0-9]{64}", digest)
@@ -343,8 +387,16 @@ class ExecutionService(WorkService):
         if self._checkpoint is None:
             raise PermissionError("checkpoint authority unavailable")
         proof = self._checkpoint(gate.binding, req.subject, epoch, digest)
+        decision = None
+        if req.method == "work.preempt" and self._preemption is not None:
+            decision = self._preemption(db, req.subject, epoch)
         gate.admit(db, req)
-        return maintenance.record_yield(db, req, epoch, gate.binding.vendor, proof, self._clock())
+        now = self._clock()
+        if req.method == "work.preempt":
+            if decision is None:
+                raise PermissionError("preemption authority unavailable")
+            decision.check(db, req, now)
+        return maintenance.record_yield(db, req, epoch, gate.binding.vendor, proof, now)
 
     def _start(self, db: sqlite3.Connection, req: Request) -> Outcome:
         epoch = req.params.get("epoch")

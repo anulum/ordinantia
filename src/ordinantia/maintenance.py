@@ -157,6 +157,8 @@ def record_yield(
     """Keep private checkpoint content local and publish only the verified digest."""
     if isinstance(req, ReapRequest):
         holder, reason = req.allocation.holder, "host_reaped"
+    elif req.method == "work.preempt":
+        holder, reason = req.caller, "preempted"
     else:
         holder, reason = req.caller, "quota_yield"
     record = proof.record
@@ -196,6 +198,11 @@ def record_yield(
     )
     return Outcome(
         row[0],
-        {"state": "ready", "vendor": vendor, "checkpoint_sha256": digest},
+        {
+            "state": "ready",
+            "vendor": vendor,
+            "checkpoint_sha256": digest,
+            **({"contender": req.params["contender"]} if reason == "preempted" else {}),
+        },
         {"item": req.subject, "epoch": row[0], "checkpoint_sha256": digest},
     )
