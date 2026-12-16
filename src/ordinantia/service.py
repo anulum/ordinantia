@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
-from . import leases, maintenance
+from . import leases, maintenance, submission
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
@@ -263,7 +263,9 @@ class ExecutionService(WorkService):
         checkpoint: Callable[[SeatBinding, str, int, str], maintenance.CheckpointProof]
         | None = None,
         preemption: Callable[[sqlite3.Connection, str, int], Preemption | None] | None = None,
+        evidence: submission.EvidenceCheck | None = None,
     ) -> None:
+        self._evidence = evidence
         self._preemption = preemption
         self._db = monitor.connection
         self._build_policy = build_policy
@@ -285,6 +287,7 @@ class ExecutionService(WorkService):
             "work.start": self._start,
             "work.yield": self._yield_work,
             "work.preempt": self._yield_work,
+            "work.submit": self._submit,
         }
 
     def host_reaped(
@@ -353,6 +356,11 @@ class ExecutionService(WorkService):
             raise PermissionError("item not claimable")
         lease = leases.Lease(req.subject, "exec", req.caller, vendor, "build", permit.expires)
         epoch = leases.grant(db, lease, self._clock())
+        db.execute(
+            "INSERT INTO uwg_build_history(item_id,grant_epoch,seat_id,vendor,definition_sha256) "
+            "VALUES (?,?,?,?,?)",
+            (req.subject, epoch, req.caller, vendor, permit.definition_sha256),
+        )
         previous = db.execute(
             "SELECT checkpoint_sha256 FROM uwg_checkpoints WHERE item_id=? "
             "AND grant_epoch=? AND definition_sha256=?",
@@ -368,6 +376,9 @@ class ExecutionService(WorkService):
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
+
+    def _submit(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        return submission.submit(db, req, cast(_Forwarded, req).gate, self._evidence)
 
     def _yield_work(self, db: sqlite3.Connection, req: Request) -> Outcome:
         epoch = req.params.get("epoch")

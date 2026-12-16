@@ -1572,8 +1572,11 @@ def test_shared_work_service(tmp_path: Path) -> None:
     seats: dict[str, SeatBinding] = {}
     allowed = True
 
+    signing_keys: dict[str, Ed25519PrivateKey] = {}
+
     def join(name: str, vendor: str = "vendor", second: int = 0) -> dict[str, object]:
         key = Ed25519PrivateKey.generate()
+        signing_keys[name] = key
         peer = delivery.SessionIdentity(delivery.Destination("loop", name), name, "operator")
         binding = SeatBinding(
             peer,
@@ -1819,6 +1822,14 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert conn.in_transaction and active == "ABC-1" and epoch == 5
             return priority
 
+        candidate = hashlib.sha256(b"candidate bundle").hexdigest()
+        transcript = hashlib.sha256(b"native transcript").hexdigest()
+        retained = False
+
+        def evidence(binding: SeatBinding, subject: str, epoch: int, digest: str, log: str) -> bool:
+            assert db.in_transaction and binding == seats["worker-b"]
+            return retained and (subject, epoch, digest, log) == ("ABC-1", 7, candidate, transcript)
+
         resumed = ExecutionService(
             "loop",
             "ABC",
@@ -1830,6 +1841,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             build_policy=policy,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
+            evidence=evidence,
         )
         with resumed.running():
             assert not resumed.dispatch(current).replayed
@@ -1975,7 +1987,72 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
                 "WHERE item_id='ABC-1'"
             ).fetchone() == ("ready", 6, 0)
-            assert len(list(journal.verified_digests(db))) == 13
+            from ordinantia import submission
+
+            resumed.dispatch(dict(swapped, method="claim_exec", body=dict(item, key="fourth")))
+            registration = db.execute(
+                "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id='worker-b'"
+            ).fetchone()[0]
+            payload: dict[str, object] = dict(
+                epoch=7,
+                definition_sha256="a" * 64,
+                candidate_bundle_sha256=candidate,
+                transcript_sha256=transcript,
+            )
+            request = Request("worker-b", "submit-7", "ABC", "ABC-1", "work.submit", payload)
+            message = canonicalise_jcs(submission.statement(request, registration))
+            payload["signature"] = signing_keys["worker-b"].sign(message.encode()).hex()
+
+            def submitting(data: dict[str, object]) -> dict[str, object]:
+                return dict(swapped, method="submit", body=dict(item, key=request.key, params=data))
+
+            for invalid_submission in (
+                dict(payload, epoch=True),
+                dict(payload, signature="bad"),
+                dict(payload, candidate_bundle_sha256="bad"),
+                dict(payload, extra=True),
+            ):
+                with pytest.raises(ValueError, match="submission"):
+                    resumed.dispatch(submitting(invalid_submission))
+            with pytest.raises(PermissionError, match="STALE"):
+                resumed.dispatch(submitting(dict(payload, epoch=5)))
+            with pytest.raises(PermissionError, match="HOLDER"):
+                resumed.dispatch(
+                    dict(
+                        submitting(payload),
+                        identity=current["identity"],
+                        connection_tag=current["connection_tag"],
+                    )
+                )
+            for field in ("candidate_bundle_sha256", "transcript_sha256"):
+                with pytest.raises(PermissionError, match="signature"):
+                    resumed.dispatch(submitting({**payload, field: "d" * 64}))
+            with db:
+                db.execute(
+                    "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-1'", ("c" * 64,)
+                )
+            with pytest.raises(PermissionError, match="definition"):
+                resumed.dispatch(submitting(dict(payload, definition_sha256="c" * 64)))
+            with db:
+                db.execute(
+                    "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-1'", ("a" * 64,)
+                )
+            with pytest.raises(PermissionError, match="unverified"):
+                resumed.dispatch(submitting(payload))
+            retained = True
+            result = resumed.dispatch(submitting(payload))
+            assert not result.replayed and json.loads(result.response_jcs)["epoch"] == 8
+            assert resumed.dispatch(submitting(payload)).replayed
+            assert db.execute(
+                "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
+            ).fetchone() == ("submitted", 8)
+            assert db.execute(
+                "SELECT candidate_bundle_sha256,statement_jcs FROM uwg_submissions"
+            ).fetchall() == [(candidate, message)]
+            assert not db.execute(
+                "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE ?", ("%" + transcript + "%",)
+            ).fetchone()
+            assert len(list(journal.verified_digests(db))) == 15
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

@@ -42,6 +42,28 @@ WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
 """
 
+SUBMISSION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_build_history (
+  item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
+  grant_epoch INTEGER NOT NULL CHECK (grant_epoch > 0),
+  seat_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  definition_sha256 TEXT NOT NULL,
+  PRIMARY KEY (item_id,grant_epoch)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS uwg_submissions (
+  item_id TEXT NOT NULL,
+  grant_epoch INTEGER NOT NULL,
+  candidate_bundle_sha256 TEXT NOT NULL,
+  statement_jcs TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  registration_jcs TEXT NOT NULL,
+  registration_signature TEXT NOT NULL,
+  PRIMARY KEY (item_id,grant_epoch),
+  FOREIGN KEY (item_id,grant_epoch) REFERENCES uwg_build_history(item_id,grant_epoch)
+) STRICT, WITHOUT ROWID;
+"""
+
 CHECKPOINT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uwg_checkpoints (
   item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
@@ -141,6 +163,7 @@ END;
 """
     + CLEANUP_SCHEMA
     + CHECKPOINT_SCHEMA
+    + SUBMISSION_SCHEMA
 )
 
 
