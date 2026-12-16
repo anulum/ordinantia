@@ -1791,7 +1791,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
         ]
         assert not db.in_transaction
 
-        from ordinantia.maintenance import CheckpointProof
+        from ordinantia.maintenance import CheckpointProof, Cleanup
 
         record: dict[str, object] = dict(
             schema_version="checkpoint.v1",
@@ -1877,7 +1877,38 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute(
                 "SELECT seat_id FROM uwg_leases WHERE item_id='ABC-1'"
             ).fetchone() == ("worker-b",)
-            assert len(list(journal.verified_digests(db))) == 9
+            job = Cleanup("ABC", "ABC-1", 3, "worker-b")
+            saved = CheckpointProof(
+                dict(
+                    record,
+                    seat="worker-b",
+                    lease_ref="ABC-1@e3.a1",
+                    recorded_at_utc="2026-12-15T00:00:07Z",
+                    ended_by="host_reaped",
+                ),
+                0,
+            )
+            with pytest.raises(ValueError, match="unsupported"):
+                resumed.dispatch(dict(swapped, method="host_reaped"))
+            with pytest.raises(ValueError, match="foreign"):
+                resumed.host_reaped(replace(job, namespace="XYZ"), "other", saved)
+            with pytest.raises(PermissionError, match="checkpoint"):
+                resumed.host_reaped(job, "other", replace(saved, remaining_bytes=1))
+            with pytest.raises(PermissionError, match="checkpoint"):
+                resumed.host_reaped(job, "wrong", saved)
+            with pytest.raises(PermissionError, match="HOLDER"):
+                resumed.host_reaped(
+                    replace(job, holder="worker-a"),
+                    "other",
+                    CheckpointProof(dict(saved.record, seat="worker-a"), 0),
+                )
+            assert not resumed.host_reaped(job, "other", saved).replayed
+            assert resumed.host_reaped(job, "other", saved).replayed
+            assert db.execute(
+                "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
+                "WHERE item_id='ABC-1'"
+            ).fetchone() == ("ready", 4, 0)
+            assert len(list(journal.verified_digests(db))) == 10
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

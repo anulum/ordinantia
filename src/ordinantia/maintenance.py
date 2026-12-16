@@ -125,6 +125,27 @@ class CheckpointProof:
     remaining_bytes: int
 
 
+@dataclass(frozen=True)
+class ReapRequest(HostRequest):
+    """The proof stays local. Only its digest enters the retry identity."""
+
+    vendor: str
+    proof: CheckpointProof
+
+
+def reap(db: sqlite3.Connection, req: Request) -> Outcome:
+    """Fence a verified host shutdown before ordinary lease expiry."""
+    host = cast(ReapRequest, req)
+    return record_yield(
+        db,
+        host,
+        host.allocation.epoch,
+        host.vendor,
+        host.proof,
+        host.observed,
+    )
+
+
 def record_yield(
     db: sqlite3.Connection,
     req: Request,
@@ -134,14 +155,18 @@ def record_yield(
     now: datetime,
 ) -> Outcome:
     """Keep private checkpoint content local and publish only the verified digest."""
+    if isinstance(req, ReapRequest):
+        holder, reason = req.allocation.holder, "host_reaped"
+    else:
+        holder, reason = req.caller, "quota_yield"
     record = proof.record
     digest = jcs_sha256(record)
     if (
         validate_instance("checkpoint.v1", record)
         or digest != req.params["checkpoint_sha256"]
         or record["item_id"] != req.subject
-        or record["seat"] != req.caller
-        or record["ended_by"] != "quota_yield"
+        or record["seat"] != holder
+        or record["ended_by"] != reason
         or not str(record["lease_ref"]).startswith(f"{req.subject}@e{epoch}.a")
         or record["scratch_reaped_bytes_remaining"] != 0
         or type(proof.remaining_bytes) is not int
@@ -156,7 +181,7 @@ def record_yield(
     ).fetchone()
     if grant is None or not datetime.fromisoformat(grant[0]) <= recorded <= now:
         raise PermissionError("checkpoint outside current grant")
-    leases.release(db, req.subject, "exec", req.caller, epoch, now)
+    leases.release(db, req.subject, "exec", holder, epoch, now)
     row = db.execute(
         "UPDATE uwg_items SET state='ready' WHERE item_id=? AND namespace=? "
         "AND state IN ('claimed','in_progress') RETURNING current_epoch,definition_sha256",

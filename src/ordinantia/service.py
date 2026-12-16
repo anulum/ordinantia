@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Self, cast
 
 from . import leases, maintenance
+from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
 from .storage import Handler, StorageMonitor
@@ -142,6 +143,7 @@ class WorkService:
                 **self._handlers,
                 "work.lease_expire": maintenance.expire,
                 "work.scratch_reaped": maintenance.confirm,
+                "work.host_reaped": maintenance.reap,
             },
             monitor,
             interval_ms,
@@ -243,6 +245,29 @@ class ExecutionService(WorkService):
 
     def _routes(self, claim: Handler) -> dict[str, Handler]:
         return {**super()._routes(claim), "work.start": self._start, "work.yield": self._yield_work}
+
+    def host_reaped(
+        self, job: maintenance.Cleanup, vendor: str, proof: maintenance.CheckpointProof
+    ) -> Receipt:
+        """Accept a trusted host shutdown with measured cleanup and a saved checkpoint."""
+        if job.namespace != self._namespace:
+            raise ValueError("foreign allocation")
+        now = self._clock()
+        base = maintenance.request(job, "work.host_reaped", now)
+        params = {**base.params, "vendor": vendor, "checkpoint_sha256": jcs_sha256(proof.record)}
+        req = maintenance.ReapRequest(
+            base.caller,
+            base.key,
+            base.namespace,
+            base.subject,
+            base.method,
+            params,
+            job,
+            now,
+            vendor,
+            proof,
+        )
+        return self._writer.write(req, now)
 
     def expire_due(self, limit: int = 100) -> int:
         """Host-only tick. Commit each expiration independently of the next."""
