@@ -479,25 +479,25 @@
                 "additionalProperties": false,
                 "properties": {
                   "base": {
-                    "pattern": "^[0-9a-f]{40}$",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                     "type": "string"
                   },
                   "base_tree": {
-                    "pattern": "^[0-9a-f]{40}$",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                     "type": [
                       "string",
                       "null"
                     ]
                   },
                   "canonical_base": {
-                    "pattern": "^[0-9a-f]{40}$",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                     "type": [
                       "string",
                       "null"
                     ]
                   },
                   "commit": {
-                    "pattern": "^[0-9a-f]{40}$",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                     "type": "string"
                   },
                   "commit_signature": {
@@ -517,7 +517,7 @@
                     "type": "array"
                   },
                   "tree": {
-                    "pattern": "^[0-9a-f]{40}$",
+                    "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
                     "type": "string"
                   }
                 },

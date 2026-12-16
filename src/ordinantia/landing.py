@@ -9,13 +9,16 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from dulwich.repo import Repo
+
 from . import leases
-from .history import valid_oid
+from .history import HistoryPin, history_available, inspect_history, valid_oid
 from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import Outcome, Request
 from .seats import SeatBinding, SeatGate
@@ -133,3 +136,72 @@ def claim(db: sqlite3.Connection, req: Request, gate: SeatGate, policy: Policy |
             "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
         },
     )
+
+
+@dataclass(frozen=True)
+class Inspection:
+    """Host-pinned checkout and, for a stand-in, its separate approved history."""
+
+    canonical: HistoryPin
+    stand_in: HistoryPin | None = None
+
+
+type SignatureCheck = Callable[[str, HistoryPin], bool]
+
+
+def _inspect_one(target: Target, source: Inspection, check: SignatureCheck) -> dict[str, object]:
+    pin = source.canonical
+    observed = inspect_history(pin, target.tree)
+    if pin.measured == pin.base or observed is None:
+        raise PermissionError("incomplete or changed landing history")
+    base_tree, raw_message = observed
+    message = raw_message.decode("utf-8")
+    if source.stand_in is None:
+        if target.base != pin.base:
+            raise PermissionError("unapproved canonical base")
+    elif source.stand_in.measured != target.base or not history_available(
+        source.stand_in, base_tree
+    ):
+        raise PermissionError("stand-in base tree mismatch")
+    if check(target.repository, pin) is not True:
+        raise PermissionError("unverified landing signature")
+    # Only the final trailer paragraph counts, never a body assertion.
+    paragraphs = re.split(r"\n[ \t]*\n", message.rstrip("\n"))
+    trailers = paragraphs[-1].splitlines() if len(paragraphs) > 1 else []
+    if not all(re.fullmatch(r"[A-Za-z0-9-]+: [^\r\n]+", line) for line in trailers):
+        trailers = []
+    return {
+        "repository": target.repository,
+        "commit": pin.measured,
+        "tree": target.tree,
+        "base": target.base,
+        "canonical_base": pin.base,
+        "base_tree": base_tree,
+        "trailers": trailers,
+        "commit_signature": {"verified": True},
+    }
+
+
+def inspect_work(
+    permit: Permit, sources: dict[str, Inspection], check: SignatureCheck
+) -> list[dict[str, object]]:
+    """Produce receipt work rows only for the entire host-approved repository set.
+
+    The host checks the signature and signing authority for the exact measured
+    commit. No repository path or revision is taken from an RPC. A changed
+    checkout invalidates the entire observation, including earlier rows.
+    """
+    if sources.keys() != _manifest(permit).keys():
+        raise PermissionError("incomplete repository set")
+    paths = {entry.canonical.repository.resolve() for entry in sources.values()}
+    if len(paths) != len(sources):
+        raise PermissionError("duplicate landing checkout")
+    rows = [
+        _inspect_one(t, sources[t.repository], check)
+        for t in sorted(permit.targets, key=lambda t: t.repository)
+    ]
+    for source in sources.values():
+        with Repo(source.canonical.repository) as repo:
+            if repo.head().decode("ascii") != source.canonical.measured:
+                raise PermissionError("checkout changed during inspection")
+    return rows

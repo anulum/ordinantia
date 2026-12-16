@@ -10,12 +10,13 @@
 from __future__ import annotations
 
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from zlib import error as ZlibError
 
 from dulwich.errors import ChecksumMismatch, NotGitRepository, ObjectFormatException
-from dulwich.objects import Commit, ObjectID, Tree
+from dulwich.objects import Blob, Commit, ObjectID, Tree
 from dulwich.repo import Repo
 
 
@@ -37,7 +38,11 @@ class HistoryPin:
     base: str
 
 
-def _complete(repo: Repo, head: ObjectID, base: ObjectID, tree: ObjectID) -> bool:
+def _complete(
+    repo: Repo, head: ObjectID, base: ObjectID, tree: ObjectID
+) -> tuple[str, bytes] | None:
+    base_tree: ObjectID | None = None
+    message = b""
     shallow = repo.get_shallow()
     seen: set[ObjectID] = set()
     pending = [head]
@@ -46,33 +51,57 @@ def _complete(repo: Repo, head: ObjectID, base: ObjectID, tree: ObjectID) -> boo
         if oid in seen:
             continue
         if oid in shallow:
-            return False
+            return None
         commit = repo.object_store[oid]
         if not isinstance(commit, Commit):
-            return False
+            return None
         if commit.sha(repo.object_format).hexdigest().encode("ascii") != oid or (
             oid == head and commit.tree != tree
         ):
-            return False
+            return None
+        if oid == base:
+            base_tree = commit.tree
+        if oid == head:
+            message = commit.message
         seen.add(oid)
         pending.extend(commit.parents)
-    root = repo.object_store[tree]
-    return (
-        base in seen
-        and isinstance(root, Tree)
-        and root.sha(repo.object_format).hexdigest().encode("ascii") == tree
-    )
+    if base_tree is None or not _tree_available(repo, tree) or not _tree_available(repo, base_tree):
+        return None
+    return base_tree.decode("ascii"), message
 
 
-def history_available(pin: HistoryPin, tree: str) -> bool:
+def _tree_available(repo: Repo, tree: ObjectID) -> bool:
+    """Hash every reachable tree and blob without following links or fetching submodules."""
+    pending = [(tree, True)]
+    seen: set[tuple[ObjectID, bool]] = set()
+    while pending:
+        oid, directory = pending.pop()
+        if (oid, directory) in seen:
+            continue
+        seen.add((oid, directory))
+        # DiskObjectStore verifies the requested OID against the raw bytes
+        # before returning a parsed object. Do not hash large blobs twice.
+        obj = repo.object_store[oid]
+        if directory:
+            if not isinstance(obj, Tree):
+                return False
+            for entry in obj.items():
+                if entry.mode != 0o160000:
+                    pending.append((entry.sha, stat.S_ISDIR(entry.mode)))
+        elif not isinstance(obj, Blob):
+            return False
+    return True
+
+
+def inspect_history(pin: HistoryPin, tree: str) -> tuple[str, bytes] | None:
     """Require the measured checkout, matching tree and complete local commit ancestry."""
     if not all(valid_oid(v) for v in (pin.measured, pin.base, tree)):
-        return False
+        return None
     try:
         with Repo(pin.repository) as repo:
             head = repo.head()
             if head.decode("ascii") != pin.measured:
-                return False
+                return None
             return _complete(repo, head, ObjectID(pin.base.encode()), ObjectID(tree.encode()))
     except (
         ChecksumMismatch,
@@ -83,4 +112,9 @@ def history_available(pin: HistoryPin, tree: str) -> bool:
         ValueError,
         ZlibError,
     ):
-        return False
+        return None
+
+
+def history_available(pin: HistoryPin, tree: str) -> bool:
+    """Require complete ancestry and locally readable, hash-verified head and base trees."""
+    return inspect_history(pin, tree) is not None
