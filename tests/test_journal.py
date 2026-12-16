@@ -1618,9 +1618,23 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
             ),
         )
+        ref = "ABC-1/ob-01"
+        graph: dict[str, dict[str, object]] = {
+            "ABC-1": {"id": "ABC-1", "obligations": [ref]},
+            "ABC-3": {"id": "ABC-3", "parent": "ABC-1"},
+            "DEF-1": {"id": "DEF-1", "fulfils": [ref]},
+            "XYZ-1": {"id": "XYZ-1", "obligations": ["XYZ-1/ob-01"]},
+        }
+        pin = jcs_sha256(graph["ABC-1"])
+        with db:
+            db.execute("UPDATE uwg_items SET definition_sha256=? WHERE namespace='ABC'", (pin,))
+            db.execute(
+                "UPDATE uwg_items SET definition_sha256=? WHERE item_id='DEF-1'",
+                (jcs_sha256(graph["DEF-1"]),),
+            )
         budget = ResourceBudget(10, 2, 12, 4, 8)
         permit = BuildPermit(
-            "worker-a", "ABC-1", "a" * 64, "standard", 0, NOW + timedelta(minutes=10), (budget,)
+            "worker-a", "ABC-1", pin, "standard", 0, NOW + timedelta(minutes=10), (budget,)
         )
         decision: BuildPermit | None = None
 
@@ -1637,7 +1651,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
         assert not replace(budget, reserved=5).fits()
         assert not replace(budget, requested=0).fits()
         restricted = replace(permit, lane="security_non_openai", non_openai_verified=True)
-        pinned = replace(REQ, params={"definition_sha256": "a" * 64})
+        pinned = replace(REQ, params={"definition_sha256": pin})
         restricted.check(pinned, "gemini")
         for vendor in (" OpenAI ", "codex"):
             with pytest.raises(PermissionError, match="lane"):
@@ -1665,7 +1679,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             build_policy=policy,
         )
         a, b = join("worker-a"), join("worker-b")
-        item = {"key": "first", "subject": "ABC-1", "params": {"definition_sha256": "a" * 64}}
+        item = {"key": "first", "subject": "ABC-1", "params": {"definition_sha256": pin}}
         call = dict(a, method="claim_exec", body=item)
         with host.running():
             for frame in (
@@ -1674,7 +1688,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 dict(a, method="preempt"),
                 dict(a, body=None),
                 dict(a, body=item),
-                dict(a, body={"key": 1, "params": {"definition_sha256": "a" * 64}}),
+                dict(a, body={"key": 1, "params": {"definition_sha256": pin}}),
                 dict(call, body=dict(item, subject=None)),
                 dict(call, body=dict(item, params=[])),
                 dict(call, body=dict(item, caller="worker-b")),
@@ -2013,7 +2027,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             ).fetchone()[0]
             payload: dict[str, object] = dict(
                 epoch=7,
-                definition_sha256="a" * 64,
+                definition_sha256=pin,
                 candidate_bundle_sha256=candidate,
                 transcript_sha256=transcript,
             )
@@ -2052,9 +2066,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             with pytest.raises(PermissionError, match="definition"):
                 resumed.dispatch(submitting(dict(payload, definition_sha256="c" * 64)))
             with db:
-                db.execute(
-                    "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-1'", ("a" * 64,)
-                )
+                db.execute("UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-1'", (pin,))
             with pytest.raises(PermissionError, match="unverified"):
                 resumed.dispatch(submitting(payload))
             retained = True
@@ -2074,7 +2086,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
             reviewer = join("reviewer", "independent")
             resumed.dispatch(reviewer)
-            review_args = dict(definition_sha256="a" * 64, candidate_bundle_sha256=candidate)
+            review_args = dict(definition_sha256=pin, candidate_bundle_sha256=candidate)
 
             def review(
                 frame: dict[str, object], key: str = "review", **params: str
@@ -2088,7 +2100,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             approved = ReviewPermit(
                 "reviewer",
                 "ABC-1",
-                "a" * 64,
+                pin,
                 candidate,
                 "standard",
                 clock + timedelta(seconds=1),
@@ -2128,7 +2140,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             with db:
                 db.execute(
                     "INSERT INTO uwg_build_history VALUES ('ABC-1',1,'worker-a','vendor',?)",
-                    ("a" * 64,),
+                    (pin,),
                 )
             claimed = resumed.dispatch(review(reviewer))
             assert json.loads(claimed.response_jcs)["epoch"] == 9
@@ -2147,7 +2159,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             ed, pq = Ed25519PrivateKey.generate(), MLDSA65PrivateKey.generate()
             bundle = build_key_bundle("reviewer", 1, ed.public_key(), pq.public_key())
             report: dict[str, object] = dict(
-                definition_sha256="a" * 64,
+                definition_sha256=pin,
                 candidate_bundle_sha256=candidate,
                 disposition="verified_exact",
                 qualification=None,
@@ -2180,7 +2192,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
                     resumed.dispatch(verification_frame(9, jcs_sha256(invalid_report)))
             authorization = None
             digest = commitment(
-                "ABC", "ABC-1", "reviewer", 11, "a" * 64, candidate, result_digest, nonce
+                "ABC", "ABC-1", "reviewer", 11, pin, candidate, result_digest, nonce
             )
             with pytest.raises(PermissionError, match="inactive blind"):
                 resumed.dispatch(blinded("blind_commit", epoch=9, blind_commit_sha256=digest))
@@ -2347,7 +2359,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             designated = landing.Permit(
                 "lander",
                 "ABC-1",
-                "a" * 64,
+                pin,
                 candidate,
                 result_digest,
                 "verified_exact",
@@ -2523,16 +2535,17 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 resumed.dispatch(closing_frame(signed_digest, children=[]))
             with pytest.raises(PermissionError, match="authority"):
                 resumed.dispatch(done)
-            ref = "ABC-1/ob-01"
             approved_closure = completion.Permit(
                 "lander",
                 "ABC-1",
-                "a" * 64,
+                pin,
                 "local_code",
                 svc_key,
-                ("ABC-3",),
-                {ref: ("DEF-1",)},
+                (),
+                {},
                 None,
+                graph,
+                jcs_sha256(graph),
             )
             closure = replace(approved_closure, action="release")
             with pytest.raises(PermissionError, match="authority"):
@@ -2550,7 +2563,33 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 resumed.dispatch(done)
             with db:
                 db.execute("UPDATE uwg_items SET state='done' WHERE item_id='DEF-1'")
-            closure = replace(approved_closure, fulfils={ref: ()})
+            with pytest.raises(PermissionError, match="stale definition"):
+                resumed.dispatch(done)
+            with db:
+                db.execute(
+                    "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-3'",
+                    (jcs_sha256(graph["ABC-3"]),),
+                )
+            closure = replace(approved_closure, definitions={"ABC-1": graph["ABC-1"]})
+            with pytest.raises(PermissionError, match="unapproved"):
+                resumed.dispatch(done)
+
+            def revised(entries: dict[str, dict[str, object]]) -> completion.Permit:
+                return replace(
+                    approved_closure, definitions=entries, graph_sha256=jcs_sha256(entries)
+                )
+
+            closure = revised({**graph, "ABC-3": {"id": "ABC-2"}})
+            with pytest.raises(PermissionError, match="invalid graph"):
+                resumed.dispatch(done)
+            closure = revised({**graph, "ABC-1": dict(graph["ABC-1"], parent=None)})
+            with pytest.raises(PermissionError, match="stale completion"):
+                resumed.dispatch(done)
+            closure = revised({"ABC-1": {"id": "ABC-1", "children": "ABC-3"}})
+            with pytest.raises(ValueError, match="invalid children"):
+                resumed.dispatch(done)
+            without = {key: val for key, val in graph.items() if key != "DEF-1"}
+            closure = revised(without)
             with pytest.raises(PermissionError, match="unresolved"):
                 resumed.dispatch(done)
             closure = replace(
@@ -2567,10 +2606,13 @@ def test_shared_work_service(tmp_path: Path) -> None:
             )
             with pytest.raises(PermissionError, match="unresolved"):
                 resumed.dispatch(done)
+            closure = replace(approved_closure, fulfils={ref: ("ABC-3",)})
+            with pytest.raises(PermissionError, match="inconsistent fulfilment"):
+                resumed.dispatch(done)
             closure = replace(approved_closure, service_key=bundle)
             with pytest.raises(ValueError, match="role mismatch"):
                 resumed.dispatch(done)
-            closure = approved_closure
+            closure = replace(approved_closure, fulfils={ref: ("DEF-1",)})
 
             def replace_receipt(data: object, sha: str) -> None:
                 with db:

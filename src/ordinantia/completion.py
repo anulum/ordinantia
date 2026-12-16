@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import UTC
+from typing import cast
 
 from . import journal, obligations, receipts
 from .jcs import jcs_sha256
@@ -25,7 +27,10 @@ from .seats import SeatBinding, SeatGate
 class Permit:
     """Host decision from the current approved graph and service trust store.
 
-    Include every declared obligation, even when it has no fulfilling tasks.
+    Supply validated work definitions indexed by ID and an independently
+    trusted JCS digest of the complete index (including other namespaces).
+    Legacy children and fulfils may add constraints but cannot remove links.
+    Without the graph and its trusted digest, completion is denied.
     Supply the verified history when the graph tracks follow-up effects.
     Resolve the receipt key against the current delegation and withdrawals.
     No caller-provided graph, key or status is accepted.
@@ -39,28 +44,65 @@ class Permit:
     children: tuple[str, ...]
     fulfils: dict[str, tuple[str, ...]]
     history: dict[str, Document] | None
+    definitions: dict[str, Document] = field(default_factory=dict)
+    graph_sha256: str = ""
 
 
 type Policy = Callable[[sqlite3.Connection, SeatBinding, str], Permit | None]
 
 
-def _dependencies(db: sqlite3.Connection, permit: Permit, gate: SeatGate) -> str:
-    linked: dict[str, list[str]] = {item: [] for item in permit.children}
+def _approved(permit: Permit) -> tuple[dict[str, Document], dict[str, str]]:
+    graph = deepcopy(permit.definitions)
+    if jcs_sha256(graph) != permit.graph_sha256 or permit.item not in graph:
+        raise PermissionError("unapproved completion graph")
+    pins: dict[str, str] = {}
+    for key, definition in graph.items():
+        pin = jcs_sha256({k: v for k, v in definition.items() if k != "definition_sha256"})
+        if definition.get("id") != key or definition.get("definition_sha256", pin) != pin:
+            raise PermissionError("invalid graph definition")
+        pins[key] = pin
+    return graph, pins
+
+
+def _links(permit: Permit, graph: dict[str, Document]) -> tuple[dict[str, list[str]], list[str]]:
+    rows = obligations.follow_up({"items": list(graph.values())})
+    children = {key for key, entry in graph.items() if entry.get("parent") == permit.item}
+    declared = graph[permit.item].get("children", [])
+    if not isinstance(declared, list) or not all(isinstance(key, str) for key in declared):
+        raise ValueError("invalid children")
+    children.update(declared)
+    children.update(permit.children)
+    linked: dict[str, list[str]] = {child: [] for child in children}
+    refs: list[str] = []
+    for link in rows:
+        if link["parent"] == permit.item:
+            ref = str(link["id"])
+            refs.append(ref)
+            for task in cast(list[str], link["fulfils"]):
+                linked.setdefault(task, []).append(ref)
     for ref, tasks in permit.fulfils.items():
-        for task in tasks:
-            linked.setdefault(task, []).append(ref)
-    items: list[Document] = [{"id": permit.item, "obligations": sorted(permit.fulfils)}]
-    for item, refs in sorted(linked.items()):
+        if ref not in refs or any(ref not in linked.get(task, []) for task in tasks):
+            raise PermissionError("inconsistent fulfilment")
+    return linked, refs
+
+
+def _dependencies(db: sqlite3.Connection, permit: Permit, gate: SeatGate) -> str:
+    graph, pins = _approved(permit)
+    linked, refs = _links(permit, graph)
+    if pins[permit.item] != permit.definition_sha256:
+        raise PermissionError("stale completion graph")
+    items: list[Document] = [{"id": permit.item, "obligations": refs}]
+    for item, fulfilled in sorted(linked.items()):
         row = db.execute(
             "SELECT definition_sha256 FROM uwg_items WHERE item_id=? AND state='done' "
             "AND NOT EXISTS (SELECT 1 FROM uwg_leases WHERE item_id=uwg_items.item_id) "
             "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=uwg_items.item_id)",
             (item,),
         ).fetchone()
-        if row is None:
-            raise PermissionError("unfinished dependency")
+        if row is None or row[0] != pins.get(item):
+            raise PermissionError("unfinished dependency or stale definition")
         items.append(
-            {"id": item, "state": "done", "definition_sha256": row[0], "fulfils": sorted(refs)}
+            {"id": item, "state": "done", "definition_sha256": row[0], "fulfils": sorted(fulfilled)}
         )
     bundle: Document = {"items": items}
     if permit.history is not None:
@@ -71,7 +113,7 @@ def _dependencies(db: sqlite3.Connection, permit: Permit, gate: SeatGate) -> str
     rows = obligations.follow_up(bundle)
     if any(row["open"] for row in rows):
         raise PermissionError("unresolved obligation")
-    return jcs_sha256([items, sorted(permit.children), permit.history])
+    return jcs_sha256([items, permit.graph_sha256, permit.history])
 
 
 def complete(
