@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
-from . import blind, leases, maintenance, submission, verification
+from . import blind, landing, leases, maintenance, submission, verification
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
@@ -305,7 +305,9 @@ class ExecutionService(WorkService):
         review_policy: ReviewPolicy | None = None,
         blind_attestation: blind.AttestationCheck | None = None,
         verification_evidence: verification.Resolver | None = None,
+        landing_policy: landing.Policy | None = None,
     ) -> None:
+        self._landing_policy = landing_policy
         self._verification_evidence = verification_evidence
         self._blind_attestation = blind_attestation
         self._review_policy = review_policy
@@ -336,6 +338,7 @@ class ExecutionService(WorkService):
             "work.blind_commit": self._blind,
             "work.blind_reveal": self._blind,
             "work.verify": self._verify,
+            "work.claim_land": self._claim_land,
         }
 
     def host_reaped(
@@ -424,6 +427,9 @@ class ExecutionService(WorkService):
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
+
+    def _claim_land(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        return landing.claim(db, req, cast(_Forwarded, req).gate, self._landing_policy)
 
     def _verify(self, db: sqlite3.Connection, req: Request) -> Outcome:
         return verification.verify(db, req, cast(_Forwarded, req).gate, self._verification_evidence)

@@ -82,16 +82,28 @@ def expire(db: sqlite3.Connection, req: Request) -> Outcome:
     """Fence overdue work and enqueue cleanup. Only execution consumes attempts."""
     host = cast(HostRequest, req)
     job = host.allocation
+    landing = (
+        db.execute(
+            "SELECT 1 FROM uwg_leases WHERE item_id=? AND lease_kind='exec' "
+            "AND capability='land' AND fencing_epoch=?",
+            (job.item, job.epoch),
+        ).fetchone()
+        is not None
+    )
     review = leases.expire(db, job.item, "review", job.epoch, host.observed)
     if not review and not leases.expire(db, job.item, "exec", job.epoch, host.observed):
         raise PermissionError("grant no longer overdue")
-    state = "submitted" if review else "ready"
-    allowed = ("review_claimed", "revealed") if review else ("claimed", "in_progress")
+    if landing:
+        state, allowed = "verified", ("verified", "verified")
+    elif review:
+        state, allowed = "submitted", ("review_claimed", "revealed")
+    else:
+        state, allowed = "ready", ("claimed", "in_progress")
     row = db.execute(
         "UPDATE uwg_items SET state=?,unclean_attempt_count=unclean_attempt_count+? "
         "WHERE namespace=? AND item_id=? AND current_epoch=? AND state IN (?,?) "
         "RETURNING current_epoch,unclean_attempt_count",
-        (state, int(not review), job.namespace, job.item, job.epoch + 1, *allowed),
+        (state, int(state == "ready"), job.namespace, job.item, job.epoch + 1, *allowed),
     ).fetchone()
     if row is None:
         raise PermissionError("inconsistent lease state")

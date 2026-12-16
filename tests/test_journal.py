@@ -1835,6 +1835,9 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
         authorization: verification.ReviewEvidence | None = None
         attested: str | None = None
+        from ordinantia import landing
+
+        authority: landing.Permit | None = None
         approval: ReviewPermit | None = None
         clock = NOW + timedelta(seconds=7)
         resumed = ExecutionService(
@@ -1848,6 +1851,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             build_policy=policy,
             review_policy=lambda *_: approval,
             verification_evidence=lambda *_: authorization,
+            landing_policy=lambda *_: authority,
             blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
@@ -2276,6 +2280,73 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private-review%'"
             ).fetchone()
             assert len(list(journal.verified_digests(db))) == 26
+            lander = join("lander", "operator")
+            resumed.dispatch(lander)
+            target = landing.Target("repo", "1" * 40, "2" * 40)
+            other_target = landing.Target("second", "3" * 40, "4" * 40)
+            designated = landing.Permit(
+                "lander",
+                "ABC-1",
+                "a" * 64,
+                candidate,
+                result_digest,
+                "verified_exact",
+                (target, other_target),
+                clock + timedelta(seconds=1),
+            )
+
+            def reserve(key: str, **extra: str) -> dict[str, object]:
+                args = {**review_args, "review_record_sha256": result_digest, **extra}
+                return dict(lander, method="claim_land", body=dict(item, key=key, params=args))
+
+            first_land = reserve("first-land")
+            with pytest.raises(PermissionError, match="designated"):
+                resumed.dispatch(first_land)
+            authority = designated
+            with pytest.raises(PermissionError, match="designated"):
+                resumed.dispatch(dict(reviewer, method="claim_land", body=first_land["body"]))
+            with pytest.raises(ValueError, match="digests"):
+                resumed.dispatch(reserve("first-land", receipt="forged"))
+            for invalid_targets in (
+                (),
+                (target, replace(target, repository="REPO")),
+                (target, replace(other_target, tree="0" * 40)),
+            ):
+                authority = replace(designated, targets=invalid_targets)
+                with pytest.raises(ValueError, match="landing"):
+                    resumed.dispatch(first_land)
+            authority = replace(designated, required_disposition="verified_interface")
+            with pytest.raises(PermissionError, match="final review"):
+                resumed.dispatch(first_land)
+            authority = replace(designated, required_disposition="verified_qualified")
+            with pytest.raises(PermissionError, match="unavailable"):
+                resumed.dispatch(first_land)
+            authority = designated
+            reserved = resumed.dispatch(first_land)
+            assert json.loads(reserved.response_jcs)["epoch"] == 13
+            assert resumed.dispatch(first_land).replayed
+            with pytest.raises(PermissionError, match="unavailable"):
+                resumed.dispatch(reserve("next-land"))
+            clock += timedelta(seconds=1)
+            assert resumed.expire_due() == 1
+            assert db.execute(
+                "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
+                "WHERE item_id='ABC-1'"
+            ).fetchone() == ("verified", 14, 0)
+            authority = replace(designated, expires=clock + timedelta(seconds=60))
+            with pytest.raises(PermissionError, match="unavailable"):
+                resumed.dispatch(reserve("next-land"))
+            resumed.confirm_cleanup(Cleanup("ABC", "ABC-1", 13, "lander"), remaining_bytes=0)
+            authority = replace(authority, targets=(target,))
+            with pytest.raises(PermissionError, match="unavailable"):
+                resumed.dispatch(reserve("next-land"))
+            authority = replace(authority, targets=(other_target, target))
+            assigned = resumed.dispatch(reserve("next-land"))
+            assert json.loads(assigned.response_jcs)["epoch"] == 15
+            assert db.execute(
+                "SELECT capability,seat_id FROM uwg_leases WHERE item_id='ABC-1'"
+            ).fetchone() == ("land", "lander")
+            assert len(list(journal.verified_digests(db))) == 31
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

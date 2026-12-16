@@ -42,6 +42,17 @@ WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
 """
 
+LANDING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_landing_grants (
+  item_id TEXT NOT NULL,
+  grant_epoch INTEGER NOT NULL CHECK (grant_epoch > 0),
+  review_epoch INTEGER NOT NULL CHECK (review_epoch < grant_epoch),
+  targets_jcs TEXT NOT NULL,
+  PRIMARY KEY (item_id,grant_epoch),
+  FOREIGN KEY (item_id,review_epoch) REFERENCES uwg_verifications(item_id,grant_epoch)
+) STRICT, WITHOUT ROWID;
+"""
+
 VERIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uwg_verifications (
   item_id TEXT NOT NULL,
@@ -202,6 +213,7 @@ END;
     + SUBMISSION_SCHEMA
     + REVIEW_SCHEMA
     + VERIFICATION_SCHEMA
+    + LANDING_SCHEMA
 )
 
 
