@@ -62,6 +62,7 @@ VALID_ROLES: Final[frozenset[str]] = frozenset(
         "release",
         "rigor_gate",
         "hub_sequencer",
+        "uwg_service",
         "revocation_delegate",
     }
 )
@@ -73,6 +74,7 @@ ROLE_REQUIRED_PQC_ALG: Final[dict[str, str]] = {
     "release": "ml-dsa-65",
     "rigor_gate": "ml-dsa-65",
     "hub_sequencer": "ml-dsa-65",
+    "uwg_service": "ml-dsa-65",
     "revocation_delegate": "ml-dsa-65",
 }
 RAW_PUBKEY_LENGTHS: Final[dict[str, int]] = {

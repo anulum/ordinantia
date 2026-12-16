@@ -1835,8 +1835,9 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
         authorization: verification.ReviewEvidence | None = None
         attested: str | None = None
-        from ordinantia import landing
+        from ordinantia import landing, receipts
 
+        local: receipts.LocalEvidence | None = None
         authority: landing.Permit | None = None
         approval: ReviewPermit | None = None
         clock = NOW + timedelta(seconds=7)
@@ -1852,6 +1853,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             review_policy=lambda *_: approval,
             verification_evidence=lambda *_: authorization,
             landing_policy=lambda *_: authority,
+            local_landing=lambda *_: local,
             blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
@@ -2282,8 +2284,64 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert len(list(journal.verified_digests(db))) == 26
             lander = join("lander", "operator")
             resumed.dispatch(lander)
-            target = landing.Target("repo", "1" * 40, "2" * 40)
-            other_target = landing.Target("second", "3" * 40, "4" * 40)
+            import subprocess
+
+            from ordinantia.history import HistoryPin
+
+            env = {
+                "HOME": str(tmp_path),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            }
+            ssh_key = tmp_path / "disposable"
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)],
+                check=True,
+                env=env,
+            )
+            allowed_signers = tmp_path / "allowed"
+            allowed_signers.write_text(
+                "test@example.invalid " + ssh_key.with_suffix(".pub").read_text()
+            )
+
+            def git(path: Path, *args: str) -> str:
+                return subprocess.check_output(
+                    [
+                        "git",
+                        "-c",
+                        "gpg.format=ssh",
+                        "-c",
+                        f"user.signingkey={ssh_key}",
+                        "-c",
+                        f"gpg.ssh.allowedSignersFile={allowed_signers}",
+                        *args,
+                    ],
+                    cwd=path,
+                    env=env,
+                    text=True,
+                ).strip()
+
+            sources: dict[str, landing.Inspection] = {}
+
+            def repository(name: str) -> landing.Target:
+                path = tmp_path / name
+                path.mkdir()
+                git(path, "init", "-q")
+                git(path, "commit", "-qm", "base", "--allow-empty")
+                base = git(path, "rev-parse", "HEAD")
+                (path / "code").write_text(name)
+                git(path, "add", "code")
+                git(path, "commit", "-S", "-qm", "approved", "-m", "Seat: lander")
+                sources[name] = landing.Inspection(
+                    HistoryPin(path, git(path, "rev-parse", "HEAD"), base)
+                )
+                return landing.Target(name, base, git(path, "rev-parse", "HEAD^{tree}"))
+
+            target = repository("repo")
+            other_target = repository("second")
             designated = landing.Permit(
                 "lander",
                 "ABC-1",
@@ -2347,6 +2405,108 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT capability,seat_id FROM uwg_leases WHERE item_id='ABC-1'"
             ).fetchone() == ("land", "lander")
             assert len(list(journal.verified_digests(db))) == 31
+
+            land = dict(lander, method="land", body=dict(item, key="land", params={"epoch": 15}))
+            with pytest.raises(ValueError, match="only a landing"):
+                resumed.dispatch(
+                    dict(land, body=dict(item, key="land", params={"epoch": 15, "receipt": {}}))
+                )
+            with pytest.raises(PermissionError, match="unavailable"):
+                resumed.dispatch(land)
+            authorized = authority
+            authority = None
+            with pytest.raises(PermissionError, match="designated"):
+                resumed.dispatch(land)
+            svc_ed, svc_pq = Ed25519PrivateKey.generate(), MLDSA65PrivateKey.generate()
+            svc_key = build_key_bundle("uwg_service", 1, svc_ed.public_key(), svc_pq.public_key())
+
+            def sign_receipt(raw: bytes) -> dict[str, object]:
+                return sign_hybrid_dsse(receipts.DOMAIN, raw, svc_key, svc_ed, svc_pq)
+
+            def signature(name: str, pin: HistoryPin) -> bool:
+                git(pin.repository, "verify-commit", pin.measured)
+                return True
+
+            pointer: dict[str, object] = dict(
+                provider="vendor",
+                model_id="model",
+                session_id="test-native",
+                transcript_sha256=transcript,
+            )
+            facts = receipts.LocalEvidence(
+                "local_code",
+                sources,
+                signature,
+                {
+                    i: receipts.Execution("host", (pointer,), {"wall_seconds": 1})
+                    for i in (1, 3, 5, 7)
+                },
+                (pointer,),
+                ("tests",),
+                0,
+                svc_key,
+                sign_receipt,
+            )
+            local = facts
+            authority = replace(authorized, targets=(target,))
+            with pytest.raises(PermissionError, match="stale landing"):
+                resumed.dispatch(land)
+            authority = replace(authorized, required_disposition="verified_interface")
+            with pytest.raises(PermissionError, match="invalid final"):
+                resumed.dispatch(land)
+            authority = authorized
+            for rejected_landing, reason in (
+                (replace(facts, action="release"), "unavailable"),
+                (replace(facts, remaining_bytes=1), "unavailable"),
+                (replace(facts, executions={}), "measurements"),
+                (replace(facts, sign=lambda _: sign_receipt(b"{}")), "scope"),
+            ):
+                local = rejected_landing
+                with pytest.raises(PermissionError, match=reason):
+                    resumed.dispatch(land)
+            local = replace(facts, lander_transcripts=())
+            with pytest.raises(ValueError, match="invalid synthesized"):
+                resumed.dispatch(land)
+
+            def withdraw(raw: bytes) -> dict[str, object]:
+                nonlocal authority
+                authority = None
+                return sign_receipt(raw)
+
+            local = replace(facts, sign=withdraw)
+            with pytest.raises(PermissionError, match="authority changed"):
+                resumed.dispatch(land)
+            assert not db.execute("SELECT 1 FROM uwg_receipts").fetchone()
+            authority = authorized
+            local = facts
+            before = journal.audit(db)["ABC"]
+            landed = resumed.dispatch(land)
+            assert not landed.replayed and resumed.dispatch(land).replayed
+            receipt = json.loads(db.execute("SELECT receipt_jcs FROM uwg_receipts").fetchone()[0])
+            assert jcs_sha256(receipt) == json.loads(landed.response_jcs)["receipt_sha256"]
+            receipts.verify_receipt(receipt, svc_key)
+            swapped_algorithms = json.loads(canonicalise_jcs(receipt))
+            s1, s2 = swapped_algorithms["dsse_envelope"]["signatures"]
+            s1["algorithm"], s2["algorithm"] = s2["algorithm"], s1["algorithm"]
+            with pytest.raises(PermissionError, match="algorithm mismatch"):
+                receipts.verify_receipt(swapped_algorithms, svc_key)
+            altered = json.loads(canonicalise_jcs(receipt))
+            altered["statement"]["predicate"]["event_chain_head"] = "f" * 64
+            with pytest.raises(PermissionError, match="scope mismatch"):
+                receipts.verify_receipt(altered, svc_key)
+            predicate = receipt["statement"]["predicate"]
+            assert predicate["event_chain_head"] == before
+            assert [x["ended_by"] for x in predicate["segments"]] == [
+                "quota_yield",
+                "host_reaped",
+                "preempted",
+                "submitted",
+            ]
+            assert [x["repository"] for x in predicate["work"]] == ["repo", "second"]
+            assert db.execute(
+                "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
+            ).fetchone() == ("landed", 16)
+            assert len(list(journal.verified_digests(db))) == 32
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

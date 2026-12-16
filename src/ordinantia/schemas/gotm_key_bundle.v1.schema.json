@@ -37,6 +37,7 @@
         "release",
         "rigor_gate",
         "hub_sequencer",
+        "uwg_service",
         "revocation_delegate"
       ]
     },

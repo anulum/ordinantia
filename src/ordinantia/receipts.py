@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — local landing receipt synthesis
+"""Record already landed code. Never perform Git writes or publish anything."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC
+from typing import cast
+
+from . import journal, landing, leases
+from .crypto import parse_dsse_keyid, verify_hybrid_dsse
+from .jcs import canonicalise_jcs, jcs_sha256
+from .journal import Document, Outcome, Request
+from .schema_validation import validate_instance
+from .seats import SeatBinding, SeatGate
+
+DOMAIN = "application/vnd.in-toto+json"
+PREDICATE = "https://anulum.li/schemas/ordinantia/completion_receipt/v1"
+_ENDS = {
+    "work.submit": "submitted",
+    "work.lease_expire": "lease_expired",
+    "work.preempt": "preempted",
+    "work.yield": "quota_yield",
+    "work.host_reaped": "host_reaped",
+}
+
+
+@dataclass(frozen=True)
+class Execution:
+    """Verified host measurements and registered transcript references for a grant."""
+
+    host: str
+    transcripts: tuple[Document, ...]
+    resources: Document
+
+
+@dataclass(frozen=True)
+class LocalEvidence:
+    """Host-only proof for local code with no release, deployment or publication.
+
+    Resolve the signed definition, all mandatory gates, verified transcript
+    commitments, frozen targets and the current delegated service key locally.
+    Sign only via a dedicated service handle. No client-provided receipt fields.
+    """
+
+    action: str
+    sources: dict[str, landing.Inspection]
+    check_signature: landing.SignatureCheck
+    executions: dict[int, Execution]
+    lander_transcripts: tuple[Document, ...]
+    gates: tuple[str, ...]
+    remaining_bytes: int
+    service_key: Document
+    sign: Callable[[bytes], Document]
+
+
+type Resolver = Callable[[SeatBinding, landing.Permit, int], LocalEvidence | None]
+
+
+def _segments(
+    events: dict[tuple[str, int], Document], facts: dict[int, Execution]
+) -> list[Document]:
+    grants = sorted(epoch for kind, epoch in events if kind == "work.claim_exec")
+    if not grants or set(grants) != facts.keys():
+        raise PermissionError("missing execution measurements")
+    segments: list[Document] = []
+    for epoch in grants:
+        start = events["work.claim_exec", epoch]
+        ends = [
+            (reason, events[kind, epoch + 1])
+            for kind, reason in _ENDS.items()
+            if (kind, epoch + 1) in events
+        ]
+        # Tuple unpacking requires exactly one terminal event per grant.
+        [(reason, end)] = ends
+        identity = cast(Document, start["data"])
+        measured = facts[epoch]
+        segments.append(
+            dict(
+                seat=identity["seat"],
+                vendor=cast(Document, identity["result"])["vendor"],
+                host=measured.host,
+                transcripts=list(measured.transcripts),
+                measured_resources=measured.resources,
+                started_at_utc=start["time"],
+                ended_at_utc=end["time"],
+                ended_by=reason,
+            )
+        )
+    return segments
+
+
+def _review(
+    db: sqlite3.Connection,
+    permit: landing.Permit,
+    epoch: int,
+    events: dict[tuple[str, int], Document],
+) -> Document:
+    row = db.execute(
+        "SELECT r.grant_epoch,r.blind_commit_sha256,r.blind_committed_at_utc,r.revealed_at_utc,"
+        "v.record_jcs,v.verified_at_utc,v.disposition FROM uwg_landing_grants g "
+        "JOIN uwg_review_grants r ON r.item_id=g.item_id AND r.grant_epoch=g.review_epoch "
+        "JOIN uwg_verifications v ON v.item_id=r.item_id AND v.grant_epoch=r.grant_epoch "
+        "JOIN uwg_items i ON i.item_id=g.item_id WHERE g.item_id=? AND g.grant_epoch=? "
+        "AND i.state='verified' AND i.definition_sha256=? "
+        "AND r.definition_sha256=i.definition_sha256 "
+        "AND r.candidate_bundle_sha256=? AND v.review_record_sha256=? AND g.targets_jcs=?",
+        (
+            permit.item,
+            epoch,
+            permit.definition_sha256,
+            permit.candidate_bundle_sha256,
+            permit.review_record_sha256,
+            canonicalise_jcs(landing._manifest(permit)),
+        ),
+    ).fetchone()
+    if row is None:
+        raise PermissionError("stale landing approval")
+    report = json.loads(row[4])
+    decision = cast(Document, events["work.verify", row[0] + 1]["data"])
+    result = cast(Document, decision["result"])
+    if (
+        row[6] not in ("verified_exact", "verified_qualified")
+        or row[6] != permit.required_disposition
+        or jcs_sha256(report) != permit.review_record_sha256
+        or result["review_record_sha256"] != permit.review_record_sha256
+        or result["disposition"] != row[6]
+        or report["candidate_bundle_sha256"] != permit.candidate_bundle_sha256
+        or report["definition_sha256"] != permit.definition_sha256
+    ):
+        raise PermissionError("invalid final review")
+    reviewer = cast(Document, events["work.claim_review", row[0]]["data"])
+    return dict(
+        seat=decision["seat"],
+        vendor=cast(Document, reviewer["result"])["vendor"],
+        diversity_status="cross_vendor",
+        blind_commit_sha256=row[1],
+        blind_committed_at_utc=row[2],
+        revealed_at_utc=row[3],
+        verified_at_utc=row[5],
+        disposition=row[6],
+        qualification=report["qualification"],
+        transcripts=report["transcripts"],
+        review_record_sha256=permit.review_record_sha256,
+    )
+
+
+def verify_receipt(receipt: Document, service_key: Document) -> None:
+    """Authenticate the persisted statement against an independently trusted service key."""
+    if validate_instance("completion_receipt.v1", receipt):
+        raise ValueError("invalid synthesized receipt")
+    envelope = cast(Document, receipt["dsse_envelope"])
+    signatures = cast(list[dict[str, str]], envelope["signatures"])
+    if any(parse_dsse_keyid(s["keyid"]).alg != s["algorithm"] for s in signatures):
+        raise PermissionError("receipt algorithm mismatch")
+    raw = {**envelope, "signatures": [{"keyid": s["keyid"], "sig": s["sig"]} for s in signatures]}
+    verified = verify_hybrid_dsse(raw, service_key, expected_role="uwg_service")
+    if (
+        verified.payload_type != DOMAIN
+        or verified.payload != canonicalise_jcs(receipt["statement"]).encode()
+    ):
+        raise PermissionError("receipt signature scope mismatch")
+
+
+def _seal(statement: Document, proof: LocalEvidence) -> Document:
+    envelope = proof.sign(canonicalise_jcs(statement).encode())
+    signatures = cast(list[dict[str, str]], envelope["signatures"])
+    annotated = [{**s, "algorithm": parse_dsse_keyid(s["keyid"]).alg} for s in signatures]
+    receipt: Document = {
+        "schema_version": "completion_receipt.v1",
+        "statement": statement,
+        "dsse_envelope": {**envelope, "signatures": annotated},
+    }
+    verify_receipt(receipt, proof.service_key)
+    return receipt
+
+
+def land(
+    db: sqlite3.Connection,
+    req: Request,
+    gate: SeatGate,
+    policy: landing.Policy | None,
+    resolve: Resolver | None,
+) -> Outcome:
+    """Verify all local targets and store one receipt with the fenced transition."""
+    epoch = req.params.get("epoch")
+    if req.params.keys() != {"epoch"} or type(epoch) is not int:
+        raise ValueError("only a landing epoch is accepted")
+    leases.require_holder(db, req.subject, "exec", req.caller, epoch, gate.clock())
+    permit = policy(db, gate.binding, req.subject) if policy else None
+    if (
+        permit is None
+        or permit.item != req.subject
+        or permit.seat != req.caller
+        or not db.execute(
+            "SELECT 1 FROM uwg_leases WHERE item_id=? AND capability='land' AND vendor=?",
+            (req.subject, gate.binding.vendor),
+        ).fetchone()
+    ):
+        raise PermissionError("designated landing grant required")
+    proof = resolve(gate.binding, permit, epoch) if resolve else None
+    if (
+        proof is None
+        or proof.action != "local_code"
+        or type(proof.remaining_bytes) is not int
+        or proof.remaining_bytes != 0
+        or not proof.gates
+        or not all(g.strip() for g in proof.gates)
+    ):
+        raise PermissionError("local evidence unavailable")
+    tips = journal.audit(db)
+    events: dict[tuple[str, int], Document] = {}
+    for (raw,) in db.execute(
+        "SELECT payload_jcs FROM uwg_events WHERE namespace=? AND subject=? ORDER BY uwgseq",
+        (req.namespace, req.subject),
+    ):
+        event = json.loads(raw)
+        events[event["type"].removeprefix("li.anulum.uwg."), event["epoch"]] = event
+    seq = db.execute(
+        "SELECT MAX(uwgseq) FROM uwg_events WHERE namespace=?", (req.namespace,)
+    ).fetchone()[0]
+    review = _review(db, permit, epoch, events)
+    work = landing.inspect_work(permit, proof.sources, proof.check_signature)
+    stamp = gate.clock().astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    statement: Document = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": PREDICATE,
+        "subject": [{"name": req.subject, "digest": {"sha256": permit.candidate_bundle_sha256}}],
+        "predicate": {
+            "item_id": req.subject,
+            "work": work,
+            "artifacts": [],
+            "publications": [],
+            "segments": _segments(events, proof.executions),
+            "reviews": [review],
+            "delivery": None,
+            "event_chain_head": tips[req.namespace],
+            "gates": [{"gate_id": g, "status": "pass"} for g in proof.gates],
+            "landing": {
+                "lander_seat": req.caller,
+                "landed_at_utc": stamp,
+                "remote_sync_status": "local_only",
+                "scratch_reaped_bytes_remaining": 0,
+                "transcripts": list(proof.lander_transcripts),
+            },
+        },
+    }
+    receipt = _seal(statement, proof)
+    gate.admit(db, req)
+    now = gate.clock()
+    if now >= permit.expires or policy is None or policy(db, gate.binding, req.subject) != permit:
+        raise PermissionError("landing authority changed")
+    leases.release(db, req.subject, "exec", req.caller, epoch, now)
+    digest = jcs_sha256(receipt)
+    db.execute(
+        "INSERT INTO uwg_receipts VALUES (?,?,?,?,?)",
+        (req.subject, epoch, seq, digest, canonicalise_jcs(receipt)),
+    )
+    db.execute("UPDATE uwg_items SET state='landed' WHERE item_id=?", (req.subject,))
+    return Outcome(
+        epoch + 1,
+        {"state": "landed", "receipt_sha256": digest, "prior_seq": seq},
+        {"item": req.subject, "epoch": epoch + 1, "receipt_sha256": digest},
+    )
