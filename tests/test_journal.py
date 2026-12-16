@@ -1830,6 +1830,10 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.in_transaction and binding == seats["worker-b"]
             return retained and (subject, epoch, digest, log) == ("ABC-1", 7, candidate, transcript)
 
+        from ordinantia.service import ReviewPermit
+
+        approval: ReviewPermit | None = None
+        clock = NOW + timedelta(seconds=7)
         resumed = ExecutionService(
             "loop",
             "ABC",
@@ -1837,8 +1841,9 @@ def test_shared_work_service(tmp_path: Path) -> None:
             1000,
             current=seats.get,
             authorize=lambda *_: True,
-            clock=lambda: NOW + timedelta(seconds=7),
+            clock=lambda: clock,
             build_policy=policy,
+            review_policy=lambda *_: approval,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
             evidence=evidence,
@@ -2053,6 +2058,87 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE ?", ("%" + transcript + "%",)
             ).fetchone()
             assert len(list(journal.verified_digests(db))) == 15
+
+            reviewer = join("reviewer", "independent")
+            resumed.dispatch(reviewer)
+            review_args = dict(definition_sha256="a" * 64, candidate_bundle_sha256=candidate)
+
+            def review(
+                frame: dict[str, object], key: str = "review", **params: str
+            ) -> dict[str, object]:
+                return dict(
+                    frame,
+                    method="claim_review",
+                    body=dict(item, key=key, params={**review_args, **params}),
+                )
+
+            approved = ReviewPermit(
+                "reviewer",
+                "ABC-1",
+                "a" * 64,
+                candidate,
+                "standard",
+                clock + timedelta(seconds=1),
+                (budget,),
+            )
+            with pytest.raises(PermissionError, match="capability"):
+                resumed.dispatch(review(reviewer))
+            for invalid_approval in (
+                replace(approved, item="ABC-2"),
+                replace(approved, budgets=()),
+                replace(approved, lane="security_non_openai"),
+            ):
+                approval = invalid_approval
+                with pytest.raises(PermissionError):
+                    resumed.dispatch(review(reviewer))
+            approval = approved
+            with pytest.raises(ValueError, match="digests"):
+                resumed.dispatch(review(reviewer, vendor="spoofed"))
+            approval = replace(approved, candidate_bundle_sha256="c" * 64)
+            with pytest.raises(PermissionError, match="not reviewable"):
+                resumed.dispatch(review(reviewer, candidate_bundle_sha256="c" * 64))
+            for name, actor in (
+                ("worker-a", "new-provider"),
+                ("peer", " VENDOR "),
+                ("last", "other"),
+            ):
+                conflict = join(name, actor, 3)
+                resumed.dispatch(conflict)
+                approval = replace(approved, seat=name)
+                with pytest.raises(PermissionError, match="independent"):
+                    resumed.dispatch(review(conflict))
+            approval = approved
+            with db:
+                db.execute("DELETE FROM uwg_build_history WHERE item_id='ABC-1' AND grant_epoch=1")
+            with pytest.raises(PermissionError, match="incomplete"):
+                resumed.dispatch(review(reviewer))
+            with db:
+                db.execute(
+                    "INSERT INTO uwg_build_history VALUES ('ABC-1',1,'worker-a','vendor',?)",
+                    ("a" * 64,),
+                )
+            claimed = resumed.dispatch(review(reviewer))
+            assert json.loads(claimed.response_jcs)["epoch"] == 9
+            assert resumed.dispatch(review(reviewer)).replayed
+            with pytest.raises(PermissionError, match="not reviewable"):
+                resumed.dispatch(review(reviewer, "duplicate"))
+            clock += timedelta(seconds=1)
+            assert resumed.expire_due() == 1
+            assert db.execute(
+                "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
+                "WHERE item_id='ABC-1'"
+            ).fetchone() == ("submitted", 10, 0)
+            approval = replace(approved, expires=clock + timedelta(seconds=60))
+            with pytest.raises(PermissionError, match="not reviewable"):
+                resumed.dispatch(review(reviewer, "next"))
+            assert resumed.cleanup_queue() == [Cleanup("ABC", "ABC-1", 9, "reviewer")]
+            resumed.confirm_cleanup(resumed.cleanup_queue()[0], remaining_bytes=0)
+            assert not resumed.dispatch(review(reviewer, "next")).replayed
+            assert db.execute(
+                "SELECT lease_kind,seat_id,capability,fencing_epoch FROM uwg_leases "
+                "WHERE item_id='ABC-1'"
+            ).fetchone() == ("review", "reviewer", "review", 11)
+            assert len(list(journal.verified_digests(db))) == 23
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

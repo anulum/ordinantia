@@ -61,7 +61,7 @@ def due(db: sqlite3.Connection, namespace: str, now: datetime, limit: int) -> li
         raise ValueError("expected aware clock and batch size 1..1000")
     rows = db.execute(
         "SELECT namespace,item_id,fencing_epoch,seat_id FROM uwg_leases "
-        "JOIN uwg_items USING(item_id) WHERE namespace=? AND lease_kind='exec' "
+        "JOIN uwg_items USING(item_id) WHERE namespace=? "
         "AND expires_at_utc<=? ORDER BY expires_at_utc,item_id LIMIT ?",
         (namespace, now.astimezone(UTC).isoformat(timespec="microseconds"), limit),
     )
@@ -79,27 +79,29 @@ def pending(db: sqlite3.Connection, namespace: str) -> list[Cleanup]:
 
 
 def expire(db: sqlite3.Connection, req: Request) -> Outcome:
-    """Atomically fence the overdue grant, charge a fault and enqueue cleanup."""
+    """Fence overdue work and enqueue cleanup. Only execution consumes attempts."""
     host = cast(HostRequest, req)
     job = host.allocation
-    if not leases.expire(db, job.item, "exec", job.epoch, host.observed):
+    review = leases.expire(db, job.item, "review", job.epoch, host.observed)
+    if not review and not leases.expire(db, job.item, "exec", job.epoch, host.observed):
         raise PermissionError("grant no longer overdue")
+    state = "submitted" if review else "ready"
+    allowed = ("review_claimed", "revealed") if review else ("claimed", "in_progress")
     row = db.execute(
-        "UPDATE uwg_items SET state='ready',unclean_attempt_count=unclean_attempt_count+1 "
-        "WHERE namespace=? AND item_id=? AND current_epoch=? "
-        "AND state IN ('claimed','in_progress') "
+        "UPDATE uwg_items SET state=?,unclean_attempt_count=unclean_attempt_count+? "
+        "WHERE namespace=? AND item_id=? AND current_epoch=? AND state IN (?,?) "
         "RETURNING current_epoch,unclean_attempt_count",
-        (job.namespace, job.item, job.epoch + 1),
+        (state, int(not review), job.namespace, job.item, job.epoch + 1, *allowed),
     ).fetchone()
     if row is None:
-        raise PermissionError("inconsistent execution state")
+        raise PermissionError("inconsistent lease state")
     db.execute(
         "INSERT INTO uwg_cleanup(item_id,grant_epoch,holder) VALUES (?,?,?)",
         (job.item, job.epoch, job.holder),
     )
     return Outcome(
         row[0],
-        {**req.params, "state": "ready", "unclean_attempt_count": row[1]},
+        {**req.params, "state": state, "unclean_attempt_count": row[1]},
         {"item": job.item, "epoch": row[0]},
     )
 

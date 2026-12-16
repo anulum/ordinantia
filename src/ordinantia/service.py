@@ -99,19 +99,55 @@ class BuildPermit:
             raise ValueError("expected the approved definition digest")
         if type(self.max_unclean_attempts) is not int or self.max_unclean_attempts < 0:
             raise ValueError("invalid attempt limit")
-        self._check_lane(vendor)
+        _check_lane(self.lane, self.non_openai_verified, vendor)
         if not self.budgets or not all(b.fits() for b in self.budgets):
             raise PermissionError("insufficient capacity")
 
-    def _check_lane(self, vendor: str) -> None:
-        if self.lane == "standard":
-            return
-        if (
-            self.lane != "security_non_openai"
-            or self.non_openai_verified is not True
-            or vendor.strip().casefold() in {"openai", "codex"}
-        ):
-            raise PermissionError("vendor outside approved lane")
+
+def _vendor(name: str) -> str:
+    normalized = name.strip().casefold()
+    return "openai" if normalized == "codex" else normalized
+
+
+def _check_lane(lane: str, verified: bool, vendor: str) -> None:
+    if lane == "standard":
+        return
+    if lane != "security_non_openai" or verified is not True or _vendor(vendor) == "openai":
+        raise PermissionError("vendor outside approved lane")
+
+
+@dataclass(frozen=True)
+class ReviewPermit:
+    """Host authorization for a review-capable seat and a retained submission.
+
+    Resolve the approved lane and candidate from trusted evidence inside the
+    transaction. No role, priority or vendor claims are accepted from frames.
+    """
+
+    seat: str
+    item: str
+    definition_sha256: str
+    candidate_bundle_sha256: str
+    lane: str
+    expires: datetime
+    budgets: tuple[ResourceBudget, ...]
+    non_openai_verified: bool = False
+
+    def check(self, req: Request, vendor: str) -> None:
+        """Require exact candidate selection and review capacity."""
+        if self.seat != req.caller or self.item != req.subject:
+            raise PermissionError("review permit mismatch")
+        if req.params != {
+            "definition_sha256": self.definition_sha256,
+            "candidate_bundle_sha256": self.candidate_bundle_sha256,
+        }:
+            raise ValueError("expected the approved review digests")
+        _check_lane(self.lane, self.non_openai_verified, vendor)
+        if not self.budgets or not all(b.fits() for b in self.budgets):
+            raise PermissionError("insufficient review capacity")
+
+
+type ReviewPolicy = Callable[[sqlite3.Connection, SeatBinding, str], ReviewPermit | None]
 
 
 @dataclass(frozen=True)
@@ -264,7 +300,9 @@ class ExecutionService(WorkService):
         | None = None,
         preemption: Callable[[sqlite3.Connection, str, int], Preemption | None] | None = None,
         evidence: submission.EvidenceCheck | None = None,
+        review_policy: ReviewPolicy | None = None,
     ) -> None:
+        self._review_policy = review_policy
         self._evidence = evidence
         self._preemption = preemption
         self._db = monitor.connection
@@ -288,6 +326,7 @@ class ExecutionService(WorkService):
             "work.yield": self._yield_work,
             "work.preempt": self._yield_work,
             "work.submit": self._submit,
+            "work.claim_review": self._claim_review,
         }
 
     def host_reaped(
@@ -373,6 +412,51 @@ class ExecutionService(WorkService):
                 "item": req.subject,
                 "epoch": epoch,
                 **({"resume_checkpoint_sha256": previous[0]} if previous else {}),
+                "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            },
+        )
+
+    def _claim_review(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        gate = cast(_Forwarded, req).gate
+        permit = self._review_policy(db, gate.binding, req.subject) if self._review_policy else None
+        if permit is None:
+            raise PermissionError("review capability required")
+        vendor = gate.binding.vendor
+        permit.check(req, vendor)
+        gate.admit(db, req)
+        history = db.execute(
+            "SELECT grant_epoch,seat_id,vendor FROM uwg_build_history "
+            "WHERE item_id=? ORDER BY grant_epoch",
+            (req.subject,),
+        )
+        # Every build grant before submission advances once on claim and once
+        # on release. Never infer missing actors from the current lease.
+        for index, (epoch, seat, actor) in enumerate(history):
+            if epoch != 2 * index + 1:
+                raise PermissionError("incomplete execution history")
+            if seat == req.caller or _vendor(actor) == _vendor(vendor):
+                raise PermissionError("reviewer not independent")
+        changed = db.execute(
+            "UPDATE uwg_items SET state='review_claimed' WHERE item_id=? AND namespace=? "
+            "AND state='submitted' AND definition_sha256=? "
+            "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=uwg_items.item_id) "
+            "AND EXISTS (SELECT 1 FROM uwg_submissions s JOIN uwg_build_history h "
+            "USING(item_id,grant_epoch) WHERE s.item_id=uwg_items.item_id "
+            "AND h.definition_sha256=uwg_items.definition_sha256 AND s.candidate_bundle_sha256=? "
+            "AND s.grant_epoch=(SELECT MAX(grant_epoch) FROM uwg_build_history "
+            "WHERE item_id=uwg_items.item_id))",
+            (req.subject, req.namespace, permit.definition_sha256, permit.candidate_bundle_sha256),
+        )
+        if changed.rowcount != 1:
+            raise PermissionError("candidate not reviewable")
+        lease = leases.Lease(req.subject, "review", req.caller, vendor, "review", permit.expires)
+        epoch = leases.grant(db, lease, self._clock())
+        return Outcome(
+            epoch,
+            {"state": "review_claimed", "vendor": vendor, **req.params},
+            {
+                "item": req.subject,
+                "epoch": epoch,
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
