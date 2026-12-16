@@ -1830,8 +1830,10 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.in_transaction and binding == seats["worker-b"]
             return retained and (subject, epoch, digest, log) == ("ABC-1", 7, candidate, transcript)
 
+        from ordinantia import verification
         from ordinantia.service import ReviewPermit
 
+        authorization: verification.ReviewEvidence | None = None
         attested: str | None = None
         approval: ReviewPermit | None = None
         clock = NOW + timedelta(seconds=7)
@@ -1845,6 +1847,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             clock=lambda: clock,
             build_policy=policy,
             review_policy=lambda *_: approval,
+            verification_evidence=lambda *_: authorization,
             blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
@@ -2129,7 +2132,45 @@ def test_shared_work_service(tmp_path: Path) -> None:
             def blinded(method: str, **fields: object) -> dict[str, object]:
                 return dict(reviewer, method=method, body=dict(item, key=method, params=fields))
 
-            result_digest, nonce = "d" * 64, "e" * 64
+            from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+            from ordinantia.crypto import build_key_bundle, sign_hybrid_dsse
+
+            ed, pq = Ed25519PrivateKey.generate(), MLDSA65PrivateKey.generate()
+            bundle = build_key_bundle("reviewer", 1, ed.public_key(), pq.public_key())
+            report: dict[str, object] = dict(
+                definition_sha256="a" * 64,
+                candidate_bundle_sha256=candidate,
+                disposition="verified_exact",
+                qualification=None,
+                transcripts=[
+                    dict(
+                        provider="independent",
+                        model_id="model",
+                        session_id="private-review",
+                        transcript_sha256="c" * 64,
+                    )
+                ],
+            )
+            result_digest, nonce = jcs_sha256(report), "e" * 64
+
+            def verification_frame(grant: int, sha: str) -> dict[str, object]:
+                return blinded("verify", epoch=grant, review_record_sha256=sha)
+
+            for invalid_report in (
+                dict(report, transcripts=[]),
+                dict(report, transcripts=[{}]),
+                dict(report, candidate_bundle_sha256="c" * 64),
+                dict(report, disposition="verified_qualified", qualification=" "),
+                dict(report, disposition="changes_requested"),
+                dict(report, qualification="unexpected"),
+            ):
+                authorization = verification.ReviewEvidence(
+                    invalid_report, {}, bundle, str(invalid_report["disposition"])
+                )
+                with pytest.raises(PermissionError, match="evidence|disposition"):
+                    resumed.dispatch(verification_frame(9, jcs_sha256(invalid_report)))
+            authorization = None
             digest = commitment(
                 "ABC", "ABC-1", "reviewer", 11, "a" * 64, candidate, result_digest, nonce
             )
@@ -2193,6 +2234,48 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE ?", ("%" + nonce + "%",)
             ).fetchone()
             assert len(list(journal.verified_digests(db))) == 25
+            verify_frame = verification_frame(11, result_digest)
+            with pytest.raises(ValueError, match="verification fields"):
+                resumed.dispatch(verification_frame(11, "bad"))
+            with pytest.raises(PermissionError, match="opening"):
+                resumed.dispatch(verification_frame(11, "f" * 64))
+            with pytest.raises(PermissionError, match="missing"):
+                resumed.dispatch(verify_frame)
+            registration = db.execute(
+                "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id='reviewer'"
+            ).fetchone()[0]
+            review_req = Request(
+                "reviewer",
+                "verify",
+                "ABC",
+                "ABC-1",
+                "work.verify",
+                dict(epoch=11, review_record_sha256=result_digest),
+            )
+
+            def signed_decision(reg: str) -> verification.ReviewEvidence:
+                envelope = sign_hybrid_dsse(
+                    verification.DOMAIN, verification.statement(review_req, reg), bundle, ed, pq
+                )
+                return verification.ReviewEvidence(report, envelope, bundle, "verified_exact")
+
+            authorization = signed_decision("b" * 64)
+            with pytest.raises(PermissionError, match="scope"):
+                resumed.dispatch(verify_frame)
+            authorization = signed_decision(registration)
+            with pytest.raises(PermissionError, match="follow reveal"):
+                resumed.dispatch(verify_frame)
+            clock += timedelta(microseconds=1)
+            verified = resumed.dispatch(verify_frame)
+            assert json.loads(verified.response_jcs)["epoch"] == 12
+            assert resumed.dispatch(verify_frame).replayed
+            assert db.execute(
+                "SELECT state,disposition FROM uwg_items JOIN uwg_verifications USING(item_id)"
+            ).fetchall() == [("verified", "verified_exact")]
+            assert not db.execute(
+                "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private-review%'"
+            ).fetchone()
+            assert len(list(journal.verified_digests(db))) == 26
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

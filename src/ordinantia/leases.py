@@ -42,6 +42,20 @@ WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
 """
 
+VERIFICATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_verifications (
+  item_id TEXT NOT NULL,
+  grant_epoch INTEGER NOT NULL,
+  review_record_sha256 TEXT NOT NULL,
+  record_jcs TEXT NOT NULL,
+  envelope_jcs TEXT NOT NULL,
+  verified_at_utc TEXT NOT NULL,
+  disposition TEXT NOT NULL,
+  PRIMARY KEY (item_id,grant_epoch),
+  FOREIGN KEY (item_id,grant_epoch) REFERENCES uwg_review_grants(item_id,grant_epoch)
+) STRICT, WITHOUT ROWID;
+"""
+
 REVIEW_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uwg_review_grants (
   item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
@@ -187,6 +201,7 @@ END;
     + CHECKPOINT_SCHEMA
     + SUBMISSION_SCHEMA
     + REVIEW_SCHEMA
+    + VERIFICATION_SCHEMA
 )
 
 
