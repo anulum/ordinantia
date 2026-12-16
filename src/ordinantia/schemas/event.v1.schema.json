@@ -2,6 +2,20 @@
   "$id": "https://anulum.li/schemas/ordinantia/event.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "else": {
+    "properties": {
+      "subject": {
+        "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "subject": {
+        "pattern": "^seat:"
+      }
+    }
+  },
   "properties": {
     "data": {
       "type": "object"
@@ -43,7 +57,6 @@
       "const": "1.0"
     },
     "subject": {
-      "pattern": "^([A-Z]{2,8}-[1-9][0-9]*|draft-[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$",
       "type": "string"
     },
     "time": {
@@ -71,6 +84,32 @@
     "jcs_sha256",
     "data"
   ],
+  "then": {
+    "properties": {
+      "data": {
+        "properties": {
+          "namespace": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "seat": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "seat",
+          "namespace"
+        ]
+      },
+      "subject": {
+        "pattern": "^seat:[0-9a-f]{64}$"
+      },
+      "type": {
+        "const": "li.anulum.uwg.work.register_seat"
+      }
+    }
+  },
   "title": "UWG CloudEvents JCS Event v1",
   "type": "object"
 }

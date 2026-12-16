@@ -1431,7 +1431,10 @@ def test_signed_registration_before_receipt(tmp_path: Path) -> None:
         issued = now.isoformat().replace("+00:00", "Z")
         expires = (now + timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
         req = replace(
-            REQ, method="work.register_seat", key=jcs_sha256([binding.connection_tag, issued])
+            REQ,
+            method="work.register_seat",
+            subject=journal.seat_subject(REQ.namespace, REQ.caller),
+            key=jcs_sha256([binding.connection_tag, issued]),
         )
         statement = binding.statement(issued, expires, registration_scope(req))
         signature = key.sign(canonicalise_jcs(statement).encode()).hex()
@@ -1461,8 +1464,8 @@ def test_signed_registration_before_receipt(tmp_path: Path) -> None:
     async def exercise() -> None:
         nonlocal current, now
         with closing(sqlite3.connect(path)) as db:
-            initialize(db)
-            db.executescript(SCHEMA)
+            leases.configure(db)
+            db.executescript(leases.SCHEMA + journal.SCHEMA + SCHEMA)
             with pytest.raises(ValueError, match="transaction"):
                 SeatGate(first, lambda: current, lambda: now).register(db, original)
             with writer(db, first).running() as active:
@@ -1489,12 +1492,21 @@ def test_signed_registration_before_receipt(tmp_path: Path) -> None:
                 assert audit(db) == {}
                 assert not active.write(original, now).replayed
                 assert active.write(original, now).replayed
+                assert db.execute("SELECT count(*) FROM uwg_items").fetchone() == (0,)
+                assert audit(db).keys() == {"ABC"}
+                db.execute(
+                    "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                    "VALUES ('ABC-1','ABC','ready',?)",
+                    ("a" * 64,),
+                )
+                db.commit()
+                with pytest.raises(PermissionError, match="signature"):
+                    active.write(replace(original, key="other"), now)
                 for altered in (
-                    replace(original, key="other"),
                     replace(original, subject="ABC-2"),
                     replace(original, namespace="DEF"),
                 ):
-                    with pytest.raises(PermissionError, match="signature"):
+                    with pytest.raises(ValueError, match="subject mismatch"):
                         active.write(altered, now)
                 assert not active.write(REQ, now).replayed
                 current = None
@@ -1526,3 +1538,22 @@ def test_signed_registration_before_receipt(tmp_path: Path) -> None:
             assert not db.in_transaction
 
     asyncio.run(exercise())
+
+
+def test_registration_subject_replay(tmp_path: Path) -> None:
+    """Only registration events may use a seat subject. Keep legacy history readable."""
+    from ordinantia.schema_validation import valid_event
+
+    with closing(sqlite3.connect(tmp_path / "replay.sqlite")) as db:
+        initialize(db)
+        commit(db, REQ, NOW, claim)
+        event = json.loads(db.execute("SELECT payload_jcs FROM uwg_events").fetchone()[0])
+        event["type"] = "li.anulum.uwg.work.register_seat"
+        assert journal.check_envelope(event, 1, {}) == "ABC"
+        event["subject"] = journal.seat_subject("ABC", "other")
+        with pytest.raises(ValueError, match="stored registration subject"):
+            journal.check_envelope(event, 1, {})
+        event["subject"] = journal.seat_subject("ABC", REQ.caller)
+        assert journal.check_envelope(event, 1, {}) == "ABC"
+        assert not valid_event({**event, "type": "li.anulum.uwg.work.claim_exec"})
+        assert not valid_event({**event, "subject": "seat:garbage"})

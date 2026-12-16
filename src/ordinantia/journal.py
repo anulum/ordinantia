@@ -103,6 +103,11 @@ def _genesis(namespace: str) -> str:
     return hashlib.sha256(("ordinantia.uwg.genesis.v1:" + namespace).encode()).hexdigest()
 
 
+def seat_subject(namespace: str, caller: str) -> str:
+    """Identify a registration without assigning or inventing a work item."""
+    return "seat:" + jcs_sha256(["work.register_seat.v1", namespace, caller])
+
+
 def _append(db: sqlite3.Connection, req: Request, result: Outcome, stamp: str) -> None:
     tail = db.execute(
         "SELECT event_sha256 FROM uwg_events WHERE namespace=? ORDER BY uwgseq DESC LIMIT 1",
@@ -160,6 +165,10 @@ def commit(
     """Apply once per caller and retained key or return the exact durable response."""
     if not all(s.strip() for s in (req.caller, req.key, req.namespace, req.subject, req.method)):
         raise ValueError("missing request identity")
+    if req.method == "work.register_seat" and req.subject != seat_subject(
+        req.namespace, req.caller
+    ):
+        raise ValueError("registration subject mismatch")
     stamp = _stamp(now)
     digest = jcs_sha256([req.namespace, req.subject, req.method, req.params])
     with transaction(db):
@@ -203,6 +212,9 @@ def check_envelope(event: Document, seq: int, tips: dict[str, str]) -> str:
     namespace = data.get("namespace")
     if not isinstance(namespace, str) or not namespace.strip():
         raise ValueError("missing event namespace")
+    subject = cast(str, event["subject"])
+    if subject.startswith("seat:") and subject != seat_subject(namespace, cast(str, data["seat"])):
+        raise ValueError("stored registration subject mismatch")
     if (
         event["seq"] != seq
         or event["prev_event_sha256"] != tips.get(namespace, _genesis(namespace))
