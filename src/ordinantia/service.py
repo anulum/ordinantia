@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
-from . import leases, maintenance, submission
+from . import blind, leases, maintenance, submission
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
@@ -132,6 +132,8 @@ class ReviewPermit:
     expires: datetime
     budgets: tuple[ResourceBudget, ...]
     non_openai_verified: bool = False
+
+    blind_review: bool = False
 
     def check(self, req: Request, vendor: str) -> None:
         """Require exact candidate selection and review capacity."""
@@ -301,7 +303,9 @@ class ExecutionService(WorkService):
         preemption: Callable[[sqlite3.Connection, str, int], Preemption | None] | None = None,
         evidence: submission.EvidenceCheck | None = None,
         review_policy: ReviewPolicy | None = None,
+        blind_attestation: blind.AttestationCheck | None = None,
     ) -> None:
+        self._blind_attestation = blind_attestation
         self._review_policy = review_policy
         self._evidence = evidence
         self._preemption = preemption
@@ -327,6 +331,8 @@ class ExecutionService(WorkService):
             "work.preempt": self._yield_work,
             "work.submit": self._submit,
             "work.claim_review": self._claim_review,
+            "work.blind_commit": self._blind,
+            "work.blind_reveal": self._blind,
         }
 
     def host_reaped(
@@ -416,6 +422,9 @@ class ExecutionService(WorkService):
             },
         )
 
+    def _blind(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        return blind.transition(db, req, cast(_Forwarded, req).gate, self._blind_attestation)
+
     def _claim_review(self, db: sqlite3.Connection, req: Request) -> Outcome:
         gate = cast(_Forwarded, req).gate
         permit = self._review_policy(db, gate.binding, req.subject) if self._review_policy else None
@@ -451,11 +460,28 @@ class ExecutionService(WorkService):
             raise PermissionError("candidate not reviewable")
         lease = leases.Lease(req.subject, "review", req.caller, vendor, "review", permit.expires)
         epoch = leases.grant(db, lease, self._clock())
+        db.execute(
+            "INSERT INTO uwg_review_grants(item_id,grant_epoch,definition_sha256,"
+            "candidate_bundle_sha256,blind) VALUES (?,?,?,?,?)",
+            (
+                req.subject,
+                epoch,
+                permit.definition_sha256,
+                permit.candidate_bundle_sha256,
+                permit.blind_review,
+            ),
+        )
         return Outcome(
             epoch,
-            {"state": "review_claimed", "vendor": vendor, **req.params},
+            {
+                "state": "review_claimed",
+                "blind": permit.blind_review,
+                "vendor": vendor,
+                **req.params,
+            },
             {
                 "item": req.subject,
+                "blind": permit.blind_review,
                 "epoch": epoch,
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },

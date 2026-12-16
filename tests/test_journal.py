@@ -1832,6 +1832,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
         from ordinantia.service import ReviewPermit
 
+        attested: str | None = None
         approval: ReviewPermit | None = None
         clock = NOW + timedelta(seconds=7)
         resumed = ExecutionService(
@@ -1844,6 +1845,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             clock=lambda: clock,
             build_policy=policy,
             review_policy=lambda *_: approval,
+            blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
             evidence=evidence,
@@ -2122,13 +2124,24 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert resumed.dispatch(review(reviewer)).replayed
             with pytest.raises(PermissionError, match="not reviewable"):
                 resumed.dispatch(review(reviewer, "duplicate"))
+            from ordinantia.blind import commitment
+
+            def blinded(method: str, **fields: object) -> dict[str, object]:
+                return dict(reviewer, method=method, body=dict(item, key=method, params=fields))
+
+            result_digest, nonce = "d" * 64, "e" * 64
+            digest = commitment(
+                "ABC", "ABC-1", "reviewer", 11, "a" * 64, candidate, result_digest, nonce
+            )
+            with pytest.raises(PermissionError, match="inactive blind"):
+                resumed.dispatch(blinded("blind_commit", epoch=9, blind_commit_sha256=digest))
             clock += timedelta(seconds=1)
             assert resumed.expire_due() == 1
             assert db.execute(
                 "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
                 "WHERE item_id='ABC-1'"
             ).fetchone() == ("submitted", 10, 0)
-            approval = replace(approved, expires=clock + timedelta(seconds=60))
+            approval = replace(approved, expires=clock + timedelta(seconds=60), blind_review=True)
             with pytest.raises(PermissionError, match="not reviewable"):
                 resumed.dispatch(review(reviewer, "next"))
             assert resumed.cleanup_queue() == [Cleanup("ABC", "ABC-1", 9, "reviewer")]
@@ -2139,6 +2152,47 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "WHERE item_id='ABC-1'"
             ).fetchone() == ("review", "reviewer", "review", 11)
             assert len(list(journal.verified_digests(db))) == 23
+            seal = blinded("blind_commit", epoch=11, blind_commit_sha256=digest)
+            opening = blinded("blind_reveal", epoch=11, result_sha256=result_digest, nonce=nonce)
+            with pytest.raises(ValueError, match="blind review fields"):
+                resumed.dispatch(blinded("blind_commit", epoch=11, blind_commit_sha256="x"))
+            with pytest.raises(PermissionError, match="mismatch"):
+                resumed.dispatch(opening)
+            with pytest.raises(PermissionError, match="attestation"):
+                resumed.dispatch(seal)
+            attested = digest
+            assert not resumed.dispatch(seal).replayed
+            assert resumed.dispatch(seal).replayed
+            with pytest.raises(PermissionError, match="already committed"):
+                resumed.dispatch(
+                    dict(
+                        seal,
+                        body=dict(
+                            item, key="again", params=dict(epoch=11, blind_commit_sha256=digest)
+                        ),
+                    )
+                )
+            with pytest.raises(PermissionError, match="must follow"):
+                resumed.dispatch(opening)
+            clock += timedelta(microseconds=1)
+            with pytest.raises(PermissionError, match="mismatch"):
+                resumed.dispatch(
+                    blinded("blind_reveal", epoch=11, result_sha256=result_digest, nonce="1" * 64)
+                )
+            attested = None
+            with pytest.raises(PermissionError, match="attestation"):
+                resumed.dispatch(opening)
+            attested = digest
+            assert not resumed.dispatch(opening).replayed
+            assert resumed.dispatch(opening).replayed
+            assert db.execute(
+                "SELECT state,opening_nonce,result_sha256 FROM uwg_items JOIN uwg_review_grants "
+                "USING(item_id) WHERE grant_epoch=11"
+            ).fetchone() == ("revealed", nonce, result_digest)
+            assert not db.execute(
+                "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE ?", ("%" + nonce + "%",)
+            ).fetchone()
+            assert len(list(journal.verified_digests(db))) == 25
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

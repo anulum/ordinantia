@@ -42,6 +42,28 @@ WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
 """
 
+REVIEW_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_review_grants (
+  item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
+  grant_epoch INTEGER NOT NULL CHECK (grant_epoch > 0),
+  definition_sha256 TEXT NOT NULL,
+  candidate_bundle_sha256 TEXT NOT NULL,
+  blind INTEGER NOT NULL CHECK (blind IN (0,1)),
+  blind_commit_sha256 TEXT,
+  blind_committed_at_utc TEXT,
+  revealed_at_utc TEXT,
+  result_sha256 TEXT,
+  opening_nonce TEXT,
+  CHECK ((opening_nonce IS NULL) = (result_sha256 IS NULL)),
+  PRIMARY KEY (item_id,grant_epoch),
+  CHECK ((blind_commit_sha256 IS NULL) = (blind_committed_at_utc IS NULL)),
+  CHECK ((revealed_at_utc IS NULL) = (result_sha256 IS NULL)),
+  CHECK (blind=1 OR blind_commit_sha256 IS NULL),
+  CHECK (revealed_at_utc IS NULL OR
+         (blind_committed_at_utc IS NOT NULL AND revealed_at_utc > blind_committed_at_utc))
+) STRICT, WITHOUT ROWID;
+"""
+
 SUBMISSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS uwg_build_history (
   item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
@@ -164,6 +186,7 @@ END;
     + CLEANUP_SCHEMA
     + CHECKPOINT_SCHEMA
     + SUBMISSION_SCHEMA
+    + REVIEW_SCHEMA
 )
 
 
