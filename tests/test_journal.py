@@ -1566,28 +1566,30 @@ def test_shared_work_service(tmp_path: Path) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     from ordinantia.seats import SCHEMA, SeatBinding, registration_scope
-    from ordinantia.service import WorkService
+    from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget, WorkService
     from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
 
     seats: dict[str, SeatBinding] = {}
     allowed = True
 
-    def join(name: str) -> dict[str, object]:
+    def join(name: str, vendor: str = "vendor", second: int = 0) -> dict[str, object]:
         key = Ed25519PrivateKey.generate()
         peer = delivery.SessionIdentity(delivery.Destination("loop", name), name, "operator")
         binding = SeatBinding(
             peer,
-            "tag-" + name,
+            "tag-" + name + vendor,
             "project",
-            "vendor",
+            vendor,
             "model",
             "host",
             "a" * 64,
             key.public_key().public_bytes_raw(),
         )
         seats[name] = binding
-        req = replace(REQ, caller=name, subject=journal.seat_subject("ABC", name), key="reg")
-        start, end = "2026-12-15T00:00:00Z", "2026-12-15T01:00:00Z"
+        req = replace(
+            REQ, caller=name, subject=journal.seat_subject("ABC", name), key=f"reg{second}"
+        )
+        start, end = f"2026-12-15T00:00:0{second}Z", "2026-12-15T01:00:00Z"
         statement = binding.statement(start, end, registration_scope(req))
         signature = key.sign(canonicalise_jcs(statement).encode()).hex()
         return {
@@ -1597,7 +1599,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             "identity": {"bound_name": name, "key_source": "bundle", "pinned_key_id": name},
             "connection_tag": binding.connection_tag,
             "body": {
-                "key": "reg",
+                "key": req.key,
                 "params": {"issued": start, "expires": end, "signature": signature},
             },
         }
@@ -1613,18 +1615,54 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
             ),
         )
-        host = WorkService(
+        budget = ResourceBudget(10, 2, 12, 4, 8)
+        permit = BuildPermit(
+            "worker-a", "ABC-1", "a" * 64, "standard", 0, NOW + timedelta(minutes=10), (budget,)
+        )
+        decision: BuildPermit | None = None
+
+        def policy(
+            conn: sqlite3.Connection, binding: SeatBinding, item_id: str
+        ) -> BuildPermit | None:
+            assert conn is db and conn.in_transaction
+            assert binding is seats[binding.peer.destination.receiver]
+            return decision
+
+        with pytest.raises(ValueError, match="measurement"):
+            replace(budget, reserved=-1).fits()
+        assert not replace(budget, observed_free=9).fits()
+        assert not replace(budget, reserved=5).fits()
+        assert not replace(budget, requested=0).fits()
+        restricted = replace(permit, lane="security_non_openai", non_openai_verified=True)
+        pinned = replace(REQ, params={"definition_sha256": "a" * 64})
+        restricted.check(pinned, "gemini")
+        for vendor in (" OpenAI ", "codex"):
+            with pytest.raises(PermissionError, match="lane"):
+                restricted.check(pinned, vendor)
+        custom = WorkService(
+            "loop",
+            "ABC",
+            monitor,
+            1000,
+            current=seats.get,
+            authorize=lambda binding, req: True,
+            clock=lambda: NOW,
+            claim_exec=claim,
+        )
+        with pytest.raises(ValueError, match="unsupported"):
+            custom.dispatch({"type": "service.forward", "prefix": "work", "method": "start"})
+        host = ExecutionService(
             "loop",
             "ABC",
             monitor,
             1000,
             current=seats.get,
             authorize=lambda binding, req: allowed and db.in_transaction,
-            clock=lambda: NOW,
-            claim_exec=claim,
+            clock=lambda: NOW + timedelta(seconds=5),
+            build_policy=policy,
         )
         a, b = join("worker-a"), join("worker-b")
-        item = {"key": "first", "subject": "ABC-1", "params": {}}
+        item = {"key": "first", "subject": "ABC-1", "params": {"definition_sha256": "a" * 64}}
         call = dict(a, method="claim_exec", body=item)
         with host.running():
             for frame in (
@@ -1633,7 +1671,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 dict(a, method="yield"),
                 dict(a, body=None),
                 dict(a, body=item),
-                dict(a, body={"key": 1, "params": {}}),
+                dict(a, body={"key": 1, "params": {"definition_sha256": "a" * 64}}),
                 dict(call, body=dict(item, subject=None)),
                 dict(call, body=dict(item, params=[])),
                 dict(call, body=dict(item, caller="worker-b")),
@@ -1664,23 +1702,79 @@ def test_shared_work_service(tmp_path: Path) -> None:
             seats["worker-a"] = original
             assert not host.dispatch(a).replayed
             assert not host.dispatch(b).replayed
-            assert not host.dispatch(call).replayed
+            with pytest.raises(PermissionError, match="capability"):
+                host.dispatch(call)
+            for refused in (
+                replace(permit, seat="other"),
+                replace(permit, item="ABC-2"),
+                replace(permit, definition_sha256="unverified"),
+                replace(permit, max_unclean_attempts=-1),
+                replace(permit, budgets=()),
+                replace(permit, budgets=(budget, replace(budget, reserved=6))),
+                replace(permit, lane="security_non_openai"),
+                replace(permit, lane="unknown"),
+                replace(permit, expires=NOW),
+            ):
+                decision = refused
+                with pytest.raises((PermissionError, ValueError)):
+                    host.dispatch(call)
+            decision = permit
+            with pytest.raises(ValueError, match="digest"):
+                host.dispatch(dict(call, body=dict(item, params={"vendor": "other"})))
+            with db:
+                db.execute("UPDATE uwg_items SET unclean_attempt_count=1 WHERE item_id='ABC-1'")
+            with pytest.raises(PermissionError, match="not claimable"):
+                host.dispatch(call)
+            with db:
+                db.execute("UPDATE uwg_items SET unclean_attempt_count=0 WHERE item_id='ABC-1'")
+            assert db.execute("SELECT count(*) FROM uwg_leases").fetchone() == (0,)
+            assert db.execute(
+                "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
+            ).fetchone() == ("ready", 0)
+            grant = host.dispatch(call)
+            assert not grant.replayed and json.loads(grant.response_jcs)["epoch"] == 1
+            decision = replace(permit, seat="worker-b", item="ABC-2")
             assert not host.dispatch(
                 dict(b, method="claim_exec", body=dict(item, subject="ABC-2"))
             ).replayed
             with pytest.raises(PermissionError, match="namespace"):
                 host.dispatch(dict(call, body=dict(item, key="other", subject="DEF-1")))
+            start = dict(a, method="start", body=dict(item, key="start", params={"epoch": 1}))
+            for bad in (True, "1"):
+                with pytest.raises(ValueError, match="fencing"):
+                    host.dispatch(dict(start, body=dict(item, key="start", params={"epoch": bad})))
+            with pytest.raises(PermissionError, match="STALE"):
+                host.dispatch(dict(start, body=dict(item, key="start", params={"epoch": 2})))
+            with pytest.raises(PermissionError, match="HOLDER"):
+                host.dispatch(dict(b, method="start", body=start["body"]))
+            assert not host.dispatch(start).replayed
+            assert host.dispatch(start).replayed
+            with pytest.raises(PermissionError, match="awaiting"):
+                host.dispatch(dict(start, body=dict(item, key="start2", params={"epoch": 1})))
+            assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
+                "in_progress",
+            )
             allowed = False
             with pytest.raises(PermissionError, match="permission"):
                 host.dispatch(call)
             allowed = True
             assert host.dispatch(call).replayed
+            swapped = join("worker-b", "other", 1)
+            assert not host.dispatch(swapped).replayed
+            with pytest.raises(PermissionError, match="awaiting"):
+                host.dispatch(
+                    dict(
+                        swapped,
+                        method="start",
+                        body=dict(item, subject="ABC-2", key="other-start", params={"epoch": 1}),
+                    )
+                )
             del seats["worker-a"]
             with pytest.raises(PermissionError):
                 host.dispatch(call)
         with pytest.raises(RuntimeError, match="inactive"):
-            host.dispatch(b)
-        assert len(list(journal.verified_digests(db))) == 4
+            host.dispatch(swapped)
+        assert len(list(journal.verified_digests(db))) == 6
         assert db.execute("SELECT item_id,seat_id FROM uwg_leases ORDER BY item_id").fetchall() == [
             ("ABC-1", "worker-a"),
             ("ABC-2", "worker-b"),

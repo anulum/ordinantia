@@ -15,13 +15,15 @@ listener, trust roots, permissions or installation are provided here.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import cast
 
+from . import leases
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
 from .storage import Handler, StorageMonitor
@@ -48,6 +50,72 @@ def _body(frame: Mapping[str, object], method: str, namespace: str, gate: SeatGa
     return _Forwarded(caller, key, namespace, subject, method, params, gate)
 
 
+@dataclass(frozen=True)
+class ResourceBudget:
+    """One resource dimension in consistent units, sampled inside the writer transaction."""
+
+    observed_free: int
+    soft_reserve: int
+    allocatable: int
+    reserved: int
+    requested: int
+
+    def fits(self) -> bool:
+        """Enforce both physical headroom and already committed grants."""
+        if any(type(v) is not int or v < 0 for v in vars(self).values()):
+            raise ValueError("invalid resource measurement")
+        return (
+            0
+            < self.requested
+            <= min(self.observed_free - self.soft_reserve, self.allocatable - self.reserved)
+        )
+
+
+@dataclass(frozen=True)
+class BuildPermit:
+    """Host approval for one seat and definition, never decoded from the wire.
+
+    The host resolves the signed definition and build capability, validates
+    placement and locks, and counts active grants in every resource dimension.
+    """
+
+    seat: str
+    item: str
+    definition_sha256: str
+    lane: str
+    max_unclean_attempts: int
+    expires: datetime
+    budgets: tuple[ResourceBudget, ...]
+    non_openai_verified: bool = False
+
+    def check(self, req: Request, vendor: str) -> None:
+        """Reject stale policy, unknown lanes and insufficient capacity."""
+        if self.seat != req.caller or self.item != req.subject:
+            raise PermissionError("build permit mismatch")
+        if not re.fullmatch("[a-f0-9]{64}", self.definition_sha256) or req.params != {
+            "definition_sha256": self.definition_sha256
+        }:
+            raise ValueError("expected the approved definition digest")
+        if type(self.max_unclean_attempts) is not int or self.max_unclean_attempts < 0:
+            raise ValueError("invalid attempt limit")
+        self._check_lane(vendor)
+        if not self.budgets or not all(b.fits() for b in self.budgets):
+            raise PermissionError("insufficient capacity")
+
+    def _check_lane(self, vendor: str) -> None:
+        if self.lane == "standard":
+            return
+        if (
+            self.lane != "security_non_openai"
+            or self.non_openai_verified is not True
+            or vendor.strip().casefold() in {"openai", "codex"}
+        ):
+            raise PermissionError("vendor outside approved lane")
+
+
+type BuildPolicy = Callable[[sqlite3.Connection, SeatBinding, str], BuildPermit | None]
+
+
 class WorkService:
     """Share one journal across authorized seats on the same hub and namespace."""
 
@@ -68,8 +136,9 @@ class WorkService:
         self._current = current
         self._authorize = authorize
         self._clock = clock
+        self._handlers = self._routes(claim_exec)
         self._writer = JournalWriter(
-            {_REGISTER: self._register, "work.claim_exec": claim_exec},
+            self._handlers,
             monitor,
             interval_ms,
             admit=self._admit,
@@ -116,13 +185,90 @@ class WorkService:
     def _register(db: sqlite3.Connection, req: Request) -> Outcome:
         return cast(_Forwarded, req).gate.register(db, req)
 
+    def _routes(self, claim: Handler) -> dict[str, Handler]:
+        return {_REGISTER: self._register, "work.claim_exec": claim}
+
     def dispatch(self, frame: Mapping[str, object]) -> Receipt:
         """Resolve an authenticated forward and recheck authority under the write lock."""
         if frame.get("type") != "service.forward" or frame.get("prefix") != "work":
             raise ValueError("invalid work route")
         verb = frame.get("method")
-        if verb not in ("register_seat", "claim_exec"):
+        if not isinstance(verb, str) or f"work.{verb}" not in self._handlers:
             raise ValueError("unsupported work method")
         gate = self._resolve(frame)
         req = _body(frame, f"work.{verb}", self._namespace, gate)
         return self._writer.write(req, self._clock())
+
+
+class ExecutionService(WorkService):
+    """Use a trusted build policy and the built-in fenced execution transitions."""
+
+    def __init__(
+        self,
+        hub: str,
+        namespace: str,
+        monitor: StorageMonitor,
+        interval_ms: int,
+        *,
+        current: Callable[[str], SeatBinding | None],
+        authorize: Callable[[SeatBinding, Request], bool],
+        clock: Callable[[], datetime],
+        build_policy: BuildPolicy,
+    ) -> None:
+        self._build_policy = build_policy
+        super().__init__(
+            hub,
+            namespace,
+            monitor,
+            interval_ms,
+            current=current,
+            authorize=authorize,
+            clock=clock,
+            claim_exec=self._claim,
+        )
+
+    def _routes(self, claim: Handler) -> dict[str, Handler]:
+        return {**super()._routes(claim), "work.start": self._start}
+
+    def _claim(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        gate = cast(_Forwarded, req).gate
+        permit = self._build_policy(db, gate.binding, req.subject)
+        if permit is None:
+            raise PermissionError("build capability required")
+        vendor = gate.binding.vendor
+        permit.check(req, vendor)
+        gate.admit(db, req)
+        changed = db.execute(
+            "UPDATE uwg_items SET state='claimed' WHERE item_id=? AND namespace=? "
+            "AND state='ready' AND definition_sha256=? AND unclean_attempt_count<=?",
+            (req.subject, req.namespace, permit.definition_sha256, permit.max_unclean_attempts),
+        )
+        if changed.rowcount != 1:
+            raise PermissionError("item not claimable")
+        lease = leases.Lease(req.subject, "exec", req.caller, vendor, "build", permit.expires)
+        epoch = leases.grant(db, lease, self._clock())
+        return Outcome(
+            epoch,
+            {"state": "claimed", "vendor": vendor, "definition_sha256": permit.definition_sha256},
+            {
+                "item": req.subject,
+                "epoch": epoch,
+                "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            },
+        )
+
+    def _start(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        epoch = req.params.get("epoch")
+        if req.params.keys() != {"epoch"} or type(epoch) is not int:
+            raise ValueError("expected a fencing epoch")
+        leases.require_holder(db, req.subject, "exec", req.caller, epoch, self._clock())
+        changed = db.execute(
+            "UPDATE uwg_items SET state='in_progress' WHERE item_id=? AND namespace=? "
+            "AND state='claimed' AND current_epoch=? AND EXISTS ("
+            "SELECT 1 FROM uwg_leases WHERE item_id=uwg_items.item_id AND lease_kind='exec' "
+            "AND capability='build' AND vendor=?)",
+            (req.subject, req.namespace, epoch, cast(_Forwarded, req).gate.binding.vendor),
+        )
+        if changed.rowcount != 1:
+            raise PermissionError("item not awaiting start")
+        return Outcome(epoch, {"state": "in_progress"}, {"item": req.subject, "epoch": epoch})
