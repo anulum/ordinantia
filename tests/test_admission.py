@@ -800,3 +800,145 @@ def test_release_nesting_is_bounded_before_decoding() -> None:
     # Brackets and an escaped quote inside a string are text, not nesting.
     text = release_object(json.dumps({"text": "[{" * 500 + '"['}).encode())["text"]
     assert isinstance(text, str) and text.endswith('"[')
+
+
+def test_plan_attestation(tmp_path: Path) -> None:
+    """Require a distinct R1 proof, both signatures and all namespace delegations."""
+    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.plan_admission import PlanPolicy, verify_plan_attestation
+
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    chain = [pilot.certificate(gate)]
+    policy = PlanPolicy(
+        pilot.proof.root,
+        pilot.proof.revocations,
+        pilot.decision.anchor,
+        {"AGENTIC": pilot.name, "FOUNDRY": pilot.name},
+        "a" * 64,
+        {"pack": "d" * 64},
+        "0.1.0+test",
+        jcs_sha256([]),
+    )
+    cs = json.loads(
+        (Path(__file__).parent / "fixtures/positive/plan_changeset.v1.json").read_bytes()
+    )
+    cs["namespaces"].reverse()
+    pin = "plan_admission_attestation_sha256"
+    digest = jcs_sha256({**cs, pin: None})
+    predicate = dict(
+        schema_version="plan_admission_predicate.v1",
+        changeset_jcs_sha256=digest,
+        changeset_id=cs["changeset_id"],
+        namespaces=sorted(cs["namespaces"]),
+        base_definitions=cs["base_definitions"],
+        effective_profile_lock_sha256="a" * 64,
+        rigor_foundry_version="0.1.0+test",
+        standard_pack_sha256s={"pack": "d" * 64},
+        verdict="ADMIT",
+        findings_jcs_sha256=jcs_sha256([]),
+        issued_at_utc=pilot.at(-10),
+        expires_at_utc=pilot.at(60),
+        attester_key_id=gate.stem,
+    )
+    statement = dict(
+        _type="https://in-toto.io/Statement/v1",
+        predicateType="https://anulum.li/attestations/rigor-foundry.plan-admission.v1",
+        subject=[dict(name=cs["changeset_id"], digest={"sha256": digest})],
+        predicate=predicate,
+    )
+
+    def encode(obj: object) -> bytes:
+        return canonicalise_jcs(obj).encode()
+
+    def signed(payload: bytes) -> Record:
+        pae = (
+            b"DSSEv1 28 application/vnd.in-toto+json " + str(len(payload)).encode() + b" " + payload
+        )
+        msg = (
+            b"RIGOR-FOUNDRY-ED25519\x00v1\x00\x00\x1frigor-foundry.plan-admission.v1"
+            + hashlib.sha256(pae).digest()
+        )
+        assert len(msg) == 90
+        return dict(
+            payloadType="application/vnd.in-toto+json",
+            payload=base64.b64encode(payload).decode(),
+            signatures=[
+                dict(keyid=gate.stem + ":" + alg, sig=base64.b64encode(sig).decode())
+                for alg, sig in (
+                    ("ed25519", gate.ed.sign(msg)),
+                    ("ml-dsa-65", gate.pq.sign(msg, context=b"gotm.hybrid-dsse.v1")),
+                )
+            ],
+        )
+
+    envelope = signed(encode(statement))
+    raw = encode(envelope)
+
+    def check(data: bytes = raw, expected: PlanPolicy = policy, **changes: object) -> str:
+        plan = {**cs, pin: hashlib.sha256(data).hexdigest(), **changes}
+        return verify_plan_attestation(plan, data, policy=expected, chain=chain)
+
+    assert check() == hashlib.sha256(raw).hexdigest()
+    mutations: tuple[Record, ...] = (
+        {pin: None},
+        {"patches": []},
+        {"template_version": "1.2.3"},
+        {"namespaces": sorted(cs["namespaces"])},
+        {"base_definitions": {}},
+    )
+    for edits in mutations:
+        with pytest.raises(ValueError, match="^ADMISSION_ATTESTATION_REFUSED$"):
+            check(**edits)
+    entries = envelope["signatures"]
+    for rejected in (
+        raw + b" ",
+        b"[]",
+        b'{"payload":"duplicate",' + raw[1:],
+        encode(dict(envelope, dry_run=True)),
+        encode(dict(envelope, payloadType="text/plain")),
+        encode(dict(envelope, signatures=entries[:1])),
+        encode(dict(envelope, signatures=entries[::-1])),
+        encode(dict(envelope, signatures=entries + [entries[0]])),
+        encode(dict(envelope, signatures=[dict(entries[0], sig="AAAA"), entries[1]])),
+        encode(dict(envelope, signatures=[entries[0], dict(entries[1], sig="AAAA")])),
+        encode(gate.sign(envelope["payloadType"], encode(statement))),
+        encode(signed(encode(statement) + b" ")),
+        encode(signed(encode({}))),
+        encode(signed(encode(dict(statement, subject=[])))),
+    ):
+        with pytest.raises(ValueError, match="^ADMISSION_ATTESTATION_REFUSED$"):
+            check(rejected)
+    claims: tuple[Record, ...] = (
+        dict(verdict="REFUSE"),
+        dict(attester_key_id=pilot.seat.stem),
+        dict(issued_at_utc=pilot.at(1)),
+        dict(expires_at_utc=pilot.at(-5)),
+        dict(expires_at_utc=pilot.at(1801)),
+        dict(unknown=True),
+    )
+    for change in claims:
+        with pytest.raises(ValueError, match="^ADMISSION_ATTESTATION_REFUSED$"):
+            modified: Record = {**statement, "predicate": {**predicate, **change}}
+            check(encode(signed(encode(modified))))
+    withdrawn = pilot.revocations(
+        entries=(
+            dict(
+                revoked_stem=gate.stem,
+                revoked_scope=pilot.name,
+                reason="withdrawn",
+                effective_at_utc=pilot.at(-6),
+            ),
+        )
+    )
+    for wrong in (
+        replace(policy, profile_sha256="b" * 64),
+        replace(policy, rigor_version=""),
+        replace(policy, findings_sha256="bad"),
+        replace(policy, pack_digests={}),
+        replace(policy, namespace_scopes={"AGENTIC": pilot.name}),
+        replace(policy, namespace_scopes={"AGENTIC": pilot.name, "FOUNDRY": "OTHER/host"}),
+        replace(policy, revocations=withdrawn),
+    ):
+        with pytest.raises(ValueError, match="^ADMISSION_ATTESTATION_REFUSED$"):
+            check(expected=wrong)
