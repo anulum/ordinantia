@@ -224,9 +224,12 @@ class ExecutionService(WorkService):
         authorize: Callable[[SeatBinding, Request], bool],
         clock: Callable[[], datetime],
         build_policy: BuildPolicy,
+        checkpoint: Callable[[SeatBinding, str, int, str], maintenance.CheckpointProof]
+        | None = None,
     ) -> None:
         self._db = monitor.connection
         self._build_policy = build_policy
+        self._checkpoint = checkpoint
         super().__init__(
             hub,
             namespace,
@@ -239,7 +242,7 @@ class ExecutionService(WorkService):
         )
 
     def _routes(self, claim: Handler) -> dict[str, Handler]:
-        return {**super()._routes(claim), "work.start": self._start}
+        return {**super()._routes(claim), "work.start": self._start, "work.yield": self._yield_work}
 
     def expire_due(self, limit: int = 100) -> int:
         """Host-only tick. Commit each expiration independently of the next."""
@@ -284,15 +287,39 @@ class ExecutionService(WorkService):
             raise PermissionError("item not claimable")
         lease = leases.Lease(req.subject, "exec", req.caller, vendor, "build", permit.expires)
         epoch = leases.grant(db, lease, self._clock())
+        previous = db.execute(
+            "SELECT checkpoint_sha256 FROM uwg_checkpoints WHERE item_id=? "
+            "AND grant_epoch=? AND definition_sha256=?",
+            (req.subject, epoch - 2, permit.definition_sha256),
+        ).fetchone()
         return Outcome(
             epoch,
             {"state": "claimed", "vendor": vendor, "definition_sha256": permit.definition_sha256},
             {
                 "item": req.subject,
                 "epoch": epoch,
+                **({"resume_checkpoint_sha256": previous[0]} if previous else {}),
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
+
+    def _yield_work(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        epoch = req.params.get("epoch")
+        digest = req.params.get("checkpoint_sha256")
+        if (
+            req.params.keys() != {"epoch", "checkpoint_sha256"}
+            or type(epoch) is not int
+            or not isinstance(digest, str)
+            or not re.fullmatch("[a-f0-9]{64}", digest)
+        ):
+            raise ValueError("expected epoch and checkpoint digest")
+        gate = cast(_Forwarded, req).gate
+        leases.require_holder(db, req.subject, "exec", req.caller, epoch, self._clock())
+        if self._checkpoint is None:
+            raise PermissionError("checkpoint authority unavailable")
+        proof = self._checkpoint(gate.binding, req.subject, epoch, digest)
+        gate.admit(db, req)
+        return maintenance.record_yield(db, req, epoch, gate.binding.vendor, proof, self._clock())
 
     def _start(self, db: sqlite3.Connection, req: Request) -> Outcome:
         epoch = req.params.get("epoch")

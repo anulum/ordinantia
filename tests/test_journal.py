@@ -1668,7 +1668,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             for frame in (
                 dict(a, prefix="other"),
                 dict(a, type="chat"),
-                dict(a, method="yield"),
+                dict(a, method="preempt"),
                 dict(a, body=None),
                 dict(a, body=item),
                 dict(a, body={"key": 1, "params": {"definition_sha256": "a" * 64}}),
@@ -1769,6 +1769,16 @@ def test_shared_work_service(tmp_path: Path) -> None:
                         body=dict(item, subject="ABC-2", key="other-start", params={"epoch": 1}),
                     )
                 )
+            with pytest.raises(PermissionError, match="authority unavailable"):
+                host.dispatch(
+                    dict(
+                        a,
+                        method="yield",
+                        body=dict(
+                            item, key="yield", params={"epoch": 1, "checkpoint_sha256": "b" * 64}
+                        ),
+                    )
+                )
             del seats["worker-a"]
             with pytest.raises(PermissionError):
                 host.dispatch(call)
@@ -1780,6 +1790,97 @@ def test_shared_work_service(tmp_path: Path) -> None:
             ("ABC-2", "worker-b"),
         ]
         assert not db.in_transaction
+
+        from ordinantia.maintenance import CheckpointProof
+
+        record: dict[str, object] = dict(
+            schema_version="checkpoint.v1",
+            item_id="ABC-1",
+            seat="worker-a",
+            lease_ref="ABC-1@e1.a1",
+            ended_by="quota_yield",
+            tree_sha1="3" * 40,
+            recorded_at_utc="2026-12-15T00:00:06Z",
+            scratch_reaped_bytes_remaining=0,
+            resume_notes="private resume text",
+        )
+        proof = CheckpointProof(record, 0)
+        current = join("worker-a", second=2)
+
+        def yielding(data: dict[str, object]) -> dict[str, object]:
+            return dict(current, method="yield", body=dict(item, key="yield", params=data))
+
+        params: dict[str, object] = {"epoch": 1, "checkpoint_sha256": jcs_sha256(record)}
+        resumed = ExecutionService(
+            "loop",
+            "ABC",
+            monitor,
+            1000,
+            current=seats.get,
+            authorize=lambda *_: True,
+            clock=lambda: NOW + timedelta(seconds=7),
+            build_policy=policy,
+            checkpoint=lambda *_: proof,
+        )
+        with resumed.running():
+            assert not resumed.dispatch(current).replayed
+            for malformed in (
+                {},
+                dict(params, epoch=True),
+                dict(params, checkpoint_sha256=1),
+                dict(params, checkpoint_sha256="short"),
+            ):
+                with pytest.raises(ValueError, match="checkpoint"):
+                    resumed.dispatch(yielding(malformed))
+            with pytest.raises(PermissionError, match="STALE"):
+                resumed.dispatch(yielding(dict(params, epoch=2)))
+            with pytest.raises(PermissionError, match="HOLDER"):
+                resumed.dispatch(dict(swapped, method="yield", body=yielding(params)["body"]))
+            for rejected in (
+                replace(proof, remaining_bytes=1),
+                CheckpointProof(dict(record, seat="worker-b"), 0),
+                CheckpointProof(dict(record, lease_ref="ABC-1@e2.a1"), 0),
+                CheckpointProof(dict(record, recorded_at_utc="2026-12-15T00:00:04Z"), 0),
+                CheckpointProof(dict(record, ended_by="preempted"), 0),
+                CheckpointProof(dict(record, scratch_reaped_bytes_remaining=4), 0),
+            ):
+                proof = rejected
+                with pytest.raises(PermissionError, match="checkpoint"):
+                    resumed.dispatch(
+                        yielding(dict(params, checkpoint_sha256=jcs_sha256(proof.record)))
+                    )
+            proof = CheckpointProof(record, 0)
+            with db:
+                db.execute("UPDATE uwg_items SET state='submitted' WHERE item_id='ABC-1'")
+            with pytest.raises(PermissionError, match="cannot yield"):
+                resumed.dispatch(yielding(params))
+            with db:
+                db.execute("UPDATE uwg_items SET state='in_progress' WHERE item_id='ABC-1'")
+            result = resumed.dispatch(yielding(params))
+            assert not result.replayed and json.loads(result.response_jcs)["epoch"] == 2
+            assert db.execute(
+                "SELECT state,unclean_attempt_count FROM uwg_items WHERE item_id='ABC-1'"
+            ).fetchone() == ("ready", 0)
+            assert db.execute("SELECT vendor,record_jcs FROM uwg_checkpoints").fetchone() == (
+                "vendor",
+                canonicalise_jcs(record),
+            )
+            decision = replace(permit, seat="worker-b")
+            next_grant = resumed.dispatch(
+                dict(swapped, method="claim_exec", body=dict(item, key="resume"))
+            )
+            response = json.loads(next_grant.response_jcs)
+            assert response["epoch"] == 3 and response["resume_checkpoint_sha256"] == jcs_sha256(
+                record
+            )
+            assert resumed.dispatch(yielding(params)).replayed
+            assert db.execute(
+                "SELECT seat_id FROM uwg_leases WHERE item_id='ABC-1'"
+            ).fetchone() == ("worker-b",)
+            assert len(list(journal.verified_digests(db))) == 9
+            assert not db.execute(
+                "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
+            ).fetchone()
 
     with closing(sqlite3.connect(tmp_path / "shared.sqlite")) as db:
         initialize(db)

@@ -20,8 +20,10 @@ from datetime import UTC, datetime
 from typing import cast
 
 from . import leases
-from .jcs import jcs_sha256
+from .crypto import parse_utc_timestamp
+from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import Outcome, Request
+from .schema_validation import validate_instance
 
 HOST = "ordinantia:lease-maintenance"
 
@@ -113,3 +115,62 @@ def confirm(db: sqlite3.Connection, req: Request) -> Outcome:
     if removed.rowcount != 1:
         raise PermissionError("stale cleanup acknowledgement")
     return Outcome(job.epoch + 1, {**req.params, "scratch_bytes": 0}, {"item": job.item})
+
+
+@dataclass(frozen=True)
+class CheckpointProof:
+    """Trusted host checkpoint and independently measured scratch usage."""
+
+    record: dict[str, object]
+    remaining_bytes: int
+
+
+def record_yield(
+    db: sqlite3.Connection,
+    req: Request,
+    epoch: int,
+    vendor: str,
+    proof: CheckpointProof,
+    now: datetime,
+) -> Outcome:
+    """Keep private checkpoint content local and publish only the verified digest."""
+    record = proof.record
+    digest = jcs_sha256(record)
+    if (
+        validate_instance("checkpoint.v1", record)
+        or digest != req.params["checkpoint_sha256"]
+        or record["item_id"] != req.subject
+        or record["seat"] != req.caller
+        or record["ended_by"] != "quota_yield"
+        or not str(record["lease_ref"]).startswith(f"{req.subject}@e{epoch}.a")
+        or record["scratch_reaped_bytes_remaining"] != 0
+        or type(proof.remaining_bytes) is not int
+        or proof.remaining_bytes != 0
+    ):
+        raise PermissionError("invalid yield checkpoint")
+    recorded = parse_utc_timestamp(str(record["recorded_at_utc"]))
+    grant = db.execute(
+        "SELECT granted_at_utc FROM uwg_leases WHERE item_id=? AND lease_kind='exec' "
+        "AND capability='build' AND vendor=?",
+        (req.subject, vendor),
+    ).fetchone()
+    if grant is None or not datetime.fromisoformat(grant[0]) <= recorded <= now:
+        raise PermissionError("checkpoint outside current grant")
+    leases.release(db, req.subject, "exec", req.caller, epoch, now)
+    row = db.execute(
+        "UPDATE uwg_items SET state='ready' WHERE item_id=? AND namespace=? "
+        "AND state IN ('claimed','in_progress') RETURNING current_epoch,definition_sha256",
+        (req.subject, req.namespace),
+    ).fetchone()
+    if row is None:
+        raise PermissionError("item cannot yield")
+    db.execute(
+        "INSERT INTO uwg_checkpoints(item_id,grant_epoch,vendor,definition_sha256,"
+        "checkpoint_sha256,record_jcs) VALUES (?,?,?,?,?,?)",
+        (req.subject, epoch, vendor, row[1], digest, canonicalise_jcs(record)),
+    )
+    return Outcome(
+        row[0],
+        {"state": "ready", "vendor": vendor, "checkpoint_sha256": digest},
+        {"item": req.subject, "epoch": row[0], "checkpoint_sha256": digest},
+    )

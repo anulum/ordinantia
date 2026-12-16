@@ -42,6 +42,18 @@ WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
 """
 
+CHECKPOINT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_checkpoints (
+  item_id TEXT NOT NULL REFERENCES uwg_items(item_id),
+  grant_epoch INTEGER NOT NULL CHECK (grant_epoch > 0),
+  vendor TEXT NOT NULL,
+  definition_sha256 TEXT NOT NULL,
+  checkpoint_sha256 TEXT NOT NULL,
+  record_jcs TEXT NOT NULL,
+  PRIMARY KEY (item_id, grant_epoch)
+) STRICT, WITHOUT ROWID;
+"""
+
 SCHEMA = (
     """
 CREATE TABLE uwg_items (
@@ -128,6 +140,7 @@ BEGIN
 END;
 """
     + CLEANUP_SCHEMA
+    + CHECKPOINT_SCHEMA
 )
 
 
