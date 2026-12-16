@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
-from . import blind, landing, leases, maintenance, receipts, submission, verification
+from . import blind, completion, landing, leases, maintenance, receipts, submission, verification
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
@@ -307,7 +307,9 @@ class ExecutionService(WorkService):
         verification_evidence: verification.Resolver | None = None,
         landing_policy: landing.Policy | None = None,
         local_landing: receipts.Resolver | None = None,
+        completion_policy: completion.Policy | None = None,
     ) -> None:
+        self._completion_policy = completion_policy
         self._local_landing = local_landing
         self._landing_policy = landing_policy
         self._verification_evidence = verification_evidence
@@ -342,6 +344,7 @@ class ExecutionService(WorkService):
             "work.verify": self._verify,
             "work.claim_land": self._claim_land,
             "work.land": self._land,
+            "work.complete": self._complete,
         }
 
     def host_reaped(
@@ -430,6 +433,9 @@ class ExecutionService(WorkService):
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
+
+    def _complete(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        return completion.complete(db, req, cast(_Forwarded, req).gate, self._completion_policy)
 
     def _land(self, db: sqlite3.Connection, req: Request) -> Outcome:
         return receipts.land(

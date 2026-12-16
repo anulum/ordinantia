@@ -1835,8 +1835,9 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
         authorization: verification.ReviewEvidence | None = None
         attested: str | None = None
-        from ordinantia import landing, receipts
+        from ordinantia import completion, landing, receipts
 
+        closure: completion.Permit | None = None
         local: receipts.LocalEvidence | None = None
         authority: landing.Permit | None = None
         approval: ReviewPermit | None = None
@@ -1854,6 +1855,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             verification_evidence=lambda *_: authorization,
             landing_policy=lambda *_: authority,
             local_landing=lambda *_: local,
+            completion_policy=lambda *_: closure,
             blind_attestation=lambda binding, subject, epoch, digest: digest == attested,
             checkpoint=lambda *_: proof,
             preemption=scheduler,
@@ -2507,6 +2509,98 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
             ).fetchone() == ("landed", 16)
             assert len(list(journal.verified_digests(db))) == 32
+            signed_digest = jcs_sha256(receipt)
+
+            def closing_frame(sha: str, **extra: object) -> dict[str, object]:
+                return dict(
+                    lander,
+                    method="complete",
+                    body=dict(item, key="complete", params={"receipt_sha256": sha, **extra}),
+                )
+
+            done = closing_frame(signed_digest)
+            with pytest.raises(ValueError, match="only a receipt"):
+                resumed.dispatch(closing_frame(signed_digest, children=[]))
+            with pytest.raises(PermissionError, match="authority"):
+                resumed.dispatch(done)
+            ref = "ABC-1/ob-01"
+            approved_closure = completion.Permit(
+                "lander",
+                "ABC-1",
+                "a" * 64,
+                "local_code",
+                svc_key,
+                ("ABC-3",),
+                {ref: ("DEF-1",)},
+                None,
+            )
+            closure = replace(approved_closure, action="release")
+            with pytest.raises(PermissionError, match="authority"):
+                resumed.dispatch(done)
+            closure = approved_closure
+            with pytest.raises(PermissionError, match="matching"):
+                resumed.dispatch(closing_frame("a" * 64))
+            with pytest.raises(PermissionError, match="authority"):
+                resumed.dispatch(dict(reviewer, method="complete", body=done["body"]))
+            with pytest.raises(PermissionError, match="unfinished"):
+                resumed.dispatch(done)
+            with db:
+                db.execute("UPDATE uwg_items SET state='done' WHERE item_id='ABC-3'")
+            with pytest.raises(PermissionError, match="unfinished"):
+                resumed.dispatch(done)
+            with db:
+                db.execute("UPDATE uwg_items SET state='done' WHERE item_id='DEF-1'")
+            closure = replace(approved_closure, fulfils={ref: ()})
+            with pytest.raises(PermissionError, match="unresolved"):
+                resumed.dispatch(done)
+            closure = replace(
+                approved_closure,
+                history={
+                    ref: dict(
+                        owner="operator",
+                        initial_revision="a" * 64,
+                        current_revision="a" * 64,
+                        due_utc="2026-12-16T00:00:00Z",
+                        events=[],
+                    )
+                },
+            )
+            with pytest.raises(PermissionError, match="unresolved"):
+                resumed.dispatch(done)
+            closure = replace(approved_closure, service_key=bundle)
+            with pytest.raises(ValueError, match="role mismatch"):
+                resumed.dispatch(done)
+            closure = approved_closure
+
+            def replace_receipt(data: object, sha: str) -> None:
+                with db:
+                    db.execute(
+                        "UPDATE uwg_receipts SET receipt_jcs=?,receipt_sha256=?",
+                        (canonicalise_jcs(data), sha),
+                    )
+
+            replace_receipt(altered, signed_digest)
+            with pytest.raises(PermissionError, match="digest mismatch"):
+                resumed.dispatch(done)
+            replacement = sign_receipt(canonicalise_jcs(altered["statement"]).encode())
+            for signature_row in cast(list[dict[str, str]], replacement["signatures"]):
+                signature_row["algorithm"] = signature_row["keyid"].split(":")[-1]
+            altered["dsse_envelope"] = replacement
+            replace_receipt(altered, jcs_sha256(altered))
+            with pytest.raises(PermissionError, match="not bound"):
+                resumed.dispatch(closing_frame(jcs_sha256(altered)))
+            replace_receipt(receipt, signed_digest)
+            assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
+                "landed",
+            )
+            assert len(list(journal.verified_digests(db))) == 32
+            completed = resumed.dispatch(done)
+            assert not completed.replayed and json.loads(completed.response_jcs)["state"] == "done"
+            assert resumed.dispatch(done).replayed
+            assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
+                "done",
+            )
+            assert len(list(journal.verified_digests(db))) == 33
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()
