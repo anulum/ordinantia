@@ -1557,3 +1557,137 @@ def test_registration_subject_replay(tmp_path: Path) -> None:
         assert journal.check_envelope(event, 1, {}) == "ABC"
         assert not valid_event({**event, "type": "li.anulum.uwg.work.claim_exec"})
         assert not valid_event({**event, "subject": "seat:garbage"})
+
+
+def test_shared_work_service(tmp_path: Path) -> None:
+    """One writer checks the live caller, item and policy even on receipt replay."""
+    import asyncio
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from ordinantia.seats import SCHEMA, SeatBinding, registration_scope
+    from ordinantia.service import WorkService
+    from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+
+    seats: dict[str, SeatBinding] = {}
+    allowed = True
+
+    def join(name: str) -> dict[str, object]:
+        key = Ed25519PrivateKey.generate()
+        peer = delivery.SessionIdentity(delivery.Destination("loop", name), name, "operator")
+        binding = SeatBinding(
+            peer,
+            "tag-" + name,
+            "project",
+            "vendor",
+            "model",
+            "host",
+            "a" * 64,
+            key.public_key().public_bytes_raw(),
+        )
+        seats[name] = binding
+        req = replace(REQ, caller=name, subject=journal.seat_subject("ABC", name), key="reg")
+        start, end = "2026-12-15T00:00:00Z", "2026-12-15T01:00:00Z"
+        statement = binding.statement(start, end, registration_scope(req))
+        signature = key.sign(canonicalise_jcs(statement).encode()).hex()
+        return {
+            "type": "service.forward",
+            "prefix": "work",
+            "method": "register_seat",
+            "identity": {"bound_name": name, "key_source": "bundle", "pinned_key_id": name},
+            "connection_tag": binding.connection_tag,
+            "body": {
+                "key": "reg",
+                "params": {"issued": start, "expires": end, "signature": signature},
+            },
+        }
+
+    async def exercise(db: sqlite3.Connection) -> None:
+        nonlocal allowed
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: Capacity(1, 1, 100, 0),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+        host = WorkService(
+            "loop",
+            "ABC",
+            monitor,
+            1000,
+            current=seats.get,
+            authorize=lambda binding, req: allowed and db.in_transaction,
+            clock=lambda: NOW,
+            claim_exec=claim,
+        )
+        a, b = join("worker-a"), join("worker-b")
+        item = {"key": "first", "subject": "ABC-1", "params": {}}
+        call = dict(a, method="claim_exec", body=item)
+        with host.running():
+            for frame in (
+                dict(a, prefix="other"),
+                dict(a, type="chat"),
+                dict(a, method="yield"),
+                dict(a, body=None),
+                dict(a, body=item),
+                dict(a, body={"key": 1, "params": {}}),
+                dict(call, body=dict(item, subject=None)),
+                dict(call, body=dict(item, params=[])),
+                dict(call, body=dict(item, caller="worker-b")),
+            ):
+                with pytest.raises(ValueError):
+                    host.dispatch(frame)
+            for frame in (
+                dict(a, identity=None),
+                dict(a, identity={}),
+                dict(a, connection_tag="stale"),
+                dict(a, identity=b["identity"]),
+                dict(a, identity={"bound_name": "worker-a", "key_source": "pin"}),
+                dict(a, identity={"bound_name": "worker-a", "key_source": "bundle"}),
+                call,
+            ):
+                with pytest.raises(PermissionError):
+                    host.dispatch(frame)
+            original = seats["worker-a"]
+            seats["worker-a"] = seats["worker-b"]
+            with pytest.raises(PermissionError):
+                host.dispatch(a)
+            seats["worker-a"] = replace(
+                original,
+                peer=replace(original.peer, destination=delivery.Destination("other", "worker-a")),
+            )
+            with pytest.raises(PermissionError):
+                host.dispatch(a)
+            seats["worker-a"] = original
+            assert not host.dispatch(a).replayed
+            assert not host.dispatch(b).replayed
+            assert not host.dispatch(call).replayed
+            assert not host.dispatch(
+                dict(b, method="claim_exec", body=dict(item, subject="ABC-2"))
+            ).replayed
+            with pytest.raises(PermissionError, match="namespace"):
+                host.dispatch(dict(call, body=dict(item, key="other", subject="DEF-1")))
+            allowed = False
+            with pytest.raises(PermissionError, match="permission"):
+                host.dispatch(call)
+            allowed = True
+            assert host.dispatch(call).replayed
+            del seats["worker-a"]
+            with pytest.raises(PermissionError):
+                host.dispatch(call)
+        with pytest.raises(RuntimeError, match="inactive"):
+            host.dispatch(b)
+        assert len(list(journal.verified_digests(db))) == 4
+        assert db.execute("SELECT item_id,seat_id FROM uwg_leases ORDER BY item_id").fetchall() == [
+            ("ABC-1", "worker-a"),
+            ("ABC-2", "worker-b"),
+        ]
+        assert not db.in_transaction
+
+    with closing(sqlite3.connect(tmp_path / "shared.sqlite")) as db:
+        initialize(db)
+        db.executescript(SCHEMA)
+        asyncio.run(exercise(db))
