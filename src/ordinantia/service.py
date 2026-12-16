@@ -21,9 +21,9 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import cast
+from typing import Self, cast
 
-from . import leases
+from . import leases, maintenance
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
 from .storage import Handler, StorageMonitor
@@ -138,21 +138,29 @@ class WorkService:
         self._clock = clock
         self._handlers = self._routes(claim_exec)
         self._writer = JournalWriter(
-            self._handlers,
+            {
+                **self._handlers,
+                "work.lease_expire": maintenance.expire,
+                "work.scratch_reaped": maintenance.confirm,
+            },
             monitor,
             interval_ms,
             admit=self._admit,
         )
 
     @contextmanager
-    def running(self) -> Iterator[WorkService]:
+    def running(self) -> Iterator[Self]:
         """Start idle monitoring and stop accepting writes on context exit."""
         with self._writer.running():
             yield self
 
     def _resolve(self, frame: Mapping[str, object]) -> SeatGate:
         identity = frame.get("identity")
-        if not isinstance(identity, dict) or not isinstance(identity.get("bound_name"), str):
+        if (
+            not isinstance(identity, dict)
+            or not isinstance(identity.get("bound_name"), str)
+            or identity.get("bound_name") == maintenance.HOST
+        ):
             raise PermissionError("missing Core identity")
         caller = identity["bound_name"]
         binding = self._current(caller)
@@ -168,6 +176,8 @@ class WorkService:
         return SeatGate(binding, lambda: self._current(caller), self._clock)
 
     def _admit(self, db: sqlite3.Connection, req: Request) -> None:
+        if isinstance(req, maintenance.HostRequest):
+            return
         gate = cast(_Forwarded, req).gate
         gate.admit(db, req)
         if self._authorize(gate.binding, req) is not True:
@@ -215,6 +225,7 @@ class ExecutionService(WorkService):
         clock: Callable[[], datetime],
         build_policy: BuildPolicy,
     ) -> None:
+        self._db = monitor.connection
         self._build_policy = build_policy
         super().__init__(
             hub,
@@ -230,6 +241,31 @@ class ExecutionService(WorkService):
     def _routes(self, claim: Handler) -> dict[str, Handler]:
         return {**super()._routes(claim), "work.start": self._start}
 
+    def expire_due(self, limit: int = 100) -> int:
+        """Host-only tick. Commit each expiration independently of the next."""
+        now = self._clock()
+        count = 0
+        for job in maintenance.due(self._db, self._namespace, now, limit):
+            req = maintenance.request(job, "work.lease_expire", now)
+            result = self._writer.write(req, now)
+            count += int(not result.replayed)
+        return count
+
+    def cleanup_queue(self) -> list[maintenance.Cleanup]:
+        """Read this namespace's durable queue without granting deletion authority."""
+        return maintenance.pending(self._db, self._namespace)
+
+    def confirm_cleanup(self, job: maintenance.Cleanup, *, remaining_bytes: int) -> Receipt:
+        """Record an operator worker's zero-byte observation for this allocation only."""
+        if (
+            job.namespace != self._namespace
+            or type(remaining_bytes) is not int
+            or remaining_bytes != 0
+        ):
+            raise ValueError("expected namespace-local zero-byte proof")
+        now = self._clock()
+        return self._writer.write(maintenance.request(job, "work.scratch_reaped", now), now)
+
     def _claim(self, db: sqlite3.Connection, req: Request) -> Outcome:
         gate = cast(_Forwarded, req).gate
         permit = self._build_policy(db, gate.binding, req.subject)
@@ -240,7 +276,8 @@ class ExecutionService(WorkService):
         gate.admit(db, req)
         changed = db.execute(
             "UPDATE uwg_items SET state='claimed' WHERE item_id=? AND namespace=? "
-            "AND state='ready' AND definition_sha256=? AND unclean_attempt_count<=?",
+            "AND state='ready' AND definition_sha256=? AND unclean_attempt_count<=? "
+            "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=uwg_items.item_id)",
             (req.subject, req.namespace, permit.definition_sha256, permit.max_unclean_attempts),
         )
         if changed.rowcount != 1:

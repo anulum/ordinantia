@@ -30,7 +30,20 @@ def configure(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA synchronous = FULL")
 
 
-SCHEMA = """
+CLEANUP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS uwg_cleanup (
+  item_id TEXT PRIMARY KEY REFERENCES uwg_items(item_id),
+  grant_epoch INTEGER NOT NULL CHECK (grant_epoch > 0),
+  holder TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TRIGGER IF NOT EXISTS block_dirty_allocation BEFORE INSERT ON uwg_leases
+WHEN EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=NEW.item_id)
+BEGIN SELECT RAISE(ABORT, 'scratch cleanup pending'); END;
+"""
+
+SCHEMA = (
+    """
 CREATE TABLE uwg_items (
   item_id                TEXT PRIMARY KEY,
   namespace              TEXT NOT NULL,
@@ -114,6 +127,8 @@ BEGIN
   SELECT RAISE(ABORT, 'active lease');
 END;
 """
+    + CLEANUP_SCHEMA
+)
 
 
 @dataclass(frozen=True)

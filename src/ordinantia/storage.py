@@ -123,7 +123,12 @@ def guarded_commit(
     handler = handlers[req.method]
 
     def apply(conn: sqlite3.Connection, request: Request) -> Outcome:
-        if request.method not in {"work.yield", "work.preempt", "work.host_reaped"}:
+        if request.method not in {
+            "work.yield",
+            "work.preempt",
+            "work.host_reaped",
+            "work.scratch_reaped",
+        }:
             policy.check(conn)
         return handler(conn, request)
 

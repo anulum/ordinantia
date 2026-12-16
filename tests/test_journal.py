@@ -1785,3 +1785,123 @@ def test_shared_work_service(tmp_path: Path) -> None:
         initialize(db)
         db.executescript(SCHEMA)
         asyncio.run(exercise(db))
+
+
+def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
+    """Recover abandoned work exactly once, with no cleanup authority in client frames."""
+    import asyncio
+
+    from ordinantia import maintenance
+    from ordinantia.service import ExecutionService
+    from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+
+    path = tmp_path / "expiry.sqlite"
+    now = NOW
+    free = 100
+
+    def host(db: sqlite3.Connection) -> ExecutionService:
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: Capacity(1, 1, free, 0),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+        return ExecutionService(
+            "loop",
+            "ABC",
+            monitor,
+            1000,
+            current=lambda _: None,
+            authorize=lambda *_: False,
+            clock=lambda: now,
+            build_policy=lambda *_: None,
+        )
+
+    def assign(db: sqlite3.Connection, item: str, state: str) -> int:
+        with leases.transaction(db):
+            epoch = leases.grant(
+                db,
+                leases.Lease(item, "exec", "worker", "vendor", "build", now + timedelta(minutes=1)),
+                now,
+            )
+            db.execute("UPDATE uwg_items SET state=? WHERE item_id=?", (state, item))
+            return epoch
+
+    async def exercise() -> None:
+        nonlocal now, free
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db)
+            db.executescript(leases.CLEANUP_SCHEMA)
+            for item, state in (
+                ("ABC-1", "claimed"),
+                ("ABC-2", "in_progress"),
+                ("DEF-1", "claimed"),
+            ):
+                assert assign(db, item, state) == 1
+            with host(db).running() as active:
+                for method in ("lease_expire", "scratch_reaped"):
+                    with pytest.raises(ValueError, match="unsupported"):
+                        active.dispatch(
+                            {"type": "service.forward", "prefix": "work", "method": method}
+                        )
+                for limit in (0, 1001, True):
+                    with pytest.raises(ValueError, match="batch"):
+                        active.expire_due(limit)
+                assert active.expire_due() == 0
+                now += timedelta(minutes=1)
+                with db:
+                    db.execute("UPDATE uwg_items SET state='submitted' WHERE item_id='ABC-1'")
+                with pytest.raises(PermissionError, match="inconsistent"):
+                    active.expire_due()
+                assert not active.cleanup_queue()
+                assert db.execute("SELECT count(*) FROM uwg_leases").fetchone() == (3,)
+                with db:
+                    db.execute("UPDATE uwg_items SET state='claimed' WHERE item_id='ABC-1'")
+                assert active.expire_due(1) == 1
+                assert active.expire_due() == 1
+                assert active.expire_due() == 0
+                jobs = active.cleanup_queue()
+                assert jobs == [
+                    maintenance.Cleanup("ABC", name, 1, "worker") for name in ("ABC-1", "ABC-2")
+                ]
+                assert db.execute(
+                    "SELECT state,current_epoch,unclean_attempt_count "
+                    "FROM uwg_items ORDER BY item_id"
+                ).fetchall() == [("ready", 2, 1), ("ready", 2, 1), ("claimed", 1, 0)]
+                assert len(list(journal.verified_digests(db))) == 2
+        with closing(sqlite3.connect(path)) as db, host(db).running() as restarted:
+            assert restarted.cleanup_queue() == jobs
+            with pytest.raises(sqlite3.IntegrityError, match="cleanup pending"):
+                assign(db, "ABC-1", "claimed")
+            first, second = jobs
+            for job, size in (
+                (first, 1),
+                (first, False),
+                (replace(first, namespace="DEF"), 0),
+                (replace(first, epoch=True), 0),
+            ):
+                with pytest.raises(ValueError):
+                    restarted.confirm_cleanup(job, remaining_bytes=size)
+            with pytest.raises(PermissionError, match="stale"):
+                restarted.confirm_cleanup(replace(first, holder="other"), remaining_bytes=0)
+            free = 0
+            assert not restarted.confirm_cleanup(first, remaining_bytes=0).replayed
+            free = 100
+            assert assign(db, "ABC-1", "claimed") == 3
+            assert restarted.confirm_cleanup(first, remaining_bytes=0).replayed
+            with pytest.raises(PermissionError, match="no longer overdue"), leases.transaction(db):
+                maintenance.expire(db, maintenance.request(first, "work.lease_expire", now))
+            now += timedelta(minutes=1)
+            assert restarted.expire_due() == 1
+            assert restarted.confirm_cleanup(first, remaining_bytes=0).replayed
+            assert restarted.cleanup_queue() == [replace(first, epoch=3), second]
+            assert db.execute(
+                "SELECT unclean_attempt_count FROM uwg_items WHERE item_id='ABC-1'"
+            ).fetchone() == (2,)
+            assert len(list(journal.verified_digests(db))) == 4
+            assert not db.in_transaction
+
+    asyncio.run(exercise())
