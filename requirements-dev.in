@@ -12,7 +12,7 @@
 bandit==1.9.4
 check-wheel-contents==0.6.3
 coverage==7.17.3
-cyclonedx-bom==9.0.0
+cyclonedx-bom==9.0.2
 defusedxml==0.7.1
 deptry==0.25.1
 dulwich==1.2.22
