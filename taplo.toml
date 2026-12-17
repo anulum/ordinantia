@@ -5,6 +5,8 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — Taplo TOML formatting configuration
+exclude = [".venv/**"]
+
 [formatting]
 align_entries = false
 indent_string = "    "

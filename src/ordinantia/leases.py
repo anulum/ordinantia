@@ -135,8 +135,7 @@ CREATE TABLE IF NOT EXISTS uwg_checkpoints (
 ) STRICT, WITHOUT ROWID;
 """
 
-SCHEMA = (
-    """
+LEASE_SCHEMA = """
 CREATE TABLE uwg_items (
   item_id                TEXT PRIMARY KEY,
   namespace              TEXT NOT NULL,
@@ -220,13 +219,18 @@ BEGIN
   SELECT RAISE(ABORT, 'active lease');
 END;
 """
-    + CLEANUP_SCHEMA
-    + CHECKPOINT_SCHEMA
-    + SUBMISSION_SCHEMA
-    + REVIEW_SCHEMA
-    + VERIFICATION_SCHEMA
-    + LANDING_SCHEMA
-    + RECEIPT_SCHEMA
+
+SCHEMA = "".join(
+    (
+        LEASE_SCHEMA,
+        CLEANUP_SCHEMA,
+        CHECKPOINT_SCHEMA,
+        SUBMISSION_SCHEMA,
+        REVIEW_SCHEMA,
+        VERIFICATION_SCHEMA,
+        LANDING_SCHEMA,
+        RECEIPT_SCHEMA,
+    )
 )
 
 
