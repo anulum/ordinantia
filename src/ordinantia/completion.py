@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC
+from threading import Lock
 from typing import cast
 
 from . import journal, obligations, receipts
@@ -64,6 +66,50 @@ def _approved(permit: Permit) -> tuple[dict[str, Document], dict[str, str]]:
             raise PermissionError("invalid graph definition")
         pins[key] = pin
     return graph, pins
+
+
+class Authority:
+    """One host's completion decisions for a single authenticated graph.
+
+    Install only after verifying the graph pin, delegations and history outside
+    the client channel. Share this instance across writers for that graph.
+    Updates are all-or-nothing. Retry a busy update before acknowledging it.
+    This lock does not coordinate different processes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._entries: dict[tuple[SeatBinding, str], Permit] = {}
+
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        """Keep one policy unchanged through commit or rollback without blocking the loop."""
+        if not self._lock.acquire(blocking=False):
+            raise BlockingIOError("completion authority busy")
+        try:
+            yield
+        finally:
+            self._lock.release()
+
+    def install(self, trusted_graph_sha256: str, entries: list[tuple[SeatBinding, Permit]]) -> None:
+        """Replace all decisions from the verified host snapshot, or withdraw all with []."""
+        with self.hold():
+            updated: dict[tuple[SeatBinding, str], Permit] = {}
+            for binding, permit in deepcopy(entries):
+                key = (binding, permit.item)
+                if (
+                    key in updated
+                    or binding.peer.destination.receiver != permit.seat
+                    or permit.graph_sha256 != trusted_graph_sha256
+                ):
+                    raise PermissionError("invalid completion snapshot")
+                _approved(permit)
+                updated[key] = permit
+            self._entries = updated
+
+    def __call__(self, db: sqlite3.Connection, binding: SeatBinding, item: str) -> Permit | None:
+        """Resolve the exact connection and item without exposing mutable host state."""
+        return deepcopy(self._entries.get((binding, item)))
 
 
 def _links(permit: Permit, graph: dict[str, Document]) -> tuple[dict[str, list[str]], list[str]]:

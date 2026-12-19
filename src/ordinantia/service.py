@@ -281,6 +281,9 @@ class WorkService:
             raise ValueError("unsupported work method")
         gate = self._resolve(frame)
         req = _body(frame, f"work.{verb}", self._namespace, gate)
+        return self._write(req)
+
+    def _write(self, req: Request) -> Receipt:
         return self._writer.write(req, self._clock())
 
 
@@ -433,6 +436,13 @@ class ExecutionService(WorkService):
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
         )
+
+    def _write(self, req: Request) -> Receipt:
+        policy = self._completion_policy
+        if req.method == "work.complete" and isinstance(policy, completion.Authority):
+            with policy.hold():
+                return super()._write(req)
+        return super()._write(req)
 
     def _complete(self, db: sqlite3.Connection, req: Request) -> Outcome:
         return completion.complete(db, req, cast(_Forwarded, req).gate, self._completion_policy)

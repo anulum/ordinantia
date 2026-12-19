@@ -2650,9 +2650,68 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 "landed",
             )
             assert len(list(journal.verified_digests(db))) == 32
-            completed = resumed.dispatch(done)
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        store = completion.Authority()
+        trusted = approved_closure.graph_sha256
+        entry = (seats["lander"], replace(approved_closure, fulfils={ref: ("DEF-1",)}))
+        with ExecutionService(
+            "loop",
+            "ABC",
+            monitor,
+            1000,
+            current=seats.get,
+            authorize=lambda *_: True,
+            clock=lambda: clock,
+            build_policy=policy,
+            completion_policy=store,
+        ).running() as guarded:
+            with pytest.raises(PermissionError, match="authority"):
+                guarded.dispatch(done)
+            for entries in ([entry, entry], [(seats["worker-b"], approved_closure)]):
+                with pytest.raises(PermissionError, match="snapshot"):
+                    store.install(trusted, entries)
+            with pytest.raises(PermissionError, match="snapshot"):
+                store.install("0" * 64, [entry])
+            store.install(trusted, [entry])
+            assert store(db, replace(seats["lander"], connection_tag="other"), "ABC-1") is None
+            store.install(trusted, [])
+            with pytest.raises(PermissionError, match="authority"):
+                guarded.dispatch(done)
+            assert len(list(journal.verified_digests(db))) == 32
+            store.install(trusted, [entry])
+            with pytest.raises(PermissionError, match="unapproved"):
+                store.install(trusted, [(entry[0], replace(approved_closure, definitions={}))])
+            attempted: list[BaseException | None] = []
+            with ThreadPoolExecutor(max_workers=1) as updates:
+
+                def trace(sql: str) -> None:
+                    if sql in {"COMMIT", "ROLLBACK"}:
+                        attempted.append(
+                            updates.submit(store.install, trusted, []).exception(timeout=2)
+                        )
+
+                db.set_trace_callback(trace)
+                try:
+                    db.execute(
+                        "CREATE TEMP TRIGGER deny_done BEFORE INSERT ON uwg_idempotency "
+                        "BEGIN SELECT RAISE(ABORT, 'deny completion'); END"
+                    )
+                    with pytest.raises(sqlite3.IntegrityError, match="deny completion"):
+                        guarded.dispatch(done)
+                    db.execute("DROP TRIGGER deny_done")
+                    assert db.execute(
+                        "SELECT state FROM uwg_items WHERE item_id='ABC-1'"
+                    ).fetchone() == ("landed",)
+                    assert len(list(journal.verified_digests(db))) == 32
+                    completed = guarded.dispatch(done)
+                finally:
+                    db.set_trace_callback(None)
+            assert len(attempted) == 2 and all(isinstance(e, BlockingIOError) for e in attempted)
+            store.install(trusted, [])
             assert not completed.replayed and json.loads(completed.response_jcs)["state"] == "done"
-            assert resumed.dispatch(done).replayed
+            assert guarded.dispatch(done).replayed
             assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
                 "done",
             )
