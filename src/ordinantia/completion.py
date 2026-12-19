@@ -14,7 +14,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from threading import Lock
 from typing import cast
@@ -23,6 +23,8 @@ from . import journal, obligations, receipts
 from .jcs import jcs_sha256
 from .journal import Document, Outcome, Request
 from .seats import SeatBinding, SeatGate
+from .validator import dependency_graph
+from .work_graph import Snapshot
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,7 @@ class Authority:
 
     def __init__(self) -> None:
         self._lock = Lock()
+        self._snapshot: Snapshot | None = None
         self._entries: dict[tuple[SeatBinding, str], Permit] = {}
 
     @contextmanager
@@ -94,21 +97,58 @@ class Authority:
     def install(self, trusted_graph_sha256: str, entries: list[tuple[SeatBinding, Permit]]) -> None:
         """Replace all decisions from the verified host snapshot, or withdraw all with []."""
         with self.hold():
-            updated: dict[tuple[SeatBinding, str], Permit] = {}
+            self._replace(trusted_graph_sha256, deepcopy(entries))
+            self._snapshot = None
+
+    def install_signed(
+        self,
+        snapshot: Snapshot,
+        envelope: Document,
+        service_key: Document,
+        entries: list[tuple[SeatBinding, Permit]],
+    ) -> None:
+        """Install decisions only against independently approved published heads.
+
+        The host resolves the current signer, receipt keys and withdrawals.
+        A failed refresh leaves no authority from an earlier publication.
+        """
+        with self.hold():
+            self._entries = {}
+            self._snapshot = None
+            source = deepcopy(snapshot)
+            graph = source.read(envelope, service_key)
+            attached = []
             for binding, permit in deepcopy(entries):
-                key = (binding, permit.item)
                 if (
-                    key in updated
-                    or binding.peer.destination.receiver != permit.seat
-                    or permit.graph_sha256 != trusted_graph_sha256
+                    binding.peer.destination.hub != source.hub
+                    or permit.item not in graph
+                    or graph[permit.item]["definition_sha256"] != permit.definition_sha256
                 ):
-                    raise PermissionError("invalid completion snapshot")
-                _approved(permit)
-                updated[key] = permit
-            self._entries = updated
+                    raise PermissionError("decision outside published graph")
+                attached.append((binding, replace(permit, definitions=graph)))
+            self._replace(source.graph_sha256, attached)
+            self._snapshot = source
+
+    def _replace(
+        self, trusted_graph_sha256: str, entries: list[tuple[SeatBinding, Permit]]
+    ) -> None:
+        updated: dict[tuple[SeatBinding, str], Permit] = {}
+        for binding, permit in entries:
+            key = (binding, permit.item)
+            if (
+                key in updated
+                or binding.peer.destination.receiver != permit.seat
+                or permit.graph_sha256 != trusted_graph_sha256
+            ):
+                raise PermissionError("invalid completion snapshot")
+            _approved(permit)
+            updated[key] = permit
+        self._entries = updated
 
     def __call__(self, db: sqlite3.Connection, binding: SeatBinding, item: str) -> Permit | None:
         """Resolve the exact connection and item without exposing mutable host state."""
+        if self._snapshot is not None:
+            self._snapshot.check_heads()
         return deepcopy(self._entries.get((binding, item)))
 
 
@@ -118,6 +158,8 @@ def _links(permit: Permit, graph: dict[str, Document]) -> tuple[dict[str, list[s
     declared = graph[permit.item].get("children", [])
     if not isinstance(declared, list) or not all(isinstance(key, str) for key in declared):
         raise ValueError("invalid children")
+    # Pipelining allows earlier starts. Final completion still requires done.
+    children.update(dependency_graph(list(graph.values()))[permit.item])
     children.update(declared)
     children.update(permit.children)
     linked: dict[str, list[str]] = {child: [] for child in children}
@@ -142,10 +184,11 @@ def _dependencies(db: sqlite3.Connection, permit: Permit, gate: SeatGate) -> str
     items: list[Document] = [{"id": permit.item, "obligations": refs}]
     for item, fulfilled in sorted(linked.items()):
         row = db.execute(
-            "SELECT definition_sha256 FROM uwg_items WHERE item_id=? AND state='done' "
+            "SELECT definition_sha256 FROM uwg_items WHERE item_id=? AND namespace=? "
+            "AND state='done' "
             "AND NOT EXISTS (SELECT 1 FROM uwg_leases WHERE item_id=uwg_items.item_id) "
             "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=uwg_items.item_id)",
-            (item,),
+            (item, item.partition("-")[0]),
         ).fetchone()
         if row is None or row[0] != pins.get(item):
             raise PermissionError("unfinished dependency or stale definition")

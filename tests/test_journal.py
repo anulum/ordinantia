@@ -1620,7 +1620,18 @@ def test_shared_work_service(tmp_path: Path) -> None:
         )
         ref = "ABC-1/ob-01"
         graph: dict[str, dict[str, object]] = {
-            "ABC-1": {"id": "ABC-1", "obligations": [ref]},
+            "ABC-1": {
+                "id": "ABC-1",
+                "obligations": [ref],
+                "edges": [
+                    {"kind": "depends_on", "target": "EXT-1"},
+                    {"kind": "needs_artifact", "target": "EXT-2"},
+                    {"kind": "constrains_only", "target": "XYZ-1"},
+                ],
+            },
+            "EXT-1": {"id": "EXT-1"},
+            "EXT-2": {"id": "EXT-2"},
+            "EXT-3": {"id": "EXT-3", "edges": [{"kind": "blocks", "target": "ABC-1"}]},
             "ABC-3": {"id": "ABC-3", "parent": "ABC-1"},
             "DEF-1": {"id": "DEF-1", "fulfils": [ref]},
             "XYZ-1": {"id": "XYZ-1", "obligations": ["XYZ-1/ob-01"]},
@@ -2579,6 +2590,17 @@ def test_shared_work_service(tmp_path: Path) -> None:
                     "UPDATE uwg_items SET definition_sha256=? WHERE item_id='ABC-3'",
                     (jcs_sha256(graph["ABC-3"]),),
                 )
+            for dependency in ("EXT-1", "EXT-2", "EXT-3"):
+                with db:
+                    db.execute(
+                        "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                        "VALUES (?, 'EXT', 'landed', ?)",
+                        (dependency, jcs_sha256(graph[dependency])),
+                    )
+                with pytest.raises(PermissionError, match="unfinished"):
+                    resumed.dispatch(done)
+                with db:
+                    db.execute("UPDATE uwg_items SET state='done' WHERE item_id=?", (dependency,))
             closure = replace(approved_closure, definitions={"ABC-1": graph["ABC-1"]})
             with pytest.raises(PermissionError, match="unapproved"):
                 resumed.dispatch(done)

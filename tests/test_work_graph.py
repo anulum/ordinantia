@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — published graph integration
+"""Read real bare Git namespaces under disposable hybrid service signatures."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+from contextlib import closing
+from dataclasses import replace
+from graphlib import CycleError
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+from ordinantia.completion import Authority, Permit
+from ordinantia.crypto import build_key_bundle, sign_hybrid_dsse
+from ordinantia.delivery import Destination, SessionIdentity
+from ordinantia.jcs import jcs_sha256
+from ordinantia.journal import Document
+from ordinantia.seats import SeatBinding
+from ordinantia.work_graph import DOMAIN, Namespace, Snapshot
+
+
+def definition(item: str, **changes: object) -> Document:
+    """Return a schema-valid work item with an independently computed digest."""
+    fixture = Path(__file__).parent / "fixtures/positive/work_item.v1.json"
+    row: Document = json.loads(fixture.read_bytes())
+    del row["definition_sha256"]
+    row.update(id=item, owner_group=item.split("-")[0], edges=[], obligations=[])
+    row.update(changes)
+    return {**row, "definition_sha256": jcs_sha256(row)}
+
+
+def git(path: Path, *args: str, data: bytes = b"") -> str:
+    """Write only to the disposable namespace, ignoring global signing configuration."""
+    return (
+        subprocess.check_output(
+            ["git", *args],
+            cwd=path,
+            input=data,
+            env={
+                "HOME": str(path),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Graph",
+                "GIT_COMMITTER_NAME": "Graph",
+                "GIT_AUTHOR_EMAIL": "graph@example.invalid",
+                "GIT_COMMITTER_EMAIL": "graph@example.invalid",
+            },
+        )
+        .decode()
+        .strip()
+    )
+
+
+def publish(repo: Path, data: bytes, name: str, mode: str = "100644") -> Namespace:
+    """Create a namespace head with one bucket and independent metadata."""
+    repo.mkdir(exist_ok=True)
+    git(repo, "init", "--bare", "-q")
+    blob = git(repo, "hash-object", "-w", "--stdin", data=data)
+    bucket = git(repo, "mktree", data=f"{mode} blob {blob}\t{name}.json\n".encode())
+    items = git(repo, "mktree", data=f"040000 tree {bucket}\t0000\n".encode())
+    tree = git(
+        repo, "mktree", data=f"040000 tree {items}\titems\n100644 blob {blob}\tOWNERS\n".encode()
+    )
+    commit = git(repo, "commit-tree", tree, "-m", "publication")
+    git(repo, "update-ref", "HEAD", commit)
+    return Namespace(repo, commit)
+
+
+def test_signed_publication(tmp_path: Path) -> None:
+    """Scope host decisions to approved heads and revoke them on failed refresh."""
+    ed = Ed25519PrivateKey.generate()
+    pq = MLDSA65PrivateKey.generate()
+    key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
+
+    def sign(source: Snapshot, domain: str = DOMAIN) -> Document:
+        return sign_hybrid_dsse(domain, source.statement(), key, ed, pq)
+
+    def build(first: Document, second: Document) -> Snapshot:
+        heads = {
+            ns: publish(tmp_path / ns, json.dumps(row).encode(), str(row["id"]))
+            for ns, row in (("ABC", first), ("DEF", second))
+        }
+        return Snapshot("loop", heads, jcs_sha256({"ABC-1": first, "DEF-1": second}))
+
+    ref = "ABC-1/ob-01"
+    parent = definition("ABC-1", obligations=[ref])
+    child = definition("DEF-1", parent="ABC-1", fulfils=[ref])
+    source = build(parent, child)
+    proof = sign(source)
+    assert source.read(proof, key) == {"ABC-1": parent, "DEF-1": child}
+    for wrong in (sign(source, "other"), sign(replace(source, hub="other"))):
+        with pytest.raises(PermissionError, match="signature scope"):
+            source.read(wrong, key)
+    with pytest.raises(PermissionError, match="incomplete"):
+        partial = replace(source, namespaces={"ABC": source.namespaces["ABC"]})
+        partial.read(sign(partial), key)
+    peer = SessionIdentity(Destination("loop", "lander"), "lander", "operator")
+    binding = SeatBinding(
+        peer,
+        "tag",
+        "project",
+        "vendor",
+        "model",
+        "host",
+        "a" * 64,
+        ed.public_key().public_bytes_raw(),
+    )
+    permit = Permit(
+        "lander",
+        "ABC-1",
+        str(parent["definition_sha256"]),
+        "local_code",
+        key,
+        (),
+        {},
+        None,
+        {},
+        source.graph_sha256,
+    )
+    store = Authority()
+    with closing(sqlite3.connect(":memory:")) as db:
+        store.install_signed(source, proof, key, [(binding, permit)])
+        active = store(db, binding, "ABC-1")
+        assert active is not None and active.definitions["DEF-1"] == child
+        with pytest.raises(PermissionError, match="outside"):
+            store.install_signed(
+                source, proof, key, [(binding, replace(permit, definition_sha256="0" * 64))]
+            )
+        assert store(db, binding, "ABC-1") is None
+        store.install_signed(source, proof, key, [(binding, permit)])
+        publish(tmp_path / "DEF", b"{}", "DEF-1")
+        with pytest.raises(PermissionError, match="namespace head"):
+            store(db, binding, "ABC-1")
+    for target, error in (("ABC-1", CycleError), ("XYZ-1", PermissionError)):
+        bad = build(
+            parent,
+            definition(
+                "DEF-1",
+                parent="ABC-1",
+                fulfils=[ref],
+                edges=[{"kind": "depends_on", "target": target}],
+            ),
+        )
+        with pytest.raises(error):
+            bad.read(sign(bad), key)
+    for data, mode, reason in (
+        (b'{"id":1,"id":2}', "100644", "duplicate"),
+        (b"{}", "100644", "invalid work"),
+        (b"outside", "120000", "regular"),
+        (json.dumps(child).encode(), "100644", "identity"),
+        (json.dumps({**parent, "title": "changed"}).encode(), "100644", "identity"),
+    ):
+        pin = publish(tmp_path / "ABC", data, "ABC-1", mode)
+        invalid = Snapshot("loop", {"ABC": pin}, source.graph_sha256)
+        with pytest.raises(ValueError, match=reason):
+            invalid.read(sign(invalid), key)
+    invalid = replace(source, namespaces={"invalid": pin})
+    with pytest.raises(ValueError, match="invalid namespace"):
+        invalid.read(sign(invalid), key)
+
+    # A damaged local publication may name a real object of the wrong type.
+    repo = pin.repository
+    blob = git(repo, "hash-object", "-w", "--stdin", data=b"not a tree")
+    broken = git(
+        repo,
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        "--stdin",
+        data=(
+            f"tree {blob}\nauthor Test <x@example.invalid> 1 +0000\n"
+            "committer Test <x@example.invalid> 1 +0000\n\ninvalid tree\n"
+        ).encode(),
+    )
+    for oid, reason in ((blob, "namespace commit"), (broken, "definition tree")):
+        (repo / "HEAD").write_text(oid + "\n")
+        malformed = Snapshot("loop", {"ABC": Namespace(repo, oid)}, source.graph_sha256)
+        with pytest.raises(ValueError, match=reason):
+            malformed.read(sign(malformed), key)
