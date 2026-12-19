@@ -16,6 +16,7 @@ lock. No paths or trust material come from an RPC request.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
@@ -33,6 +34,7 @@ from .obligations import follow_up
 from .schema_validation import validate_instance
 from .validator import dependency_graph
 
+REFUSE_PUSH = b"#!/bin/sh\nexit 1\n"
 DOMAIN = "application/vnd.anulum.ordinantia.work-graph.v1+json"
 
 
@@ -42,6 +44,29 @@ class Namespace:
 
     repository: Path
     commit: str
+
+
+def _check_local(repo: Repo, root: Path) -> None:
+    """Require the local refusal hook without executing repository code."""
+    config = repo.get_config_stack()
+    if any(section[0].lower() == b"remote" for section in config.sections()):
+        raise PermissionError("namespace remote configured")
+    try:
+        config.get(b"core", b"hooksPath")
+    except KeyError:
+        pass
+    else:
+        raise PermissionError("namespace hooks path overridden")
+    hook = root / "hooks" / "pre-push"
+    if (
+        hook.is_symlink()
+        or hook.parent.is_symlink()
+        or not hook.is_file()
+        or not os.access(hook, os.X_OK)
+        or hook.stat().st_size != len(REFUSE_PUSH)
+        or hook.read_bytes() != REFUSE_PUSH
+    ):
+        raise PermissionError("namespace push refusal missing or changed")
 
 
 def _unique(pairs: list[tuple[str, object]]) -> Document:
@@ -112,6 +137,7 @@ class Snapshot:
             with Repo(pin.repository) as repo:
                 if not repo.bare or not valid_oid(pin.commit) or repo.head().decode() != pin.commit:
                     raise PermissionError("unapproved namespace head")
+                _check_local(repo, pin.repository)
 
     def read(self, envelope: Document, service_key: Document) -> dict[str, Document]:
         """Verify the signed snapshot and reconstruct its complete dependency graph."""

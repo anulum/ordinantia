@@ -27,7 +27,7 @@ from ordinantia.delivery import Destination, SessionIdentity
 from ordinantia.jcs import jcs_sha256
 from ordinantia.journal import Document
 from ordinantia.seats import SeatBinding
-from ordinantia.work_graph import DOMAIN, Namespace, Snapshot
+from ordinantia.work_graph import DOMAIN, REFUSE_PUSH, Namespace, Snapshot
 
 
 def definition(item: str, **changes: object) -> Document:
@@ -73,6 +73,9 @@ def publish(repo: Path, data: bytes, name: str, mode: str = "100644") -> Namespa
     )
     commit = git(repo, "commit-tree", tree, "-m", "publication")
     git(repo, "update-ref", "HEAD", commit)
+    hook = repo / "hooks/pre-push"
+    hook.write_bytes(REFUSE_PUSH)
+    hook.chmod(0o700)
     return Namespace(repo, commit)
 
 
@@ -188,3 +191,41 @@ def test_signed_publication(tmp_path: Path) -> None:
         malformed = Snapshot("loop", {"ABC": Namespace(repo, oid)}, source.graph_sha256)
         with pytest.raises(ValueError, match=reason):
             malformed.read(sign(malformed), key)
+
+
+def test_namespace_push_refusal(tmp_path: Path) -> None:
+    """Refuse configuration drift and ensure a real local push transfers no reference."""
+    repo = tmp_path / "work.git"
+    target = tmp_path / "other.git"
+    pin = publish(repo, json.dumps(definition("ABC-1")).encode(), "ABC-1")
+    source = Snapshot("loop", {"ABC": pin}, "0" * 64)
+    source.check_heads()
+    git(tmp_path, "init", "-q", "--bare", str(target))
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, "push", str(target), "HEAD:refs/heads/main")
+    assert not git(target, "for-each-ref")
+    git(repo, "remote", "add", "other", str(target))
+    with pytest.raises(PermissionError, match="remote"):
+        source.check_heads()
+    git(repo, "remote", "remove", "other")
+    git(repo, "config", "core.hooksPath", str(target))
+    with pytest.raises(PermissionError, match="overridden"):
+        source.check_heads()
+    git(repo, "config", "--unset", "core.hooksPath")
+    hook = repo / "hooks/pre-push"
+    hook.chmod(0o600)
+    with pytest.raises(PermissionError, match="push refusal"):
+        source.check_heads()
+    hook.chmod(0o700)
+    hook.write_bytes(REFUSE_PUSH.replace(b"exit 1", b"exit 0"))
+    with pytest.raises(PermissionError, match="push refusal"):
+        source.check_heads()
+    hook.unlink()
+    with pytest.raises(PermissionError, match="push refusal"):
+        source.check_heads()
+    other = tmp_path / "external"
+    other.write_bytes(REFUSE_PUSH)
+    other.chmod(0o700)
+    hook.symlink_to(other)
+    with pytest.raises(PermissionError, match="push refusal"):
+        source.check_heads()
