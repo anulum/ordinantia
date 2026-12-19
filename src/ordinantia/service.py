@@ -15,9 +15,10 @@ listener, trust roots, permissions or installation are provided here.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -227,6 +228,47 @@ class WorkService:
         """Start idle monitoring and stop accepting writes on context exit."""
         with self._writer.running():
             yield self
+
+    async def serve(
+        self,
+        incoming: AsyncIterator[Mapping[str, object]],
+        send: Callable[[dict[str, object]], Awaitable[None]],
+    ) -> None:
+        """Run one authenticated Core session over a host-filtered service stream.
+
+        The host verifies Core, signs outgoing frames and closes the connection
+        on exit. After transport loss build a new writer and retry with the
+        original request key. A reply may have been lost after commit.
+        """
+        with self.running():
+            await send({"type": "service.register", "prefix": "work"})
+            ack = await anext(incoming, None)
+            if not ack or ack.get("type") != "service.registered" or ack.get("prefix") != "work":
+                raise PermissionError("work service registration failed")
+            async for frame in incoming:
+                token = frame.get("token_id")
+                if (
+                    frame.get("type") != "service.forward"
+                    or frame.get("prefix") != "work"
+                    or not isinstance(token, str)
+                    or not re.fullmatch("[0-9a-f]{48}", token)
+                ):
+                    raise PermissionError("invalid Core forward")
+                await send({"type": "service.reply", "token_id": token, "body": self._reply(frame)})
+
+    def _reply(self, frame: Mapping[str, object]) -> dict[str, object]:
+        try:
+            receipt = self.dispatch(frame)
+        except BlockingIOError:
+            return {"status": "busy"}
+        except PermissionError:
+            return {"status": "denied"}
+        except ValueError:
+            return {"status": "invalid"}
+        return {
+            "status": "replay" if receipt.replayed else "fresh",
+            "result": json.loads(receipt.response_jcs),
+        }
 
     def _resolve(self, frame: Mapping[str, object]) -> SeatGate:
         identity = frame.get("identity")

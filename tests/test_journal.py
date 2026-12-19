@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import AsyncIterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1667,16 +1668,20 @@ def test_shared_work_service(tmp_path: Path) -> None:
         for vendor in (" OpenAI ", "codex"):
             with pytest.raises(PermissionError, match="lane"):
                 restricted.check(pinned, vendor)
-        custom = WorkService(
-            "loop",
-            "ABC",
-            monitor,
-            1000,
-            current=seats.get,
-            authorize=lambda binding, req: True,
-            clock=lambda: NOW,
-            claim_exec=claim,
-        )
+
+        def session() -> WorkService:
+            return WorkService(
+                "loop",
+                "ABC",
+                monitor,
+                1000,
+                current=seats.get,
+                authorize=lambda binding, req: True,
+                clock=lambda: NOW,
+                claim_exec=claim,
+            )
+
+        custom = session()
         with pytest.raises(ValueError, match="unsupported"):
             custom.dispatch({"type": "service.forward", "prefix": "work", "method": "start"})
         host = ExecutionService(
@@ -1692,6 +1697,55 @@ def test_shared_work_service(tmp_path: Path) -> None:
         a, b = join("worker-a"), join("worker-b")
         item = {"key": "first", "subject": "ABC-1", "params": {"definition_sha256": pin}}
         call = dict(a, method="claim_exec", body=item)
+        ack: dict[str, object] = {"type": "service.registered", "prefix": "work"}
+        forward = dict(a, token_id="a" * 48)
+        sent: list[dict[str, object]] = []
+
+        async def stream(*frames: dict[str, object]) -> AsyncIterator[dict[str, object]]:
+            for message in frames:
+                yield message
+
+        async def send(message: dict[str, object]) -> None:
+            sent.append(message)
+
+        for messages in (
+            (),
+            (forward,),
+            (dict(ack, prefix="other"),),
+            (ack, dict(forward, type="chat")),
+            (ack, dict(forward, prefix="other")),
+            (ack, a),
+            (ack, dict(forward, token_id="a" * 47)),
+        ):
+            with pytest.raises(PermissionError):
+                await session().serve(stream(*messages), send)
+        service_registration = {"type": "service.register", "prefix": "work"}
+        assert sent == [service_registration] * 7
+
+        async def disconnect(message: dict[str, object]) -> None:
+            if message["type"] == "service.reply":
+                assert cast(dict[str, object], message["body"])["status"] == "fresh"
+                raise ConnectionError
+
+        with pytest.raises(ConnectionError):
+            await custom.serve(stream(ack, forward), disconnect)
+        with pytest.raises(RuntimeError, match="inactive"):
+            custom.dispatch(a)
+        sent.clear()
+        await session().serve(
+            stream(
+                ack,
+                dict(forward, identity=None),
+                dict(forward, method="unknown"),
+                dict(forward, token_id="b" * 48),
+            ),
+            send,
+        )
+        assert sent[:3] == [
+            service_registration,
+            {"type": "service.reply", "token_id": "a" * 48, "body": {"status": "denied"}},
+            {"type": "service.reply", "token_id": "a" * 48, "body": {"status": "invalid"}},
+        ]
         with host.running():
             for frame in (
                 dict(a, prefix="other"),
@@ -1728,7 +1782,15 @@ def test_shared_work_service(tmp_path: Path) -> None:
             with pytest.raises(PermissionError):
                 host.dispatch(a)
             seats["worker-a"] = original
-            assert not host.dispatch(a).replayed
+            replay = host.dispatch(a)
+            assert replay.replayed
+            assert sent[3:] == [
+                {
+                    "type": "service.reply",
+                    "token_id": "b" * 48,
+                    "body": {"status": "replay", "result": json.loads(replay.response_jcs)},
+                }
+            ]
             assert not host.dispatch(b).replayed
             with pytest.raises(PermissionError, match="completion authority"):
                 host.dispatch(
@@ -2678,17 +2740,28 @@ def test_shared_work_service(tmp_path: Path) -> None:
         store = completion.Authority()
         trusted = approved_closure.graph_sha256
         entry = (seats["lander"], replace(approved_closure, fulfils={ref: ("DEF-1",)}))
-        with ExecutionService(
-            "loop",
-            "ABC",
-            monitor,
-            1000,
-            current=seats.get,
-            authorize=lambda *_: True,
-            clock=lambda: clock,
-            build_policy=policy,
-            completion_policy=store,
-        ).running() as guarded:
+
+        def guarded_session() -> ExecutionService:
+            return ExecutionService(
+                "loop",
+                "ABC",
+                monitor,
+                1000,
+                current=seats.get,
+                authorize=lambda *_: True,
+                clock=lambda: clock,
+                build_policy=policy,
+                completion_policy=store,
+            )
+
+        sent.clear()
+        with store.hold():
+            await guarded_session().serve(stream(ack, dict(done, token_id="c" * 48)), send)
+        assert sent == [
+            service_registration,
+            {"type": "service.reply", "token_id": "c" * 48, "body": {"status": "busy"}},
+        ]
+        with guarded_session().running() as guarded:
             with pytest.raises(PermissionError, match="authority"):
                 guarded.dispatch(done)
             for entries in ([entry, entry], [(seats["worker-b"], approved_closure)]):
