@@ -41,7 +41,10 @@ expressions with a direct Boolean calculation after serialisation.
 
 Run `make tlc` on Linux with GNU Make, coreutils, curl and Java 21.
 The target downloads [TLA+ tools 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-over HTTPS. For an offline check, set `TLA2TOOLS_JAR` to a local copy.
+over HTTPS by asset ID `888255022` (build `7c00e6c`). The version label has
+been reused for different builds. For an offline check, set `TLA2TOOLS_JAR`
+to a local copy of that exact asset. If the asset disappears, retain the pin
+until a replacement has been reviewed and checked against the bounded model.
 The target verifies the SHA-256 of the JAR and the configuration before
 starting Java. It copies the configuration byte for byte to a temporary
 file named `UWGExecution.cfg`, the extension TLC expects.
@@ -49,6 +52,9 @@ file named `UWGExecution.cfg`, the extension TLC expects.
 The Python 3.12 correctness job runs this check separately from the Python
 model. TLC checks nine invariants and the property `NoActiveLeaseTakeover`
 for two items, two seats, two vendors, three epochs and two log entries.
+The target also requires a complete search of 7,590 distinct states and
+19,816 transitions. TLC counts the initial state in its 19,817 generated
+states. The Python model report checks the same bounds separately.
 Review any change to those bounds or checks before updating the configuration
 digest in the Makefile. The offline CLI reports only its own model run.
 A successful bounded check gives no authority to activate a live hub.

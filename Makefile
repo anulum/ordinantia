@@ -38,11 +38,15 @@ tlc:
 	else \
 		curl -q --fail --silent --show-error --location --proto '=https' \
 			--max-time 60 --retry 2 --output "$$work/tla2tools.jar" \
-			https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar; \
+			--header 'Accept: application/octet-stream' \
+			https://api.github.com/repos/tlaplus/tlaplus/releases/assets/888255022; \
 	fi; \
 	cd "$$work"; \
-	echo '23fd7a13617b05a86f2ed3de0d86776968fa1f4096bbff2f5db98190728d091d  tla2tools.jar' | sha256sum -c -; \
+	echo 'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  tla2tools.jar' | sha256sum -c -; \
 	echo 'dcbe7bae2cd9e25b8bc9079feb1aea19a9857815d81267e86ca2a5bcc5c08cbe  UWGExecution.cfg' | sha256sum -c -; \
 	timeout 180 java -Xmx1200m -XX:+UseParallelGC -Djava.io.tmpdir="$$PWD" \
 		-Duser.home="$$PWD" -cp tla2tools.jar tlc2.TLC -workers 2 -fp 1 -seed 42 \
-		-config UWGExecution.cfg UWGExecution.tla
+		-config UWGExecution.cfg UWGExecution.tla > tlc.log 2>&1 || { cat tlc.log; exit 1; }; \
+	cat tlc.log; \
+	grep -Fxq '19817 states generated, 7590 distinct states found, 0 states left on queue.' tlc.log || \
+		{ echo 'TLC search differs from the reviewed execution model' >&2; exit 1; }
