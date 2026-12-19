@@ -12,16 +12,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from ordinantia import delivery, journal, leases, publication, seats, work_graph
+from ordinantia import delivery, journal, publication, seats, service_store, work_graph
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.plan_admission import PlanPolicy
 from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget
@@ -289,9 +288,7 @@ def exercise(
                     frame("publish_changeset", "bad", {"changeset_sha256": active.approved_sha256})
                 )
 
-    with closing(sqlite3.connect(path / "journal.db")) as db:
-        leases.configure(db)
-        db.executescript(leases.SCHEMA + journal.SCHEMA + seats.SCHEMA + publication.SCHEMA)
+    with service_store.open_journal(path / "journal.db", provision=True) as db:
         with db:
             for key in rows:
                 db.execute(
