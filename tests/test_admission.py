@@ -124,7 +124,7 @@ class Pilot:
             self.reviewer.sign(REVIEW_TYPE, binding_payload(self.decision)),
         )
 
-    def certificate(self, subject: Signer) -> Record:
+    def certificate(self, subject: Signer, *, scope: str | None = None) -> Record:
         """Issue a scoped certificate for the pilot recipient or reviewer."""
         return self.root.sign(
             DELEGATION_PAYLOAD_TYPE,
@@ -134,7 +134,7 @@ class Pilot:
                 subject_stem=subject.stem,
                 subject_key_bundle=subject.bundle,
                 allowed_roles=[subject.bundle["role"]],
-                delegation_scope=self.name,
+                delegation_scope=self.name if scope is None else scope,
                 epoch=1,
                 not_before_utc=self.at(-300),
                 not_after_utc=self.at(1800),

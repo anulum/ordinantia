@@ -20,7 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from ordinantia import delivery, journal, publication, seats, service_store, work_graph
+from ordinantia import (
+    delivery,
+    journal,
+    publication,
+    publication_host,
+    seats,
+    service_store,
+    work_graph,
+)
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.plan_admission import PlanPolicy
 from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget
@@ -192,10 +200,23 @@ def exercise(
                 ),
             )
 
+        assigned = Signer("committer_seat")
+        pins = publication_host.Assignment(
+            "ABC", manager, assigned.stem, policy, source, service.stem
+        )
+        statement = pins.statement(binding, approved.approved_sha256)
+        proof = publication_host.Approval(
+            assigned.sign(publication_host.DOMAIN, statement),
+            [pilot.certificate(assigned, scope=manager)],
+            [pilot.certificate(service)],
+        )
+        registry = publication_host.PublicationHost()
+        authority = registry.authority()
         params = {"changeset_sha256": approved.approved_sha256}
         request = frame("publish_changeset", "publish", params)
         with (
             host(None).running() as disabled,
+            host(authority).running() as controlled,
             host(publication.Authority(guard, resolve)).running() as live,
         ):
             with pytest.raises(PermissionError, match="authority"):
@@ -255,7 +276,73 @@ def exercise(
             assert not db.execute("SELECT * FROM uwg_publications").fetchall()
             assert len(list(journal.verified_digests(db))) == 1
             now += timedelta(seconds=2)
-            result = live.dispatch(request)
+            with pytest.raises(PermissionError, match="unknown publication"):
+                controlled.dispatch(request)
+            registry.install(pins, binding, approved, proof)
+            with registry.hold():
+                with pytest.raises(BlockingIOError):
+                    registry.withdraw()
+                assert authority.resolve(replace(binding), approved.approved_sha256) is None
+                assert authority.resolve(binding, "0" * 64) is None
+                detached = authority.resolve(binding, approved.approved_sha256)
+                assert detached is not None
+                detached.changeset.clear()
+            registry.withdraw()
+            with pytest.raises(PermissionError, match="unknown publication"):
+                controlled.dispatch(request)
+            for signer, scope in ((assigned, manager), (service, pilot.name)):
+                revoked = pilot.revocations(
+                    entries=(
+                        dict(
+                            revoked_stem=signer.stem,
+                            revoked_scope=scope,
+                            reason="withdrawn",
+                            effective_at_utc=pilot.at(15),
+                        ),
+                    )
+                )
+                rotated = replace(policy, revocations=revoked)
+                with pytest.raises(ValueError, match="withdrawal within host decision"):
+                    registry.install(
+                        replace(pins, policy=rotated),
+                        binding,
+                        replace(approved, policy=rotated),
+                        proof,
+                    )
+            for invalid in (
+                replace(pins, manager="ABC/other"),
+                replace(pins, manager_stem="f" * 64),
+                replace(pins, service_stem="e" * 64),
+                replace(pins, policy=replace(policy, findings_sha256="a" * 64)),
+            ):
+                with pytest.raises(PermissionError):
+                    registry.install(invalid, binding, approved, proof)
+            with pytest.raises(ValueError):
+                registry.install(
+                    pins,
+                    binding,
+                    approved,
+                    replace(proof, manager_chain=[pilot.certificate(assigned)]),
+                )
+            with pytest.raises(PermissionError, match="signature"):
+                registry.install(pins, replace(binding, connection_tag="moved"), approved, proof)
+            registry.install(pins, binding, approved, proof)
+            with pytest.raises(PermissionError, match="signature"):
+                registry.install(
+                    pins,
+                    binding,
+                    approved,
+                    replace(proof, envelope=assigned.sign("other", statement)),
+                )
+            with pytest.raises(PermissionError, match="unknown publication"):
+                controlled.dispatch(request)
+            registry.install(pins, binding, approved, proof)
+            isolated = authority.resolve(binding, approved.approved_sha256)
+            assert isolated is not None
+            isolated.changeset.clear()
+            result = controlled.dispatch(request)
+            registry.withdraw()
+            assert controlled.dispatch(request).replayed
             assert not result.replayed and not held
             assert json.loads(result.response_jcs)["definition_sha256s"] == {
                 k: v["definition_sha256"] for k, v in rows.items()
