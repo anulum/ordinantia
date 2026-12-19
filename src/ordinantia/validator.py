@@ -676,6 +676,32 @@ def _validate_legacy_chain(events: list[dict[str, object]]) -> None:
         last = seq
 
 
+def _approval_sets(
+    cs: dict[str, object], findings: list[ValidationFinding]
+) -> tuple[set[str], set[str]]:
+    """Read structured v1 approvals and the older offline summary representation."""
+    from ordinantia.schema_validation import validate_instance
+
+    if cs.get("schema_version") == "plan_changeset.v1":
+        if not validate_instance("plan_changeset.v1", cs):
+            records = cast(list[dict[str, str]], cs["approvals"])
+            return {row["namespace"] for row in records}, set(
+                cast(list[str], cs["pending_requests"])
+            )
+    else:
+        names, pending = cs.get("approvals", []), cs.get("pending_namespaces", [])
+        if (
+            isinstance(names, list)
+            and isinstance(pending, list)
+            and all(isinstance(value, str) for value in names + pending)
+        ):
+            return set(names), set(pending)
+    findings.append(
+        ValidationFinding("VAL-22", str(cs.get("changeset_id", "")), "invalid approval records")
+    )
+    return set(), set()
+
+
 def validate_work_bundle(
     bundle: dict[str, object],
     *,
@@ -747,8 +773,7 @@ def validate_work_bundle(
     # VAL-22: Change-set publication approvals + optimistic concurrency + RIGOR admission
     for cs in cast(list[dict[str, object]], bundle.get("changesets", [])):
         cs_id = str(cs.get("changeset_id", ""))
-        approvals = set(cast(list[str], cs.get("approvals", [])))
-        pending = set(cast(list[str], cs.get("pending_namespaces", [])))
+        approvals, pending = _approval_sets(cs, findings)
         for ns in cast(list[str], cs.get("namespaces", [])):
             if ns not in approvals and ns not in pending:
                 findings.append(

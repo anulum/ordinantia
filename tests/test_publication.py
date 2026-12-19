@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — draft publication integration tests
+"""Exercise service publication with real draft rows, signatures and Git objects."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from ordinantia import delivery, journal, leases, publication, seats, work_graph
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.plan_admission import PlanPolicy
+from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget
+from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+from tests.test_admission import Pilot, Record, Signer, plan_statement, signed_plan
+from tests.test_work_graph import definition, git
+
+
+def snapshot(path: Path, rows: dict[str, Record]) -> work_graph.Snapshot:
+    """Commit the full namespace to a local-only repository."""
+    path.mkdir(exist_ok=True)
+    git(path, "init", "--bare", "-q")
+    entries = []
+    for name, row in sorted(rows.items()):
+        oid = git(path, "hash-object", "-w", "--stdin", data=canonicalise_jcs(row).encode())
+        entries.append(f"100644 blob {oid}\t{name}.json\n")
+    bucket = git(path, "mktree", data="".join(entries).encode())
+    items = git(path, "mktree", data=f"040000 tree {bucket}\t0000\n".encode())
+    tree = git(path, "mktree", data=f"040000 tree {items}\titems\n".encode())
+    head = git(path, "commit-tree", tree, "-m", "candidate")
+    git(path, "update-ref", "HEAD", head)
+    hook = path / "hooks/pre-push"
+    hook.write_bytes(work_graph.REFUSE_PUSH)
+    hook.chmod(0o700)
+    return work_graph.Snapshot("loop", {"ABC": work_graph.Namespace(path, head)}, jcs_sha256(rows))
+
+
+def issue(pilot: Pilot, gate: Signer, cs: Record) -> bytes:
+    """Use the independent test issuer for package-only tests."""
+    return canonicalise_jcs(
+        signed_plan(gate, canonicalise_jcs(plan_statement(pilot, gate, cs)).encode())
+    ).encode()
+
+
+def exercise(
+    path: Path, issuer: Callable[[Pilot, Signer, Record], bytes], rigor_version: str = "0.1.0+test"
+) -> None:
+    """Accept a real issuer for cross-project replay without a runtime dependency."""
+    pilot = Pilot(path)
+    gate, service = Signer("rigor_gate"), Signer("uwg_service")
+    policy = PlanPolicy(
+        pilot.proof.root,
+        pilot.proof.revocations,
+        pilot.decision.anchor,
+        {"ABC": pilot.name},
+        "a" * 64,
+        {"pack": "d" * 64},
+        rigor_version,
+        jcs_sha256([]),
+    )
+    now = policy.anchor.datetime_utc
+    rows = {
+        name: definition(
+            name,
+            legacy_ids=[],
+            participants=[],
+            shards=[],
+            effective_profile_lock_sha256=policy.profile_sha256,
+        )
+        for name in ("ABC-1", "ABC-2")
+    }
+    source = snapshot(path / "work.git", rows)
+    manager = "ABC/manager"
+    cs: Record = dict(
+        schema_version="plan_changeset.v1",
+        changeset_id="cs-019a2f00-1111-7222-8333-444455556666",
+        template_id="feature_programme",
+        template_version="1.0.0",
+        namespaces=["ABC"],
+        effective_profile_lock_sha256=policy.profile_sha256,
+        approvals=[dict(namespace="ABC", approver_seat=manager, approved_at_utc=pilot.at(-20))],
+        pending_requests=[],
+        base_definitions={key: "b" * 64 for key in rows},
+        patches=[dict(op="replace", path="/items/" + key, value=row) for key, row in rows.items()],
+        plan_admission_attestation_sha256=None,
+    )
+
+    def approve(**changes: object) -> publication.Publication:
+        candidate = {**cs, **changes}
+        raw = issuer(pilot, gate, candidate)
+        candidate["plan_admission_attestation_sha256"] = hashlib.sha256(raw).hexdigest()
+        return publication.Publication(
+            candidate,
+            jcs_sha256(candidate),
+            manager,
+            raw,
+            policy,
+            [pilot.certificate(gate)],
+            source,
+            service.sign(work_graph.DOMAIN, source.statement()),
+            service.bundle,
+        )
+
+    approved = approve()
+    active: publication.Publication | None = approved
+    held = False
+
+    @contextmanager
+    def guard() -> Iterator[None]:
+        nonlocal held
+        assert not held
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    peer = delivery.SessionIdentity(
+        delivery.Destination("loop", pilot.name), "operator-id", "operator"
+    )
+    binding = seats.SeatBinding(
+        peer,
+        "connection",
+        "project",
+        "vendor",
+        "model",
+        "host",
+        "a" * 64,
+        pilot.seat.ed.public_key().public_bytes_raw(),
+    )
+
+    def resolve(seat: seats.SeatBinding, digest: str) -> publication.Publication | None:
+        assert seat is binding and held and db.in_transaction
+        return active
+
+    def frame(method: str, key: str, params: Record, subject: str = "ABC-1") -> Record:
+        body: Record = {"key": key, "params": params}
+        if method != "register_seat":
+            body["subject"] = subject
+        return dict(
+            type="service.forward",
+            prefix="work",
+            method=method,
+            body=body,
+            connection_tag=binding.connection_tag,
+            identity=dict(bound_name=pilot.name, key_source="bundle", pinned_key_id="operator-id"),
+        )
+
+    async def run() -> None:
+        nonlocal active, now, source
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: Capacity(1, 1, 100, 0),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+
+        def host(auth: publication.Authority | None) -> ExecutionService:
+            return ExecutionService(
+                "loop",
+                "ABC",
+                monitor,
+                1000,
+                current=lambda _: binding,
+                authorize=lambda *_: True,
+                clock=lambda: now,
+                publication_policy=auth,
+                build_policy=lambda _, seat, name: BuildPermit(
+                    pilot.name,
+                    name,
+                    str(rows[name]["definition_sha256"]),
+                    "standard",
+                    1,
+                    now + timedelta(minutes=10),
+                    (ResourceBudget(32, 4, 24, 0, 8),),
+                ),
+            )
+
+        params = {"changeset_sha256": approved.approved_sha256}
+        request = frame("publish_changeset", "publish", params)
+        with (
+            host(None).running() as disabled,
+            host(publication.Authority(guard, resolve)).running() as live,
+        ):
+            with pytest.raises(PermissionError, match="authority"):
+                disabled.dispatch(request)
+            reg = journal.Request(
+                pilot.name,
+                "reg",
+                "ABC",
+                journal.seat_subject("ABC", pilot.name),
+                "work.register_seat",
+                {},
+            )
+            start, end = pilot.at(-30), pilot.at(300)
+            stmt = binding.statement(start, end, seats.registration_scope(reg))
+            sig = pilot.seat.ed.sign(canonicalise_jcs(stmt).encode()).hex()
+            live.dispatch(
+                frame("register_seat", "reg", dict(issued=start, expires=end, signature=sig))
+            )
+            with pytest.raises(ValueError, match="transaction"):
+                publication.publish(
+                    db, reg, binding, publication.Authority(guard, resolve), lambda: now
+                )
+            for bad in ({}, dict(params, manager=manager)):
+                with pytest.raises(ValueError):
+                    live.dispatch(frame("publish_changeset", "publish", bad))
+            for active in (
+                None,
+                replace(approved, approved_sha256="0" * 64),
+                replace(approved, attestation=approved.attestation + b" "),
+                replace(approved, manager="ABC/other"),
+                approve(pending_requests=["ABC"]),
+                approve(patches=cs["patches"][:1]),
+                approve(patches=cs["patches"] * 2),
+            ):
+                with pytest.raises((PermissionError, ValueError)):
+                    live.dispatch(
+                        frame(
+                            "publish_changeset",
+                            "publish",
+                            {"changeset_sha256": active.approved_sha256 if active else "0" * 64},
+                        )
+                    )
+            active = approved
+            with pytest.raises(PermissionError, match="inventory"):
+                live.dispatch(frame("publish_changeset", "publish", params, "ABC-2"))
+            with pytest.raises(PermissionError, match="stale"):
+                live.dispatch(request)
+            assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
+                "draft",
+            )
+            with db:
+                db.execute("UPDATE uwg_items SET definition_sha256=?", ("b" * 64,))
+            now += timedelta(seconds=65)
+            with pytest.raises(PermissionError, match="window"):
+                live.dispatch(request)
+            now = policy.anchor.datetime_utc
+            assert not db.execute("SELECT * FROM uwg_publications").fetchall()
+            assert len(list(journal.verified_digests(db))) == 1
+            now += timedelta(seconds=2)
+            result = live.dispatch(request)
+            assert not result.replayed and not held
+            assert json.loads(result.response_jcs)["definition_sha256s"] == {
+                k: v["definition_sha256"] for k, v in rows.items()
+            }
+            active = None
+            assert live.dispatch(request).replayed
+            active = approved
+            with pytest.raises(PermissionError, match="already"):
+                live.dispatch(frame("publish_changeset", "different", params))
+            assert len(list(journal.verified_digests(db))) == 2
+            assert db.execute("SELECT count(*) FROM uwg_items WHERE state='ready'").fetchone() == (
+                2,
+            )
+            live.dispatch(
+                frame(
+                    "claim_exec", "claim", {"definition_sha256": rows["ABC-1"]["definition_sha256"]}
+                )
+            )
+            assert len(list(journal.verified_digests(db))) == 3
+            broken = {
+                **rows,
+                "ABC-1": definition(
+                    "ABC-1", participants=[], shards=[], kind="container", claimable=True
+                ),
+            }
+            source = snapshot(path / "work.git", broken)
+            active = approve()
+            with pytest.raises(PermissionError, match="invalid publication graph"):
+                live.dispatch(
+                    frame("publish_changeset", "bad", {"changeset_sha256": active.approved_sha256})
+                )
+
+    with closing(sqlite3.connect(path / "journal.db")) as db:
+        leases.configure(db)
+        db.executescript(leases.SCHEMA + journal.SCHEMA + seats.SCHEMA + publication.SCHEMA)
+        with db:
+            for key in rows:
+                db.execute(
+                    "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                    "VALUES (?,'ABC','draft',?)",
+                    (key, ("b" if key == "ABC-1" else "c") * 64),
+                )
+        asyncio.run(run())
+
+
+def test_publication(tmp_path: Path) -> None:
+    """Exercise verified batch admission through claim and rollback."""
+    exercise(tmp_path, issue)
+
+
+def test_structured_plan_validation() -> None:
+    """Scan v1 approvals and pending requests without treating a record as a set key."""
+    from ordinantia.validator import validate_work_bundle
+
+    plan = json.loads(
+        (Path(__file__).parent / "fixtures/positive/plan_changeset.v1.json").read_bytes()
+    )
+    assert not validate_work_bundle({"changesets": [plan]})
+    changes: Record
+    for changes in ({"pending_requests": []}, {"approvals": [{}]}, {"schema_version": "unknown"}):
+        findings = validate_work_bundle({"changesets": [{**plan, **changes}]})
+        assert findings and all(f.rule == "VAL-22" for f in findings)

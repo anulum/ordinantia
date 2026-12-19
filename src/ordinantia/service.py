@@ -25,7 +25,17 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
-from . import blind, completion, landing, leases, maintenance, receipts, submission, verification
+from . import (
+    blind,
+    completion,
+    landing,
+    leases,
+    maintenance,
+    publication,
+    receipts,
+    submission,
+    verification,
+)
 from .conformance import release_object
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
@@ -418,7 +428,9 @@ class ExecutionService(WorkService):
         landing_policy: landing.Policy | None = None,
         local_landing: receipts.Resolver | None = None,
         completion_policy: completion.Policy | None = None,
+        publication_policy: publication.Authority | None = None,
     ) -> None:
+        self._publication_policy = publication_policy
         self._completion_policy = completion_policy
         self._local_landing = local_landing
         self._landing_policy = landing_policy
@@ -444,6 +456,7 @@ class ExecutionService(WorkService):
     def _routes(self, claim: Handler) -> dict[str, Handler]:
         return {
             **super()._routes(claim),
+            publication.METHOD: self._publish,
             "work.start": self._start,
             "work.yield": self._yield_work,
             "work.preempt": self._yield_work,
@@ -545,11 +558,25 @@ class ExecutionService(WorkService):
         )
 
     def _write(self, req: Request) -> Receipt:
+        if req.method == publication.METHOD:
+            if self._publication_policy is None:
+                raise PermissionError("publication authority required")
+            with self._publication_policy.hold():
+                return super()._write(req)
         policy = self._completion_policy
         if req.method == "work.complete" and isinstance(policy, completion.Authority):
             with policy.hold():
                 return super()._write(req)
         return super()._write(req)
+
+    def _publish(self, db: sqlite3.Connection, req: Request) -> Outcome:
+        return publication.publish(
+            db,
+            req,
+            cast(_Forwarded, req).gate.binding,
+            cast(publication.Authority, self._publication_policy),
+            self._clock,
+        )
 
     def _complete(self, db: sqlite3.Connection, req: Request) -> Outcome:
         return completion.complete(db, req, cast(_Forwarded, req).gate, self._completion_policy)

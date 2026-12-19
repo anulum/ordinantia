@@ -19,6 +19,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import cast
 
 from cryptography.exceptions import InvalidSignature
@@ -151,6 +152,13 @@ def verify_plan_attestation(
     changeset: Document, envelope_bytes: bytes, *, policy: PlanPolicy, chain: Sequence[Document]
 ) -> str:
     """Return the verified envelope digest. Call under the host policy snapshot lock."""
+    return verify_plan_window(changeset, envelope_bytes, policy=policy, chain=chain)[0]
+
+
+def verify_plan_window(
+    changeset: Document, envelope_bytes: bytes, *, policy: PlanPolicy, chain: Sequence[Document]
+) -> tuple[str, datetime]:
+    """Bind the digest to its verified exclusive expiry for a final transactional check."""
     try:
         return _verify(changeset, envelope_bytes, policy, tuple(chain))
     except (ValueError, RecursionError) as exc:
@@ -159,7 +167,7 @@ def verify_plan_attestation(
 
 def _verify(
     changeset: Document, envelope_bytes: bytes, policy: PlanPolicy, chain: Sequence[Document]
-) -> str:
+) -> tuple[str, datetime]:
     digest = hashlib.sha256(envelope_bytes).hexdigest()
     if digest != changeset.get("plan_admission_attestation_sha256") or validate_instance(
         "plan_changeset.v1", changeset
@@ -179,4 +187,4 @@ def _verify(
     payload = _verify_signatures(_canonical(envelope_bytes), gate)
     expires = _check_statement(policy, changeset, payload, compute_key_stem(gate), namespaces)
     verify_window(policy.root, policy.revocations, chain, policy.anchor, expires)
-    return digest
+    return digest, parse_utc_timestamp(expires)

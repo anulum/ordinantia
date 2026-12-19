@@ -802,28 +802,8 @@ def test_release_nesting_is_bounded_before_decoding() -> None:
     assert isinstance(text, str) and text.endswith('"[')
 
 
-def test_plan_attestation(tmp_path: Path) -> None:
-    """Require a distinct R1 proof, both signatures and all namespace delegations."""
-    from ordinantia.jcs import canonicalise_jcs
-    from ordinantia.plan_admission import PlanPolicy, verify_plan_attestation
-
-    pilot = Pilot(tmp_path)
-    gate = Signer("rigor_gate")
-    chain = [pilot.certificate(gate)]
-    policy = PlanPolicy(
-        pilot.proof.root,
-        pilot.proof.revocations,
-        pilot.decision.anchor,
-        {"AGENTIC": pilot.name, "FOUNDRY": pilot.name},
-        "a" * 64,
-        {"pack": "d" * 64},
-        "0.1.0+test",
-        jcs_sha256([]),
-    )
-    cs = json.loads(
-        (Path(__file__).parent / "fixtures/positive/plan_changeset.v1.json").read_bytes()
-    )
-    cs["namespaces"].reverse()
+def plan_statement(pilot: Pilot, gate: Signer, cs: Record) -> Record:
+    """Build the independent test issuer's statement for one plan."""
     pin = "plan_admission_attestation_sha256"
     digest = jcs_sha256({**cs, pin: None})
     predicate = dict(
@@ -848,29 +828,61 @@ def test_plan_attestation(tmp_path: Path) -> None:
         predicate=predicate,
     )
 
+    return statement
+
+
+def signed_plan(gate: Signer, payload: bytes) -> Record:
+    """Issue test evidence with both temporary gate keys."""
+    pae = b"DSSEv1 28 application/vnd.in-toto+json " + str(len(payload)).encode() + b" " + payload
+    msg = (
+        b"RIGOR-FOUNDRY-ED25519\x00v1\x00\x00\x1frigor-foundry.plan-admission.v1"
+        + hashlib.sha256(pae).digest()
+    )
+    assert len(msg) == 90
+    return dict(
+        payloadType="application/vnd.in-toto+json",
+        payload=base64.b64encode(payload).decode(),
+        signatures=[
+            dict(keyid=gate.stem + ":" + alg, sig=base64.b64encode(sig).decode())
+            for alg, sig in (
+                ("ed25519", gate.ed.sign(msg)),
+                ("ml-dsa-65", gate.pq.sign(msg, context=b"gotm.hybrid-dsse.v1")),
+            )
+        ],
+    )
+
+
+def test_plan_attestation(tmp_path: Path) -> None:
+    """Require a distinct R1 proof, both signatures and all namespace delegations."""
+    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.plan_admission import PlanPolicy, verify_plan_attestation
+
+    pilot = Pilot(tmp_path)
+    gate = Signer("rigor_gate")
+    chain = [pilot.certificate(gate)]
+    policy = PlanPolicy(
+        pilot.proof.root,
+        pilot.proof.revocations,
+        pilot.decision.anchor,
+        {"AGENTIC": pilot.name, "FOUNDRY": pilot.name},
+        "a" * 64,
+        {"pack": "d" * 64},
+        "0.1.0+test",
+        jcs_sha256([]),
+    )
+    cs = json.loads(
+        (Path(__file__).parent / "fixtures/positive/plan_changeset.v1.json").read_bytes()
+    )
+    cs["namespaces"].reverse()
+    pin = "plan_admission_attestation_sha256"
+    statement = plan_statement(pilot, gate, cs)
+    predicate = statement["predicate"]
+
     def encode(obj: object) -> bytes:
         return canonicalise_jcs(obj).encode()
 
     def signed(payload: bytes) -> Record:
-        pae = (
-            b"DSSEv1 28 application/vnd.in-toto+json " + str(len(payload)).encode() + b" " + payload
-        )
-        msg = (
-            b"RIGOR-FOUNDRY-ED25519\x00v1\x00\x00\x1frigor-foundry.plan-admission.v1"
-            + hashlib.sha256(pae).digest()
-        )
-        assert len(msg) == 90
-        return dict(
-            payloadType="application/vnd.in-toto+json",
-            payload=base64.b64encode(payload).decode(),
-            signatures=[
-                dict(keyid=gate.stem + ":" + alg, sig=base64.b64encode(sig).decode())
-                for alg, sig in (
-                    ("ed25519", gate.ed.sign(msg)),
-                    ("ml-dsa-65", gate.pq.sign(msg, context=b"gotm.hybrid-dsse.v1")),
-                )
-            ],
-        )
+        return signed_plan(gate, payload)
 
     envelope = signed(encode(statement))
     raw = encode(envelope)
