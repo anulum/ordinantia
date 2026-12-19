@@ -1731,6 +1731,53 @@ def test_shared_work_service(tmp_path: Path) -> None:
             await custom.serve(stream(ack, forward), disconnect)
         with pytest.raises(RuntimeError, match="inactive"):
             custom.dispatch(a)
+        ready = asyncio.Event()
+        closed = 0
+
+        async def close() -> None:
+            nonlocal closed
+            assert not ready.is_set()
+            closed += 1
+
+        async def connection(*messages: str | bytes, hub: str = "loop") -> None:
+            pending = iter(messages)
+
+            async def receive() -> str | bytes:
+                value = next(pending, None)
+                if value is None:
+                    assert ready.is_set()
+                    raise EOFError
+                return value
+
+            await session().serve_connection(
+                authenticated_hub=hub, receive=receive, send_signed=send, close=close, ready=ready
+            )
+
+        sent.clear()
+        with pytest.raises(PermissionError):
+            await connection(hub="foreign")
+        ready.set()
+        with pytest.raises(PermissionError):
+            await connection()
+        assert not sent
+        for raw in (b"{}", "{}", '{"type":"chat","type":"service.registered"}'):
+            with pytest.raises(ValueError):
+                await connection(raw)
+        with pytest.raises(PermissionError):
+            await connection(json.dumps(dict(ack, sender="worker-a")))
+        with pytest.raises(PermissionError):
+            await connection(json.dumps(ack), json.dumps(dict(forward, sender="worker-a")))
+        assert sent == [service_registration] * 5
+        sent.clear()
+        with pytest.raises(EOFError):
+            await connection(
+                json.dumps(ack),
+                json.dumps({"type": "chat", "payload": forward}),
+                json.dumps(forward),
+            )
+        assert closed == 8 and not ready.is_set()
+        assert sent[0] == service_registration and len(sent) == 2
+        assert cast(dict[str, object], sent[1]["body"])["status"] == "replay"
         sent.clear()
         await session().serve(
             stream(

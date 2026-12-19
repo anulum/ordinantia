@@ -15,6 +15,7 @@ listener, trust roots, permissions or installation are provided here.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -25,6 +26,7 @@ from datetime import UTC, datetime
 from typing import Self, cast
 
 from . import blind, completion, landing, leases, maintenance, receipts, submission, verification
+from .conformance import release_object
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
 from .seats import SeatBinding, SeatGate
@@ -190,6 +192,19 @@ class Preemption:
 type BuildPolicy = Callable[[sqlite3.Connection, SeatBinding, str], BuildPermit | None]
 
 
+async def _next_service(receive: Callable[[], Awaitable[str | bytes]]) -> dict[str, object]:
+    while True:
+        raw = await receive()
+        if not isinstance(raw, str):
+            raise ValueError("Core text frame required")
+        message = release_object(raw.encode())
+        kind = message.get("type")
+        if not isinstance(kind, str):
+            raise ValueError("missing Core frame type")
+        if kind.startswith("service."):
+            return message
+
+
 class WorkService:
     """Share one journal across authorized seats on the same hub and namespace."""
 
@@ -228,6 +243,56 @@ class WorkService:
         """Start idle monitoring and stop accepting writes on context exit."""
         with self._writer.running():
             yield self
+
+    async def serve_connection(
+        self,
+        *,
+        authenticated_hub: str,
+        receive: Callable[[], Awaitable[str | bytes]],
+        send_signed: Callable[[dict[str, object]], Awaitable[None]],
+        close: Callable[[], Awaitable[None]],
+        ready: asyncio.Event,
+    ) -> None:
+        """Own a dedicated operator connection after the host authenticates Core.
+
+        Pass the peer hub ID verified by the host and the same socket's receive,
+        session-signing send and close operations. The socket must bound message
+        size and raise on EOF. Use a fresh readiness event for each connection.
+        Only direct Core RPC frames enter the journal. Never unwrap chat payloads.
+        """
+
+        async def frames() -> AsyncIterator[dict[str, object]]:
+            async with asyncio.timeout(5):
+                ack = await _next_service(receive)
+            if ack.keys() != {"type", "prefix"}:
+                raise PermissionError("unexpected registration envelope")
+            yield ack
+            ready.set()
+            while True:
+                frame = await _next_service(receive)
+                if frame.keys() != {
+                    "type",
+                    "prefix",
+                    "method",
+                    "identity",
+                    "connection_tag",
+                    "body",
+                    "token_id",
+                }:
+                    raise PermissionError("unexpected service envelope")
+                yield frame
+
+        async def send(message: dict[str, object]) -> None:
+            async with asyncio.timeout(5):
+                await send_signed(message)
+
+        try:
+            if not authenticated_hub or authenticated_hub != self._hub or ready.is_set():
+                raise PermissionError("invalid Core connection")
+            await self.serve(frames(), send)
+        finally:
+            ready.clear()
+            await close()
 
     async def serve(
         self,
