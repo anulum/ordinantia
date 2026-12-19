@@ -105,6 +105,19 @@ def _check_reference(db: sqlite3.Connection, mark: Watermark) -> None:
         raise ValueError("acknowledgement does not match journal")
 
 
+def audit_positions(db: sqlite3.Connection) -> None:
+    """Reconcile every saved event and board position against the startup snapshot."""
+    routes = db.execute(
+        "SELECT DISTINCT hub,receiver,NULL FROM uwg_delivery_v2 "
+        "UNION ALL SELECT hub,receiver,namespace FROM uwg_board_delivery"
+    )
+    for hub, receiver, namespace in routes:
+        event, board = _positions(db, Destination(hub, receiver), namespace)
+        for mark in (event, board):
+            if mark is not None:
+                _check_reference(db, mark)
+
+
 def record_ack(
     db: sqlite3.Connection,
     topic: Topic,

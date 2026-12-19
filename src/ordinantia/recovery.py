@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from .crypto import merkle_leaf_hash, merkle_node_hash
 from .jcs import jcs_sha256
-from .journal import verified_digests
+from .journal import audit, verified_digests
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,34 @@ def _verify(
 ) -> Rehearsal:
     intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
     _require_committed(db)
+    return _scan(db, intervals, observe)
+
+
+def verify_restart(
+    db: sqlite3.Connection,
+    checkpoints: tuple[Checkpoint, ...],
+    expected_manifest_sha256: str | None,
+) -> None:
+    """Check the service's locked startup snapshot before accepting a writer.
+
+    A supplied external pin requires the complete ordered rehearsal manifest.
+    Without one, only internal consistency can be established.
+    """
+    if not db.in_transaction:
+        raise ValueError("restart requires the service startup transaction")
+    if expected_manifest_sha256 is None:
+        if checkpoints:
+            raise ValueError("missing recovery manifest pin")
+        audit(db)
+    else:
+        _scan(db, _checked_intervals(checkpoints, expected_manifest_sha256), None)
+
+
+def _scan(
+    db: sqlite3.Connection,
+    intervals: tuple[Checkpoint, ...],
+    observe: Callable[[int, str], None] | None,
+) -> Rehearsal:
     pending = iter(intervals)
     current = next(pending)
     tips: dict[str, str] = {}
