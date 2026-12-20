@@ -763,10 +763,16 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
         cp = capture_dry_run(db)
         mark = Watermark(1, audit(db)["ABC"])
         payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
-        db.create_function("slow_receipt", 0, lambda: sleep(0.25))
+        inserted: list[tuple[str, int, str]] = []
+
+        def slow_receipt(name: str, sequence: int, digest: str) -> None:
+            inserted.append((name, sequence, digest))
+            sleep(0.25)
+
+        db.create_function("slow_receipt", 3, slow_receipt)
         db.execute(
             "CREATE TEMP TRIGGER delay_ack AFTER INSERT ON uwg_delivery_v2 "
-            "BEGIN SELECT slow_receipt(); END"
+            "BEGIN SELECT slow_receipt(NEW.topic, NEW.uwgseq, NEW.event_sha256); END"
         )
 
         def accept(conn: sqlite3.Connection, attempt: delivery.DeliveryAttempt) -> bool:
@@ -781,6 +787,8 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
         expired = session.begin(topic, mark, payload, timeout_ns=200_000_000)
         with pytest.raises(TimeoutError, match="expired"):
             accept(db, expired)
+        # A timeout before the first write would otherwise look like a rollback.
+        assert inserted == [(topic, mark.uwgseq, mark.event_sha256)]
         assert not db.in_transaction
         with pytest.raises(ValueError, match="outstanding"):
             accept(db, expired)
