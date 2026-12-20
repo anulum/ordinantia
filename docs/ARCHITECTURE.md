@@ -189,3 +189,12 @@ A later external commit invalidates the view even during index creation.
 These checks still require independent host approval of definitions,
 permissions and the event watermark. The offline bundle grants no live
 authority. Refresh remains synchronous on the service loop.
+
+The host stages all initial seat ranges in a single transaction on the
+private index. Other connections cannot see a partial generation. A failed
+grant or duplicate binding rolls back the entire batch. After withdrawal
+the host clears all rows together only if the companion database still
+belongs to this generation. An external write invalidates the view and
+prevents this cleanup from deleting another generation. Keep the index
+private even after a failure. Independently attached readers still remove
+only their own range on detach.

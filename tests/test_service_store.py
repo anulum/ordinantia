@@ -1163,22 +1163,29 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
                     with closing(sqlite3.connect(index)) as external, external:
                         external.execute("DELETE FROM uwg_items_index")
         selected = None
+
+        def projected() -> int:
+            with closing(sqlite3.connect(index)) as observer:
+                return int(observer.execute("SELECT count(*) FROM uwg_items_index").fetchone()[0])
+
         with closing(managed):
             revoke = False
 
             def decision(seat: SeatBinding) -> ReadGrant | None:
                 if revoke and seat is b and grants[a] is stable:
+                    # The first seat is staged. A second connection must still see no rows.
+                    assert projected() == 0
                     grants[a] = replace(grants[a])
                 return grants.get(seat)
 
-            def refresh() -> None:
+            def refresh(bindings: tuple[SeatBinding, ...] = (a, b)) -> None:
                 managed.refresh(
                     raw,
                     expected_sha256=hashlib.sha256(raw).hexdigest(),
                     mark=mark,
                     definition_pins=pins,
                     items=items,
-                    bindings=(a, b),
+                    bindings=bindings,
                     current=decision,
                 )
 
@@ -1201,9 +1208,13 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
             revoke = True
             with pytest.raises(ValueError, match="inactive listing grant"):
                 refresh()
-            assert managed() is None
+            assert managed() is None and projected() == 0
             revoke = False
+            with pytest.raises(ValueError, match="already attached"):
+                refresh((a, a))
+            assert managed() is None and projected() == 0
             refresh()
+            assert projected() == 8
             yield frame("a", limit=1)
             renewed = replies[-1].copy()
             cursor = renewed["result"]["cursor"]
@@ -1215,6 +1226,15 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
             assert replies[-1] == {"status": "invalid"}
             yield frame("a")
             assert replies[-1]["result"]["uwgseq"] == mark.uwgseq
+            managed.close()
+            assert projected() == 0
+            refresh()
+            with closing(sqlite3.connect(index)) as external, external:
+                external.execute("DELETE FROM uwg_items_index WHERE item_id='ABC-1'")
+            yield frame("a")
+            assert replies[-1] == {"status": "invalid"}
+        # A changed companion no longer belongs to the retiring generation.
+        assert projected() == 6
         yield frame("b")
         assert replies[-1] == {"status": "denied"}
 

@@ -313,11 +313,9 @@ class ReaderPool:
         if self._versions != (_version(self._db), _version(self._index)):
             raise ValueError("stale reader pool")
 
-    @contextmanager
-    def attach(
-        self, binding: SeatBinding, *, current: Callable[[SeatBinding], ReadGrant | None]
-    ) -> Iterator[None]:
-        """Install a private range for one exact connection. Never share its cursors."""
+    def _stage_reader(
+        self, binding: SeatBinding, current: Callable[[SeatBinding], ReadGrant | None]
+    ) -> _Listing:
         grant = current(binding)
         if (
             grant is None
@@ -332,11 +330,41 @@ class ReaderPool:
         reader = _Listing(self._db, self._versions[0], self._index, grant, lambda: current(binding))
         prefix = secrets.token_hex(16) + ":"
         reader._prefix = prefix
+        self._check()
+        reader._check()
+        _insert(self._index, grant.namespace, prefix, (self._ranked[k] for k in grant.visible))
+        reader._check()
+        return reader
+
+    @contextmanager
+    def _generation(
+        self, bindings: tuple[SeatBinding, ...], current: Callable[[SeatBinding], ReadGrant | None]
+    ) -> Iterator[None]:
+        """Install all initial readers on a new private pool before publication."""
         with transaction(self._index):
+            for binding in bindings:
+                self._readers[id(binding)] = self._stage_reader(binding, current)
+            for reader in self._readers.values():
+                reader._check()
             self._check()
-            reader._check()
-            _insert(self._index, grant.namespace, prefix, (self._ranked[k] for k in grant.visible))
-            reader._check()
+        try:
+            yield
+        finally:
+            self._readers.clear()
+            with transaction(self._index):
+                if _version(self._index) == self._versions[1]:
+                    _reset(self._index)
+
+    @contextmanager
+    def attach(
+        self, binding: SeatBinding, *, current: Callable[[SeatBinding], ReadGrant | None]
+    ) -> Iterator[None]:
+        """Install a private range for one exact connection. Never share its cursors."""
+        key = id(binding)
+        with transaction(self._index):
+            reader = self._stage_reader(binding, current)
+        prefix = reader._prefix
+        grant = reader._grant
         self._readers[key] = reader
         try:
             yield
@@ -441,11 +469,7 @@ class ReaderHost:
                     items=items,
                 )
             )
-            for binding in bindings:
-                pending.enter_context(pool.attach(binding, current=current))
-            pool._check()
-            for reader in pool._readers.values():
-                reader._check()
+            pending.enter_context(pool._generation(bindings, current))
             self._active = pending.pop_all()
             self._pool = pool
 
