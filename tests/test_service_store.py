@@ -621,3 +621,132 @@ def test_receipt_snapshot_rejects_damaged_routes(tmp_path: Path, change: str, re
             delivery.capture_positions(db)
     with pytest.raises(ValueError, match=f"{reason}|orphaned journal"), open_journal(path):
         pytest.fail("damaged delivery route accepted")
+
+
+def test_board_recovery_after_disconnect(service_path: Path) -> None:
+    """Require event progress, fresh authority and a receipt on the original connection."""
+    import hashlib
+    import json
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.service_store import capture_restart
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    with closing(sqlite3.connect(service_path / "index.sqlite")) as index:
+        index.execute("CREATE TABLE items(id INTEGER)")
+    peer = delivery.SessionIdentity(delivery.Destination("hub", "reader"), "key", "operator")
+    items: list[dict[str, object]] = [
+        {"id": "ABC-1", "claimable": True, "kind": "task", "severity": "P1"},
+        {"id": "DEF-2", "claimable": True, "kind": "task", "severity": "P2"},
+    ]
+    pins = {str(item["id"]): jcs_sha256(item) for item in items}
+    with volume.open(provision=True) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,?,'ready',?)",
+                [(uid, uid[:3], digest) for uid, digest in pins.items()],
+            )
+        first = _append(db, "first")
+        raw = capture_restart(db)
+    pin = hashlib.sha256(raw).hexdigest()
+    deadline = monotonic_ns() + 60_000_000_000
+    grant = BoardAdmission("ABC", first, pins, frozenset({"ABC-1"}), deadline)
+    sent: list[delivery.DeliveryAttempt] = []
+    mode = "normal"
+
+    def current(identity: delivery.SessionIdentity, namespace: str) -> BoardAdmission | None:
+        assert identity == peer and namespace == grant.namespace
+        return None if mode == "missing" else grant
+
+    def exchange(
+        attempt: delivery.DeliveryAttempt, wire: bytes
+    ) -> tuple[delivery.SessionIdentity, str, dict[str, object]]:
+        nonlocal grant
+        with closing(sqlite3.connect(service_path / "uwg.sqlite", timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        payload = json.loads(wire)
+        assert attempt.payload_sha256 == jcs_sha256(payload)
+        if attempt.topic == "work.board_summary":
+            sent.append(attempt)
+            assert payload["namespace"] == grant.namespace
+            assert [record["id"] for record in payload["records"]] == sorted(grant.admitted)
+            if mode == "disconnect":
+                raise ConnectionError
+            if mode == "replace":
+                grant = replace(grant)
+            if mode == "replay":
+                return peer, "session", sent[0].acknowledgement()
+        return peer, "wrong" if mode == "nonce" else "session", attempt.acknowledgement()
+
+    def events() -> recovery.NotificationPlan:
+        return volume.replay_events(
+            raw,
+            expected_sha256=pin,
+            peer=peer,
+            session_nonce="session",
+            namespace="ABC",
+            timeout_ns=10**10,
+            exchange=exchange,
+        )
+
+    def refresh(scope: str = "ABC", digest: str = pin) -> bool:
+        return volume.replay_board(
+            raw,
+            expected_sha256=digest,
+            peer=peer,
+            session_nonce="session",
+            namespace=scope,
+            items=items,
+            current=current,
+            exchange=exchange,
+        )
+
+    with pytest.raises(ValueError, match="invalid board namespace"):
+        refresh("*")
+    with pytest.raises(ValueError, match="restart pin"):
+        refresh(digest="0" * 64)
+    with pytest.raises(ValueError, match="event catch-up"):
+        refresh()
+    assert events().board_refresh == first
+    with volume.open() as db:
+        second = _append(db, "second")
+    with pytest.raises(ValueError, match="event catch-up"):
+        refresh()
+    assert events().board_refresh == second
+    with pytest.raises(ValueError, match="changed board replay grant"):
+        refresh()
+    grant = replace(grant, mark=second)
+    mode = "missing"
+    with pytest.raises(ValueError, match="missing"):
+        refresh()
+    assert not sent
+    mode = "disconnect"
+    with pytest.raises(ConnectionError):
+        refresh()
+    for failure, reason in (
+        ("nonce", "no matching"),
+        ("replace", "permission changed"),
+        ("replay", "unexpected acknowledgement body"),
+    ):
+        mode = failure
+        with pytest.raises(ValueError, match=reason):
+            refresh()
+        assert events().board_refresh == second
+    mode = "normal"
+    assert refresh()
+    assert not refresh()
+    assert events().board_refresh is None
+    grant = BoardAdmission("DEF", second, pins, frozenset({"DEF-2"}), deadline)
+    assert refresh("DEF")
+    assert not refresh("DEF")
+    assert len(sent) == len({attempt.attempt_id for attempt in sent}) == 6
+    with volume.restart(raw, expected_sha256=pin) as db:
+        assert delivery.capture_positions(db) == (
+            delivery.Position(peer.destination, "work.board_summary", second, "ABC"),
+            delivery.Position(peer.destination, "work.board_summary", second, "DEF"),
+            delivery.Position(peer.destination, "work.event_published", second),
+        )

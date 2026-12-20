@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import delivery, importers, journal, leases, publication, recovery, seats, storage
+from .board import BoardAdmission
 from .jcs import canonicalise_jcs
 
 _SCHEMA = leases.SCHEMA + journal.SCHEMA + seats.SCHEMA + publication.SCHEMA + delivery.SCHEMA
@@ -270,6 +271,38 @@ class ServiceVolume:
             expected_positions_sha256=delivery.position_digest(positions),
         )
 
+    def _replay(
+        self,
+        raw: bytes,
+        expected_sha256: str,
+        peer: delivery.SessionIdentity,
+        namespace: str,
+        limit: int,
+    ) -> AbstractContextManager[tuple[sqlite3.Connection, recovery.NotificationPlan]]:
+        if not isinstance(namespace, str) or not re.fullmatch("[A-Z]{2,8}", namespace):
+            raise ValueError("invalid board namespace")
+        head, positions = _decode_restart(raw, expected_sha256)
+        self._check()
+
+        def plan_replay(db: sqlite3.Connection) -> recovery.NotificationPlan:
+            event, board = delivery._positions(db, peer.destination, namespace)
+            return recovery._notification_plan(
+                db,
+                (head,),
+                recovery.manifest_digest((head,)),
+                event,
+                board,
+                limit,
+            )
+
+        return _checked_connection(
+            self.directory / "uwg.sqlite",
+            False,
+            plan_replay,
+            positions,
+            delivery.position_digest(positions),
+        )
+
     def replay_events(
         self,
         raw: bytes,
@@ -292,27 +325,7 @@ class ServiceVolume:
         on the wire. A failure preserves earlier commits and ends this batch.
         The returned board target still requires separate BoardChannel admission.
         """
-        head, positions = _decode_restart(raw, expected_sha256)
-        self._check()
-
-        def plan_replay(db: sqlite3.Connection) -> recovery.NotificationPlan:
-            event, board = delivery._positions(db, peer.destination, namespace)
-            return recovery._notification_plan(
-                db,
-                (head,),
-                recovery.manifest_digest((head,)),
-                event,
-                board,
-                limit,
-            )
-
-        with _checked_connection(
-            self.directory / "uwg.sqlite",
-            False,
-            plan_replay,
-            positions,
-            delivery.position_digest(positions),
-        ) as (db, plan):
+        with self._replay(raw, expected_sha256, peer, namespace, limit) as (db, plan):
             session = delivery.DeliverySession(peer, session_nonce)
             topic: delivery.Topic = "work.event_published"
             try:
@@ -330,6 +343,56 @@ class ServiceVolume:
             finally:
                 session.close()
             return plan
+
+    def replay_board(
+        self,
+        raw: bytes,
+        *,
+        expected_sha256: str,
+        peer: delivery.SessionIdentity,
+        session_nonce: str,
+        namespace: str,
+        items: list[dict[str, object]],
+        current: Callable[[delivery.SessionIdentity, str], BoardAdmission | None],
+        exchange: Callable[
+            [delivery.DeliveryAttempt, bytes],
+            tuple[delivery.SessionIdentity, str, dict[str, object]],
+        ],
+    ) -> bool:
+        """Rehearse a namespace refresh after all event receipts are durable.
+
+        Recompute the target on restart. Never trust a prior batch hint. The
+        trusted host supplies bounded I/O, independent session verification
+        and a live, expiring grant. Return whether the receipt advanced.
+        """
+        with self._replay(raw, expected_sha256, peer, namespace, 1) as (db, plan):
+            if plan.events:
+                raise ValueError("event catch-up required before board replay")
+            target = plan.board_refresh
+            if target is None:
+                return False
+
+            def admission(identity: delivery.SessionIdentity, scope: str) -> BoardAdmission | None:
+                grant = current(identity, scope)
+                if grant is None or grant.mark != target:
+                    raise ValueError("missing or changed board replay grant")
+                return grant
+
+            responses: list[tuple[delivery.SessionIdentity, str, dict[str, object]]] = []
+
+            def write(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+                responses.append(exchange(attempt, wire))
+                return True
+
+            channel = delivery.BoardChannel(peer, session_nonce, namespace, current=admission)
+            try:
+                channel.dispatch(db, items, enqueue=write)
+                ((identity, nonce, body),) = responses
+                return channel.acknowledge(
+                    db, verified_session=identity, verified_nonce=nonce, body=body
+                )
+            finally:
+                channel.close()
 
     def measure(self, db: sqlite3.Connection, *, critical_bytes: int) -> storage.Capacity:
         """Recheck placement for the host's storage monitor on the same journal."""

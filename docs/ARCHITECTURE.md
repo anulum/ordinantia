@@ -59,3 +59,23 @@ Before taking any action it rechecks current authority and uses the exact
 verified artifacts. The decision grants no right to publish or deploy.
 
 See [the host example](validation-tooling.md#check-a-release-pair).
+
+## Recover a task board after a disconnect
+
+Use an independently pinned restart bundle. Run `ServiceVolume.replay_events`
+until the receiver has acknowledged every event. Each commit survives a later
+disconnect. A board refresh in the returned plan is a hint that can go stale.
+
+Call `ServiceVolume.replay_board` with the same bundle, the verified peer and
+connection nonce, the namespace and the complete definition snapshot. The
+service checks the durable event position again. A newer event requires
+another catch-up. An existing receipt for this namespace at the current head
+skips the send. Receipts for other namespaces cannot suppress it.
+
+The trusted host supplies an expiring `BoardAdmission` through `current` and
+keeps its identity stable until withdrawal. The synchronous `exchange`
+callback must bound I/O and return independently verified connection metadata
+and the acknowledgement body. No database writer lock spans that callback.
+If a response is lost, retry with a fresh attempt. The receiver must tolerate
+duplicate snapshots. A successful receipt advances only the board position.
+This offline interface neither starts a listener nor grants a work lease.
