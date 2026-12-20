@@ -15,11 +15,13 @@ The host remains responsible for provenance and the independent checkpoint pin.
 from __future__ import annotations
 
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-from . import delivery, journal, leases, publication, recovery, seats
+from . import delivery, importers, journal, leases, publication, recovery, seats, storage
 
 _SCHEMA = leases.SCHEMA + journal.SCHEMA + seats.SCHEMA + publication.SCHEMA + delivery.SCHEMA
 
@@ -77,3 +79,72 @@ def open_journal(
                 raise ValueError("event sequence disagrees with journal head")
             delivery.audit_positions(db)
         yield db
+
+
+@dataclass(frozen=True)
+class ServiceVolume:
+    """Host-selected persistent storage for a service and its companion index.
+
+    Supply the allowlisted root and tags from trusted host configuration.
+    The operator must control the directory tree throughout the session.
+    This adapter only opens the service files, never a caller-selected path.
+    """
+
+    root: Path
+    directory: Path
+    storage_class: str
+    os_root_device_excluded: bool
+    ramfs_tmpfs_excluded: bool
+
+    def _check(self) -> None:
+        if (
+            self.storage_class != "non_root_persistent"
+            or self.os_root_device_excluded is not True
+            or self.ramfs_tmpfs_excluded is not True
+        ):
+            raise ValueError("persistent service volume policy required")
+        if self.root != self.root.resolve(strict=True) or self.directory != self.directory.resolve(
+            strict=True
+        ):
+            raise ValueError("expected physical absolute storage paths")
+        importers.validate_non_root_scratch_root(self.directory, allowed_scratch_roots=(self.root,))
+        device = self.root.stat().st_dev
+        if self.directory.stat().st_dev != device:
+            raise ValueError("service directory crosses the allowed volume")
+        for base in ("uwg.sqlite", "index.sqlite"):
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                path = self.directory / (base + suffix)
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    if base == "index.sqlite" and not suffix:
+                        raise ValueError("existing service index required") from None
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != device:
+                    raise ValueError("unsafe service file")
+
+    @contextmanager
+    def open(
+        self,
+        *,
+        provision: bool = False,
+        checkpoints: tuple[recovery.Checkpoint, ...] = (),
+        expected_manifest_sha256: str | None = None,
+    ) -> Iterator[sqlite3.Connection]:
+        """Check placement before SQLite can create or change a file."""
+        self._check()
+        with open_journal(
+            self.directory / "uwg.sqlite",
+            provision=provision,
+            checkpoints=checkpoints,
+            expected_manifest_sha256=expected_manifest_sha256,
+        ) as db:
+            yield db
+
+    def measure(self, db: sqlite3.Connection, *, critical_bytes: int) -> storage.Capacity:
+        """Recheck placement for the host's storage monitor on the same journal."""
+        self._check()
+        main = next(path for _, name, path in db.execute("PRAGMA database_list") if name == "main")
+        if Path(main) != self.directory / "uwg.sqlite":
+            raise ValueError("different service journal")
+        return storage.measure(db, self.directory / "index.sqlite", critical_bytes=critical_bytes)

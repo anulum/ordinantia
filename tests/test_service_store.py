@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from ordinantia import delivery, journal, recovery
-from ordinantia.service_store import open_journal
+from ordinantia import delivery, importers, journal, recovery
+from ordinantia.service_store import ServiceVolume, open_journal
 
 
 def test_restart(tmp_path: Path) -> None:
@@ -153,3 +154,63 @@ def test_restart_refuses_inconsistent_store(tmp_path: Path, statement: str, reas
     with pytest.raises(ValueError, match=reason), open_journal(path):
         pytest.fail("inconsistent journal accepted")
     assert path.read_bytes() == before
+
+
+def test_volume_policy_precedes_any_sqlite_write(tmp_path: Path) -> None:
+    """Host tags alone cannot admit a system device or a redirected directory."""
+    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    for rejected in (
+        replace(volume, storage_class="other"),
+        replace(volume, os_root_device_excluded=False),
+        replace(volume, ramfs_tmpfs_excluded=False),
+        replace(volume, root=alias),
+        replace(volume, directory=alias),
+        replace(volume, root=Path("/"), directory=Path("/")),
+        replace(volume, root=Path("/dev/shm"), directory=Path("/dev/shm")),
+    ):
+        with pytest.raises(ValueError), rejected.open():
+            pytest.fail("unsafe volume admitted")
+    assert not (tmp_path / "uwg.sqlite").exists()
+
+
+def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use real SQLite files even on CI runners with only a system disk."""
+    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
+    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
+    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
+    with pytest.raises(ValueError, match="existing service index"), volume.open(provision=True):
+        pytest.fail("missing index accepted")
+    index = tmp_path / "index.sqlite"
+    with closing(sqlite3.connect(index)) as db:
+        db.execute("CREATE TABLE items(id INTEGER)")
+    alias = tmp_path / "uwg.sqlite-wal"
+    alias.symlink_to(index)
+    with pytest.raises(ValueError, match="unsafe service file"), volume.open(provision=True):
+        pytest.fail("unsafe WAL accepted")
+    alias.unlink()
+    alias.hardlink_to(index)
+    with pytest.raises(ValueError, match="unsafe service file"), volume.open(provision=True):
+        pytest.fail("shared inode accepted")
+    alias.unlink()
+    assert not (tmp_path / "uwg.sqlite").exists()
+    with volume.open(provision=True) as db:
+        _append(db, "first")
+        capacity = volume.measure(db, critical_bytes=1000)
+        assert capacity.index_bytes == index.stat().st_size and capacity.journal_bytes > 0
+        checkpoints = (recovery.capture_dry_run(db),)
+    with volume.open(
+        checkpoints=checkpoints, expected_manifest_sha256=recovery.manifest_digest(checkpoints)
+    ) as db:
+        assert _append(db, "second").uwgseq == 2
+    with (
+        open_journal(tmp_path / "other.db", provision=True) as other,
+        pytest.raises(ValueError, match="different service journal"),
+    ):
+        volume.measure(other, critical_bytes=1000)
+    with (
+        pytest.raises(ValueError, match="crosses the allowed volume"),
+        replace(volume, root=Path("/"), directory=Path("/proc")).open(),
+    ):
+        pytest.fail("nested foreign mount accepted")
