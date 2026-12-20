@@ -184,6 +184,10 @@ class OperatorLease:
         if self._revoked:
             raise PermissionError("operator credentials withdrawn")
 
+    def require_binding(self, peer: CoreEndpoint, namespace: str | None = None) -> None:
+        """Check the grant and any provider-specific transport or writer restrictions."""
+        self.require_current()
+
     def revoke(self) -> None:
         """Permanently withdraw this grant and interrupt idle supervisors."""
         if self._revoked:
@@ -239,7 +243,7 @@ class CoreConnector(CoreEndpoint):
 
     async def __call__(self) -> OperatorConnection:
         """Close every failed handshake before propagating the original refusal."""
-        self.lease.require_current()
+        self.lease.require_binding(self)
         deadline = asyncio.get_running_loop().time() + 10
         try:
             async with asyncio.timeout_at(deadline):
@@ -315,5 +319,6 @@ class CoreConnector(CoreEndpoint):
             self.lease.require_current()
 
         service = self.build()
+        self.lease.require_binding(self, service._namespace)
         service.bind_operator(self.lease.require_current)
         return OperatorConnection(self.hub, nonce, service, receive, send, socket.close)

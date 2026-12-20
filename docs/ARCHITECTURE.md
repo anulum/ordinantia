@@ -362,6 +362,54 @@ original idempotency key and unchanged parameters through a currently
 authorised connection. A new client connection must register its own
 seat binding before receiving any new authority.
 
+### Enroll the work operator from Core trust records
+
+Use one `ordinantia.operator_provider.OperatorProvider` per supervised
+host. Supply independently authenticated public Core bundles, the
+service router's grants and a finite credential deadline from the
+issuer. Bind the namespace separately because a Core prefix grant
+does not identify a work namespace.
+
+```python
+from ordinantia.operator_provider import CoreEnrollment, OperatorProvider
+
+provider = OperatorProvider()
+enrollment = CoreEnrollment(
+    hub=hub_id,
+    namespace=namespace,
+    sender=service_name,
+    key_id=key_id,
+    certificate_sha256=tls_pin,
+    expires_at=issuer_deadline,
+    identities=identity_bundle.keys,
+    services=service_bundle.keys,
+    grants=service_grants,
+)
+endpoint = provider.install(
+    enrollment,
+    dial=dial,
+    closed=ConnectionClosed,
+    registration=registration,
+    sign=sign,
+)
+```
+
+Pass the endpoint to `WorkHost`. Both bundles must authorize the exact
+sender with the same public key and key ID. Supply an immutable set of
+`(prefix, sender, key_id)` tuples including the exact `work` grant.
+The earliest of both key expiries and the issuer deadline applies.
+Use stable Core key records. Replacing even an equivalent record in
+either mapping retires the lease at its next check.
+
+Call `provider.withdraw()` on the host loop when trust changes, when
+a reload starts or when the issuer becomes unavailable. Await the old
+host's shutdown before starting another. A failed `install` also retires
+the previous lease. Replacing an entire bundle elsewhere cannot notify
+an idle host by itself. The host must forward those events and reject
+stale snapshots. Keep signing keys with the issuer and authorize only
+the two signing callbacks. This adapter neither loads private keys
+nor authenticates the origin of the supplied public records.
+
 ### Bind a Core WebSocket over TLS
 
 Pass an `ordinantia.core_transport.CoreConnector` to `supervise_core`.

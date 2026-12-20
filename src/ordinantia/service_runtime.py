@@ -56,6 +56,7 @@ class WorkHost:
     async def serve_uwg(self, *, retry_delays_ms: tuple[int, ...]) -> None:
         """Retain exclusive directory ownership through retries, teardown and cancellation."""
         peer = self.endpoint
+        peer.lease.require_binding(peer, self.namespace)
         previous: bytes | None = None
         with peer.lease.supervise(), self.volume.exclusive(), ExitStack() as resources:
 
