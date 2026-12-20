@@ -326,3 +326,38 @@ the update generator. Keep the executor available through cleanup.
 Use a new writer, new session, fresh authenticated bindings and fresh
 decisions on reconnect. No connection lifecycle is inferred for direct
 dispatch or a manually supplied reader callback.
+
+### Reconnect an authenticated Core operator
+
+Use `ordinantia.service_host.supervise_core` only from the trusted host.
+Supply the fixed hub, namespace, asynchronous connection factory and a
+finite tuple of positive retry delays in milliseconds. Each delay permits
+one more attempt. An empty tuple permits only the initial attempt.
+Registration does not refill the budget. Choose a staggered schedule
+across hosts. Exhaustion raises `ReconnectExhausted`. Cancel and await the
+supervisor before stopping its executor or releasing the service volume.
+
+Each factory call must authenticate Core again, check the operator role,
+verify the journal and current policy, and build a fresh service and writer.
+Return an `OperatorConnection` containing the verified hub ID, the actual
+Core session nonce, the service and the socket's receive, signed-send and
+close callbacks. Give the service a new `ReaderSession` or leave reads
+disabled. Supply fresh bindings and approvals. Do not pass an unmanaged
+reader callback. Only expose the connection's readiness event for that
+attempt. Bound handshakes, socket reads, frame sizes and cleanup in the
+transport adapter. The factory owns incomplete handshakes and must close
+them before raising.
+
+Translate only known transient network failures in the factory or wire
+callbacks to `TransportLost`. Leave trust, protocol and cleanup failures
+intact. A generic connection exception does not request a retry. Cleanup
+must release all attempt resources before the next handshake. Reusing a
+nonce in one supervision run, changing the target namespace or hub, or
+failing identity validation stops the run. The host remains responsible
+for nonce freshness across process restarts.
+
+The supervisor never buffers or resends RPC bodies. A response may be
+lost after the journal commits. Clients retry the same request with the
+original idempotency key and unchanged parameters through a currently
+authorised connection. A new client connection must register its own
+seat binding before receiving any new authority.

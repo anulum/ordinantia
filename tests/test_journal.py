@@ -3227,3 +3227,170 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
             assert not db.in_transaction
 
     asyncio.run(exercise())
+
+
+def test_operator_reconnect(tmp_path: Path) -> None:
+    """Lose a registration reply after commit and retry only when the client resends it."""
+    import asyncio
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from ordinantia.seats import SCHEMA, SeatBinding, registration_scope
+    from ordinantia.service import WorkService
+    from ordinantia.service_host import (
+        OperatorConnection,
+        ReconnectExhausted,
+        TransportLost,
+        supervise_core,
+    )
+    from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+
+    key = Ed25519PrivateKey.generate()
+    peer = delivery.SessionIdentity(delivery.Destination("loop", "worker-a"), "key", "operator")
+    seat = SeatBinding(
+        peer,
+        "tag",
+        "project",
+        "vendor",
+        "model",
+        "host",
+        "b" * 64,
+        key.public_key().public_bytes_raw(),
+    )
+    issued, expires = "2026-12-15T00:00:00Z", "2026-12-15T01:00:00Z"
+    req = replace(REQ, subject=journal.seat_subject("ABC", "worker-a"))
+    payload = canonicalise_jcs(seat.statement(issued, expires, registration_scope(req))).encode()
+    frame = dict(
+        type="service.forward",
+        prefix="work",
+        method="register_seat",
+        token_id="a" * 48,
+        identity=dict(bound_name="worker-a", key_source="bundle", pinned_key_id="key"),
+        connection_tag="tag",
+        body=dict(
+            key="first",
+            params=dict(issued=issued, expires=expires, signature=key.sign(payload).hex()),
+        ),
+    )
+    ack = json.dumps(dict(type="service.registered", prefix="work"))
+
+    async def exercise(db: sqlite3.Connection) -> None:
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: Capacity(1, 1, 100, 0),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+        results: list[str] = []
+        closed: list[str] = []
+        attempts: list[int] = []
+
+        async def connect(*, repeat: bool = False, fail_close: bool = False) -> OperatorConnection:
+            n = len(attempts)
+            attempts.append(n)
+            if n == 0:
+                raise TransportLost
+            assert n == len(closed) + 1
+            service = WorkService(
+                "loop",
+                "ABC",
+                monitor,
+                1000,
+                current=lambda _: seat,
+                authorize=lambda *_: True,
+                clock=lambda: NOW,
+                claim_exec=claim,
+            )
+            incoming = iter([ack, json.dumps(frame)])
+
+            async def receive() -> str:
+                raw = next(incoming, None)
+                if raw is None:
+                    raise TransportLost
+                assert connection.ready.is_set() == (raw != ack)
+                return raw
+
+            async def send(message: dict[str, object]) -> None:
+                if message["type"] == "service.reply":
+                    body = cast(dict[str, object], message["body"])
+                    results.append(str(body["status"]))
+                    if n == 1:
+                        raise TransportLost
+
+            async def close() -> None:
+                assert not connection.ready.is_set()
+                closed.append(str(n))
+
+            connection = OperatorConnection(
+                "loop",
+                "same" if repeat else str(n),
+                service,
+                receive,
+                send,
+                broken_close if fail_close else close,
+            )
+            return connection
+
+        with pytest.raises(ValueError, match="delays"):
+            await supervise_core("loop", "ABC", connect, retry_delays_ms=(0,))
+        assert not attempts
+        with pytest.raises(ReconnectExhausted):
+            await supervise_core("loop", "ABC", connect, retry_delays_ms=(1, 2))
+        assert attempts == [0, 1, 2] and closed == ["1", "2"]
+        assert results == ["fresh", "replay"]
+        assert len(list(journal.verified_digests(db))) == 1
+
+        async def fixed() -> OperatorConnection:
+            return await connect(repeat=True)
+
+        with pytest.raises(PermissionError, match="invalid operator"):
+            await supervise_core("loop", "ABC", fixed, retry_delays_ms=(1, 1))
+        assert closed == ["1", "2", "3", "4"]
+        with pytest.raises(PermissionError, match="invalid operator"):
+            await supervise_core("other", "ABC", connect, retry_delays_ms=(1,))
+        assert len(closed) == 5
+        with pytest.raises(PermissionError, match="invalid operator"):
+            await supervise_core("loop", "DEF", connect, retry_delays_ms=(1,))
+
+        async def malformed() -> OperatorConnection:
+            return replace(await connect(), session_nonce=" ")
+
+        with pytest.raises(PermissionError, match="invalid operator"):
+            await supervise_core("loop", "ABC", malformed, retry_delays_ms=(1,))
+        assert len(closed) == 7
+
+        async def broken_close() -> None:
+            raise TransportLost("cleanup failed")
+
+        async def untrusted() -> OperatorConnection:
+            return await connect(fail_close=True)
+
+        with pytest.raises(TransportLost, match="cleanup failed"):
+            await supervise_core("loop", "ABC", untrusted, retry_delays_ms=(1,))
+        assert len(attempts) == 9
+
+        async def refused() -> OperatorConnection:
+            raise ConnectionError("identity refused")
+
+        with pytest.raises(ConnectionError, match="identity refused"):
+            await supervise_core("loop", "ABC", refused, retry_delays_ms=(1,))
+
+        waiting = asyncio.Event()
+
+        async def retry() -> OperatorConnection:
+            waiting.set()
+            raise TransportLost
+
+        task = asyncio.create_task(supervise_core("loop", "ABC", retry, retry_delays_ms=(60000,)))
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with closing(sqlite3.connect(tmp_path / "reconnect.sqlite")) as db:
+        initialize(db)
+        db.executescript(SCHEMA)
+        asyncio.run(exercise(db))
