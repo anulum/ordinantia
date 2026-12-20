@@ -135,3 +135,45 @@ def test_affected_namespaces_are_interval_local() -> None:
         third = witness.reconstruct(db, second.boundary, 3, PIN)
         assert json.loads(second.frame)["payload"]["namespaces"] == ["DEF"]
         assert json.loads(third.frame)["payload"]["namespaces"] == ["ABC"]
+
+
+def test_autocommit_retry_survives_reopen(tmp_path: Path) -> None:
+    """Publish the reservation to other readers before reporting an outcome."""
+    path = tmp_path / "attempts.sqlite"
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, _ = pair(db)
+    with closing(sqlite3.connect(path, autocommit=True)) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+        assert witness.rehearse_attempt(log, first, tick=0, available=False) == "UNAVAILABLE"
+        with closing(sqlite3.connect(path)) as reader:
+            assert reader.execute("SELECT attempt FROM witness_attempts").fetchall() == [(1,)]
+    with closing(sqlite3.connect(path, autocommit=True)) as log:
+        assert witness.rehearse_attempt(log, first, tick=59, available=False) == "UNAVAILABLE"
+    with closing(sqlite3.connect(path, autocommit=True)) as log:
+        assert witness.rehearse_attempt(log, first, tick=60, available=True) == "EXHAUSTED"
+        assert not log.in_transaction
+    with closing(sqlite3.connect(path)) as reader:
+        assert reader.execute("SELECT attempt FROM witness_attempts ORDER BY id").fetchall() == [
+            (1,),
+            (2,),
+            (2,),
+        ]
+
+
+def test_failed_attempt_commit_releases_writer(tmp_path: Path) -> None:
+    """A locked commit must release its transaction without spending the retry budget."""
+    path = tmp_path / "busy.sqlite"
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, _ = pair(db)
+    with closing(sqlite3.connect(path, timeout=0, autocommit=True)) as log:
+        assert log.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        log.executescript(witness.RETRY_SCHEMA)
+        with closing(sqlite3.connect(path)) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT * FROM witness_attempts").fetchall() == []
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                witness.rehearse_attempt(log, first, tick=0, available=True)
+            assert not log.in_transaction
+        assert witness.rehearse_attempt(log, first, tick=1, available=True) == "RECORDED"
+    with closing(sqlite3.connect(path)) as reader:
+        assert reader.execute("SELECT tick,attempt FROM witness_attempts").fetchall() == [(1, 1)]

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from .crypto import compute_merkle_root, generate_consistency_proof
 from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import verified_digests
+from .leases import transaction
 
 _LEAF = "uwg.event.v1.jcs-sha256"
 _MAX_INT = 2**53 - 1
@@ -158,8 +159,7 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
     ):
         raise ValueError("invalid rehearsal input")
     head = draft.boundary
-    with log:
-        log.execute("BEGIN IMMEDIATE")
+    with transaction(log):
         journal = head.journal_instance
         last = log.execute(
             "SELECT tick,verdict FROM witness_attempts WHERE journal=? ORDER BY id DESC LIMIT 1",
