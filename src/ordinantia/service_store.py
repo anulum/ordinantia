@@ -46,6 +46,8 @@ def open_journal(
     provision: bool = False,
     checkpoints: tuple[recovery.Checkpoint, ...] = (),
     expected_manifest_sha256: str | None = None,
+    positions: tuple[delivery.Position, ...] = (),
+    expected_positions_sha256: str | None = None,
 ) -> Iterator[sqlite3.Connection]:
     """Configure a writer and check all service tables, indexes and fencing triggers.
 
@@ -54,7 +56,9 @@ def open_journal(
     the existing journal. Verify the event chain, foreign keys and delivery positions under
     the same writer lock as the schema check. Supply independently pinned
     rehearsal checkpoints to detect a valid-looking older copy of the journal.
-    Unsigned checkpoints never grant production permissions.
+    Event checkpoints alone cannot detect lost receipts. Supply externally
+    pinned delivery positions to refuse a missing or older acknowledgement
+    while allowing newer progress. Neither pin grants production permissions.
     The caller owns transaction boundaries after startup. Closing the
     connection rolls back unfinished work.
     """
@@ -89,7 +93,7 @@ def open_journal(
             ).fetchall()
             if sequence != ([(head,)] if head else []):
                 raise ValueError("event sequence disagrees with journal head")
-            delivery.audit_positions(db)
+            delivery.verify_positions(db, positions, expected_positions_sha256)
         yield db
 
 
@@ -142,6 +146,8 @@ class ServiceVolume:
         provision: bool = False,
         checkpoints: tuple[recovery.Checkpoint, ...] = (),
         expected_manifest_sha256: str | None = None,
+        positions: tuple[delivery.Position, ...] = (),
+        expected_positions_sha256: str | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """Check placement before SQLite can create or change a file."""
         self._check()
@@ -150,6 +156,8 @@ class ServiceVolume:
             provision=provision,
             checkpoints=checkpoints,
             expected_manifest_sha256=expected_manifest_sha256,
+            positions=positions,
+            expected_positions_sha256=expected_positions_sha256,
         ) as db:
             yield db
 

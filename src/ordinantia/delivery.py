@@ -118,6 +118,79 @@ def audit_positions(db: sqlite3.Connection) -> None:
                 _check_reference(db, mark)
 
 
+@dataclass(frozen=True)
+class Position:
+    """Minimum acknowledged progress on one independently retained route."""
+
+    destination: Destination
+    topic: Topic
+    mark: Watermark
+    namespace: str | None = None
+
+
+def capture_positions(db: sqlite3.Connection) -> tuple[Position, ...]:
+    """Read a consistent receipt snapshot before taking an online backup.
+
+    Retain the ordered rows and their digest outside the journal. Capture event
+    checkpoints separately. These unsigned positions never authorise delivery.
+    """
+    with transaction(db):
+        audit_positions(db)
+        rows = db.execute(
+            "SELECT hub,receiver,topic,NULL AS namespace,uwgseq,event_sha256 FROM uwg_delivery_v2 "
+            "UNION ALL SELECT hub,receiver,'work.board_summary',namespace,uwgseq,event_sha256 "
+            "FROM uwg_board_delivery ORDER BY hub,receiver,topic,namespace"
+        )
+        return tuple(
+            Position(Destination(hub, receiver), topic, Watermark(seq, digest), namespace)
+            for hub, receiver, topic, namespace, seq, digest in rows
+        )
+
+
+def position_digest(positions: tuple[Position, ...]) -> str:
+    """Bind the exact route, topic and journal reference of each retained receipt."""
+    return jcs_sha256(
+        {
+            "schema": "ordinantia.delivery.positions.v1",
+            "positions": [
+                [
+                    p.destination.hub,
+                    p.destination.receiver,
+                    p.topic,
+                    p.namespace,
+                    str(p.mark.uwgseq),
+                    p.mark.event_sha256,
+                ]
+                for p in positions
+            ],
+        }
+    )
+
+
+def verify_positions(
+    db: sqlite3.Connection, positions: tuple[Position, ...], pin: str | None
+) -> None:
+    """Check trusted minimum positions under the audited service startup lock."""
+    if not db.in_transaction:
+        raise ValueError("delivery verification requires a startup transaction")
+    audit_positions(db)
+    if pin is None and not positions:
+        return
+    if position_digest(positions) != pin:
+        raise ValueError("missing or mismatched delivery position pin")
+    for p in positions:
+        _check_reference(db, p.mark)
+        event, board = _positions(db, p.destination, p.namespace)
+        if p.topic == "work.event_published" and p.namespace is None:
+            current = event
+        elif p.topic == "work.board_summary":
+            current = board
+        else:
+            raise ValueError("invalid delivery position route")
+        if current is None or current.uwgseq < p.mark.uwgseq:
+            raise ValueError("delivery position regressed")
+
+
 def record_ack(
     db: sqlite3.Connection,
     topic: Topic,

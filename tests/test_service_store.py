@@ -196,12 +196,25 @@ def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.Mo
     alias.unlink()
     assert not (tmp_path / "uwg.sqlite").exists()
     with volume.open(provision=True) as db:
-        _append(db, "first")
+        first = _append(db, "first")
+        dest = delivery.Destination("hub", "reader")
+        assert delivery.record_ack(
+            db, "work.event_published", first, destination=dest, authenticated=dest
+        )
+        positions = delivery.capture_positions(db)
         capacity = volume.measure(db, critical_bytes=1000)
         assert capacity.index_bytes == index.stat().st_size and capacity.journal_bytes > 0
         checkpoints = (recovery.capture_dry_run(db),)
+    with (
+        pytest.raises(ValueError, match="position pin"),
+        volume.open(positions=positions, expected_positions_sha256=delivery.position_digest(())),
+    ):
+        pytest.fail("volume ignored the supplied receipt pin")
     with volume.open(
-        checkpoints=checkpoints, expected_manifest_sha256=recovery.manifest_digest(checkpoints)
+        positions=positions,
+        expected_positions_sha256=delivery.position_digest(positions),
+        checkpoints=checkpoints,
+        expected_manifest_sha256=recovery.manifest_digest(checkpoints),
     ) as db:
         assert _append(db, "second").uwgseq == 2
     with (
@@ -254,3 +267,121 @@ def test_restart_rejects_rollback_journal_without_conversion(tmp_path: Path) -> 
     with closing(sqlite3.connect(path)) as check:
         assert check.execute("PRAGMA journal_mode").fetchone() == ("delete",)
         assert journal.audit(check) == {"ABC": first.event_sha256}
+
+
+def test_receipt_floor_survives_backup_and_forward_progress(tmp_path: Path) -> None:
+    """A backup can have the right event head but lack a committed acknowledgement."""
+    live, stale = tmp_path / "live.db", tmp_path / "stale.db"
+    reader = delivery.Destination("hub", "reader")
+    with open_journal(live, provision=True) as db:
+        first = _append(db, "one")
+        second = _append(db, "two")
+        assert delivery.record_ack(
+            db, "work.event_published", first, destination=reader, authenticated=reader
+        )
+        with closing(sqlite3.connect(stale)) as backup:
+            db.backup(backup)
+        assert delivery.record_ack(
+            db, "work.event_published", second, destination=reader, authenticated=reader
+        )
+        checkpoints = (recovery.capture_dry_run(db),)
+        pin = recovery.manifest_digest(checkpoints)
+        positions = delivery.capture_positions(db)
+        digest = delivery.position_digest(positions)
+        assert len(positions) == 1 and positions[0].mark == second
+        third = _append(db, "three")
+        assert delivery.record_ack(
+            db, "work.event_published", third, destination=reader, authenticated=reader
+        )
+
+    with open_journal(stale, checkpoints=checkpoints, expected_manifest_sha256=pin) as old:
+        assert delivery.capture_positions(old)[0].mark == first
+    with (
+        pytest.raises(ValueError, match="delivery position regressed"),
+        open_journal(
+            stale,
+            checkpoints=checkpoints,
+            expected_manifest_sha256=pin,
+            positions=positions,
+            expected_positions_sha256=digest,
+        ),
+    ):
+        pytest.fail("older receipt accepted")
+    with open_journal(
+        live,
+        checkpoints=checkpoints,
+        expected_manifest_sha256=pin,
+        positions=positions,
+        expected_positions_sha256=digest,
+    ) as current:
+        assert delivery.capture_positions(current)[0].mark == third
+    with pytest.raises(ValueError, match="position pin"), open_journal(live, positions=positions):
+        pytest.fail("unpinned delivery positions accepted")
+    with (
+        pytest.raises(ValueError, match="position pin"),
+        open_journal(live, expected_positions_sha256=digest),
+    ):
+        pytest.fail("omitted delivery positions accepted")
+
+
+def test_board_positions_cannot_move_between_namespaces(tmp_path: Path) -> None:
+    """A legacy receipt and another namespace cannot replace an admitted board receipt."""
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+
+    path = tmp_path / "channels.db"
+    dest = delivery.Destination("hub", "reader")
+    peer = delivery.SessionIdentity(dest, "reader-key", "operator")
+    with open_journal(path, provision=True) as db:
+        mark = _append(db, "first")
+        assert delivery.record_ack(
+            db, "work.event_published", mark, destination=dest, authenticated=dest
+        )
+        assert delivery.record_ack(
+            db, "work.board_summary", mark, destination=dest, authenticated=dest
+        )
+        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+        channel = delivery.BoardChannel(peer, "session", "ABC", current=lambda *_: grant)
+        attempts: list[delivery.DeliveryAttempt] = []
+
+        def write(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+            attempts.append(attempt)
+            return bool(wire)
+
+        channel.dispatch(db, [], enqueue=write)
+        assert channel.acknowledge(
+            db, verified_session=peer, verified_nonce="session", body=attempts[0].acknowledgement()
+        )
+        positions = delivery.capture_positions(db)
+        assert positions == (
+            delivery.Position(dest, "work.board_summary", mark),
+            delivery.Position(dest, "work.board_summary", mark, "ABC"),
+            delivery.Position(dest, "work.event_published", mark),
+        )
+        pin = delivery.position_digest(positions)
+        with pytest.raises(ValueError, match="startup transaction"):
+            delivery.verify_positions(db, positions, pin)
+    with open_journal(path, positions=positions, expected_positions_sha256=pin) as db, db:
+        db.execute("UPDATE uwg_board_delivery SET namespace='DEF'")
+    before = path.read_bytes()
+    with (
+        pytest.raises(ValueError, match="position regressed"),
+        open_journal(path, positions=positions, expected_positions_sha256=pin),
+    ):
+        pytest.fail("unrelated board acknowledgement accepted")
+    assert path.read_bytes() == before
+    changed = (positions[0], replace(positions[1], namespace="DEF"), positions[2])
+    with (
+        pytest.raises(ValueError, match="position pin"),
+        open_journal(path, positions=changed, expected_positions_sha256=pin),
+    ):
+        pytest.fail("changed manifest accepted")
+    invalid = (replace(positions[2], namespace="ABC"),)
+    with (
+        pytest.raises(ValueError, match="position route"),
+        open_journal(
+            path, positions=invalid, expected_positions_sha256=delivery.position_digest(invalid)
+        ),
+    ):
+        pytest.fail("namespace-specific event accepted")
