@@ -207,15 +207,15 @@ def resolve_git_head_row_artifacts(
         Git directory or linked worktree pointer.
     row_ids : Sequence[str]
         Practice identifiers to match.
-    head_files : Sequence[str], optional
+    head_files : Sequence[str] | None
         Restrict the search to these paths in the selected commit.
-    blob_cache : dict[str, bytes], optional
+    blob_cache : dict[str, bytes] | None
         Receives the raw contents read during the scan. Previously cached
         bytes cannot establish the identity of an object in this commit.
 
     Returns
     -------
-    list of dict
+    list[dict[str, str]]
         Unique evidence paths and SHA-256 digests, sorted by path.
     """
     rows = _committed_rows(git_dir, row_ids, head_files, blob_cache)

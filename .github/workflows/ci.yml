@@ -102,6 +102,7 @@ jobs:
           python3 -B tools/check_api_breaks.py --root . --base "$BASE_SHA" --default-branch origin/main
           ruff check src tools tests benchmarks
           ruff format --check src tools tests benchmarks
+          pydoclint --style=numpy src
           mypy --strict src tools tests benchmarks
           reuse lint
           # Verify signed JSON against the consumer's own locked runtime.
