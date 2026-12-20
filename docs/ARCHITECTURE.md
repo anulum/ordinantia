@@ -778,3 +778,33 @@ decision commits, inside the scope. Never reuse the snapshot afterwards.
 Bound the range to local resources. The returned proof neither advances
 the floor nor clears the sender's hold. Whole-host rollback still
 requires an independently protected recovery anchor.
+
+### Recover a confirmed delivery offline
+
+Before the first reservation, call `witness_resolution.install(log)` after
+outbox provisioning. Commission the floor and restricted review databases
+once with `commission_floor(floor, ledger_id)` and
+`commission_review(review)`. Give each store separate custody. Pin
+`Writer.ledger_id` to the commissioned ledger. Never initialize an empty
+replacement to recover from a missing store.
+
+The host must fence earlier writers and hold exclusive authority throughout
+`Resolver.resolve(log, record)`. Its synchronous `current(record, fence)`
+must check the lease, original generation, policy, destinations, builds and
+trust configuration against an independent snapshot. Keep callbacks local.
+The resolver verifies the signed range under the witness lock and persists
+the delivery position separately before committing the local outcome.
+
+| Last durable state | Recovery action |
+| --- | --- |
+| Claim without confirmed delivery | Preserve the pending row and investigate the witness |
+| Confirmed delivery without a local result | Verify the range and advance the independent floor |
+| Floor already at the same delivery | Match the original binding and receipts, then finish the local transaction |
+| Local outcome and resolution committed | Return the recorded resolution after authorization and evidence checks |
+| Competing proof | Preserve both byte strings in restricted storage and hold for review |
+
+A failed local commit can leave the floor ahead. Retry with the original
+reservation under a current fence. Never dispatch again on this path.
+An offered receipt is comparison input only. Keep raw evidence private.
+These offline primitives do not enable a worker or protect against rollback
+of all stores together.
