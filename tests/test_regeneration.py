@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -221,6 +223,39 @@ def test_refusal_before_signing() -> None:
     for marker in (g.INTERNAL_PREVIEW_MARKER, "<!-- uwg-generated: unknown -->"):
         reject(replace(snap, source={**snap.source, "README.md": (marker + _README).encode()}))
     reject(items=[*jobs[:-1], replace(jobs[-1], standards_url=" https://example.org")])
+    for url in (
+        "https://example.org/?x=1",
+        "https://example.org/#section",
+        "https://example.org/?",
+        "https://example.org/#",
+        "https://user@example.org/",
+        "https://@example.org/",
+        "https://example.org/path with space",
+        "https://example.org/\x01",
+        "https://example.org/\n",
+        "https:///path",
+        "http://example.org/",
+        "https://example.org:0/",
+        "https://example.org:bad/",
+        "https://example.org:/",
+    ):
+        with pytest.raises(ValueError, match="noncanonical standards URL|Port could not be cast"):
+            regeneration_receipt(
+                snap,
+                [*jobs[:-1], replace(jobs[-1], standards_url=url)],
+                captured_at=_TIME,
+                key_id="example",
+                public_key=bytes(32),
+                sign=forbidden,
+            )
+    for names in (
+        b"{}",
+        b'["zeta","omega-complete"]',
+        b'["omega-complete", "zeta"]',
+        b'["omega-complete"]\n',
+        b'["owner/omega-complete"]',
+    ):
+        reject(items=[*jobs[:-1], replace(jobs[-1], public_inventory=names)])
     bad_path = json.loads(snap.inventory)
     entry = bad_path["entries"][0]
     del entry["path"]
@@ -268,3 +303,104 @@ def test_refusal_before_signing() -> None:
         reject(items=[changed, *jobs[1:]])
     for inventory in (None, b"[false]", b'["omega-complete","omega-complete"]'):
         reject(items=[*jobs[:-1], replace(jobs[-1], public_inventory=inventory)])
+
+
+def _local_imports(source: str) -> set[str]:
+    dependencies: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            dependencies.update(
+                a.name.removeprefix("ordinantia.")
+                for a in node.names
+                if a.name.startswith("ordinantia.")
+            )
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "ordinantia" or (node.level and not module):
+                dependencies.update(a.name for a in node.names)
+            elif node.level or module.startswith("ordinantia."):
+                dependencies.add(module.removeprefix("ordinantia."))
+    return dependencies
+
+
+def test_renderer_closure() -> None:
+    """Walk import statements including aliases, relative imports and nested dependencies."""
+    assert _local_imports(
+        "import ordinantia.a as alias, ordinantia.b\n"
+        "def inner():\n from ordinantia import c as see\n from . import d\n"
+        " from .e import other\n from ordinantia.f import name\n"
+    ) == set("abcdef")
+    snap, jobs = _example()
+    key = Ed25519PrivateKey.generate()
+    raw = regeneration_receipt(
+        snap,
+        jobs,
+        captured_at=_TIME,
+        key_id="test",
+        public_key=key.public_key().public_bytes_raw(),
+        sign=key.sign,
+    )
+    base = Path(g.__file__).parent
+    todo = {"generators"}
+    seen: dict[str, str] = {}
+    while todo:
+        name = todo.pop()
+        data = (base / (name.replace(".", "/") + ".py")).read_bytes()
+        seen[name] = hashlib.sha256(data).hexdigest()
+        todo.update(_local_imports(data.decode()) - seen.keys())
+    manifest = json.loads(raw)["payload"]["generator"]
+    assert manifest["closure"] == [
+        {"module": "ordinantia." + name, "sha256": seen[name]} for name in sorted(seen)
+    ]
+    assert manifest["assets"] == [
+        {
+            "path": "src/ordinantia/data/standards.json",
+            "sha256": hashlib.sha256((base / "data/standards.json").read_bytes()).hexdigest(),
+        }
+    ]
+
+
+def test_p12_profile_order_is_canonical() -> None:
+    """Forward and reversed profiles must sign the identical selected output."""
+    snap, jobs = _example()
+    profiles = [_complete_profile(repository=name) for name in ("alpha", "zeta")]
+    result = g.generate_p12_profile_aggregate(
+        profiles, public_repositories=["alpha", "zeta"], locale="sk"
+    )
+    job = replace(jobs[-1], profiles=profiles, public_inventory=b'["alpha","zeta"]')
+    content = str(result["markdown"]).encode()
+    inventory = json.loads(snap.inventory)
+    inventory["entries"] = [
+        {
+            "kind": "ordinantia-export",
+            "path": job.path,
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    ]
+    subject = replace(snap, inventory=json.dumps(inventory).encode(), audited={job.path: content})
+    key = Ed25519PrivateKey.generate()
+
+    def emit(order: list[dict[str, object]]) -> bytes:
+        return regeneration_receipt(
+            subject,
+            [replace(job, profiles=order)],
+            captured_at=_TIME,
+            key_id="test",
+            public_key=key.public_key().public_bytes_raw(),
+            sign=key.sign,
+        )
+
+    envelope = emit(profiles)
+    assert envelope == emit(profiles[::-1])
+    inputs = json.loads(envelope)["payload"]["invocations"][0]["inputs"]
+    assert [p["repository"] for p in inputs["profile_inputs"]] == ["alpha", "zeta"]
+    for malformed in (b'["zeta","alpha"]', b'["alpha", "zeta"]'):
+        with pytest.raises(ValueError, match="noncanonical public inventory"):
+            regeneration_receipt(
+                subject,
+                [replace(job, public_inventory=malformed)],
+                captured_at=_TIME,
+                key_id="test",
+                public_key=key.public_key().public_bytes_raw(),
+                sign=key.sign,
+            )

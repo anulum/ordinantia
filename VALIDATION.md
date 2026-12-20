@@ -341,8 +341,11 @@ verified installation. Supply a Snapshot of independently verified regular
 files from the stated source and audited revisions, the original surface
 inventory bytes and one Export per listed ORDINANTIA output. Supply the
 original README at its output path and any previous compliance document and
-REUSE.toml in the source snapshot. P12 takes a verified JSON array of public
-repository names as bytes. Its count comes from that array. Decision dates
+REUSE.toml in the source snapshot. P12 takes a verified RFC 8785 JSON array of sorted,
+unique bare public repository names as UTF-8 bytes. Its count comes from
+that array. Profile locks are listed in repository name order. Supply an
+absolute HTTPS standards URL with a host and no credentials, query or
+fragment. Decision dates
 must come from verified records keyed by digest. The callback receives a
 domain-separated signing message. A successful return proves only that the
 given key signed the regenerated content.

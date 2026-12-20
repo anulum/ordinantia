@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -192,21 +193,45 @@ def _document(job: Export, snap: Snapshot) -> tuple[Document, str]:
     raise ValueError("unsupported regeneration entry point")
 
 
-def _p12(job: Export, snap: Snapshot) -> tuple[Document, str]:
-    if job.standards_url != job.standards_url.strip():
+def _check_standards_url(url: str) -> None:
+    """Reject ambiguous authority, hidden controls and non-public URL components."""
+    if re.search(r"[\\?#\s\x00-\x1f\x7f-\x9f]", url):
         raise ValueError("noncanonical standards URL")
+    parsed = urlsplit(url)
+    if (
+        not url.startswith("https://")
+        or parsed.username is not None
+        or not parsed.hostname
+        or parsed.netloc.endswith(":")
+        or parsed.port == 0
+    ):
+        raise ValueError("noncanonical standards URL")
+
+
+def _repository_name(name: object) -> str:
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", name):
+        raise ValueError("invalid bare repository name")
+    return name
+
+
+def _p12(job: Export, snap: Snapshot) -> tuple[Document, str]:
+    _check_standards_url(job.standards_url)
     if job.public_inventory is None or not job.profiles:
         raise ValueError("P12 requires profiles and public inventory")
     names = json.loads(job.public_inventory.decode())
-    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+    if not isinstance(names, list):
         raise ValueError("expected public repository names")
+    canonical_names = sorted({_repository_name(n) for n in names})
+    if job.public_inventory != canonicalise_jcs(canonical_names).encode():
+        raise ValueError("noncanonical public inventory")
+    profiles = sorted(job.profiles, key=lambda p: _repository_name(p["repository"]))
     readme = job.entry_point == "render_p12_profile_readme_section"
     inputs: Document = {
         "selected_output": "p12-readme-section" if readme else "p12-aggregate",
         "locale": job.locale,
         "profile_inputs": [
             {"repository": p["repository"], "effective_profile_lock_sha256": jcs_sha256(p)}
-            for p in job.profiles
+            for p in profiles
         ],
         "public_inventory_sha256": _sha(job.public_inventory),
         "total_public_repositories": len(names),
@@ -222,14 +247,14 @@ def _p12(job: Export, snap: Snapshot) -> tuple[Document, str]:
         )
         return inputs, generators.render_p12_profile_readme_section(
             raw.decode(),
-            job.profiles,
+            profiles,
             public_repositories=names,
             locale=job.locale,
             ecosystem_standards_url=job.standards_url,
             sealed_decision_dates=job.decision_dates,
         )
     result = generators.generate_p12_profile_aggregate(
-        job.profiles,
+        profiles,
         public_repositories=names,
         locale=job.locale,
         ecosystem_standards_url=job.standards_url,
@@ -267,7 +292,7 @@ def _invocation(job: Export, snap: Snapshot, expected: str) -> Document:
 
 
 def _subject(snap: Snapshot) -> Document:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*", snap.repository):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}", snap.repository):
         raise ValueError("invalid repository")
     if len(snap.source_revision) != len(snap.audited_commit) or not all(
         _COMMIT.fullmatch(c)
