@@ -813,3 +813,41 @@ reservation under a current fence. Never dispatch again on this path.
 An offered receipt is comparison input only. Keep raw evidence private.
 These offline primitives do not enable a worker or protect against rollback
 of all stores together.
+
+### Verify the destination set before reserving work
+
+The offline host can compare an interval against every affected receiver
+using `ordinantia.witness_destinations.compare`. Obtain the complete
+`Manifest` and its expected digest independently of the sender. A manifest
+contains a positive snapshot generation and one `Route` per namespace and
+destination. A destination consists of its hub and receiver. Each route
+also names the positive generation of that receiver. All routes to the
+same receiver must agree on that generation.
+
+The local draft digest covers the JCS object with schema
+`uwg.destinations.draft1`, `generation` and `routes`. Each row contains
+namespace, hub, receiver and receiver generation, in order. Sort by the
+first three fields in Unicode code point order. Keep untouched namespaces
+in the digest. The comparison reads only receivers serving namespaces
+present in the reconstructed interval, once per distinct destination.
+
+1. Acquire a host fence covering the source, receiver incarnations,
+   membership, trust and policy. Provide independently authenticated
+   SQLite readers keyed by `(Destination, generation)`. Each receiver
+   must expose the same global journal prefix for the comparison.
+   A namespace projection alone cannot verify a cumulative root.
+2. Enter `compare` with the trusted prior boundary, end sequence, policy
+   pin, manifest, external digest, readers and a synchronous local
+   `current` check for the fence. All journal reads for this comparison
+   finish before the first sender transaction.
+3. Within the scope, use the resulting draft, generation, policy and
+   destination digest for the reservation. Require `agreement.matches(record)`
+   alongside the writer, witness and resolver authority checks. Keep the
+   fence until the decision commits. A revoked fence requires a fresh
+   comparison. A retry must still match the original reservation.
+4. On restart, reacquire the inputs from trusted storage and repeat the
+   comparison. Never derive membership from delivery progress or from
+   the reservation itself. Separate SQLite handles cannot authenticate
+   operating system accounts. The host is responsible for that boundary.
+
+This comparison does not grant dispatch authority or activate a worker.
