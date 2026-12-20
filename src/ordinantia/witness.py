@@ -135,13 +135,49 @@ RETRY_SCHEMA = """
 CREATE TABLE witness_attempts (
     id INTEGER PRIMARY KEY, journal TEXT NOT NULL, epoch INTEGER NOT NULL,
     seq INTEGER NOT NULL, digest TEXT NOT NULL, frame BLOB NOT NULL,
-    tick INTEGER NOT NULL, attempt INTEGER NOT NULL, verdict TEXT NOT NULL
+    tick INTEGER NOT NULL, attempt INTEGER NOT NULL, verdict TEXT NOT NULL,
+    sent INTEGER CHECK (sent IN (0, 1))
 );
 CREATE INDEX witness_by_journal ON witness_attempts(journal, id);
 CREATE INDEX witness_by_tuple ON witness_attempts(journal, epoch, seq, id);
 CREATE INDEX witness_progress ON witness_attempts(journal, id)
     WHERE verdict IN ('RECORDED','UNAVAILABLE');
 """
+
+
+def _has_dispatch_column(log: sqlite3.Connection) -> bool:
+    return any(row[1] == "sent" for row in log.execute("PRAGMA table_info(witness_attempts)"))
+
+
+def attempt_trace(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[str, object], ...]:
+    """Return a complete committed offline trace without exporting the witness frames.
+
+    The sent flag records a simulated dispatch. A legacy row cannot attest
+    to dispatch. Refuse the whole trace if that evidence is absent.
+    """
+    if log.in_transaction:
+        raise ValueError("uncommitted attempt log")
+    if not _has_dispatch_column(log):
+        raise ValueError("missing dispatch evidence")
+    records = []
+    for epoch, seq, digest, tick, count, verdict, sent in log.execute(
+        "SELECT epoch,seq,digest,tick,attempt,verdict,sent FROM witness_attempts "
+        "WHERE journal=? ORDER BY id",
+        (journal_instance,),
+    ):
+        if sent not in (0, 1):
+            raise ValueError("missing dispatch evidence")
+        records.append(
+            {
+                "key": [journal_instance, epoch, seq],
+                "digest": digest,
+                "time": tick,
+                "attempt": count,
+                "result": verdict,
+                "sent": bool(sent),
+            }
+        )
+    return tuple(records)
 
 
 def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, available: bool) -> str:
@@ -160,6 +196,11 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
         raise ValueError("invalid rehearsal input")
     head = draft.boundary
     with transaction(log):
+        if not _has_dispatch_column(log):
+            # Preserve old counters and leave unknown historical dispatches NULL.
+            log.execute(
+                "ALTER TABLE witness_attempts ADD COLUMN sent INTEGER CHECK (sent IN (0, 1))"
+            )
         journal = head.journal_instance
         last = log.execute(
             "SELECT tick,verdict FROM witness_attempts WHERE journal=? ORDER BY id DESC LIMIT 1",
@@ -177,6 +218,7 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
             (journal, head.epoch, head.seq),
         ).fetchall()
         count = same[-1][3] if same else 0
+        sent = False
         if last and (last[1] in ("SPLIT_VIEW", "EXHAUSTED", "HELD") or tick < last[0]):
             verdict = "HELD"
         elif same and (same[0][0] != head.sha256 or same[0][1] != draft.frame):
@@ -188,10 +230,13 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
         elif same and tick - same[0][2] >= 60:
             verdict = "EXHAUSTED"
         else:
+            sent = True
             count += 1
             verdict = "RECORDED" if available else ("EXHAUSTED" if count >= 3 else "UNAVAILABLE")
         log.execute(
-            "INSERT INTO witness_attempts VALUES(NULL,?,?,?,?,?,?,?,?)",
+            "INSERT INTO witness_attempts"
+            "(journal,epoch,seq,digest,frame,tick,attempt,verdict,sent) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 head.journal_instance,
                 head.epoch,
@@ -201,6 +246,7 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
                 tick,
                 count,
                 verdict,
+                int(sent),
             ),
         )
     return verdict

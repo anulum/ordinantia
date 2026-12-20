@@ -180,3 +180,20 @@ sha256sum "$out"/*.whl
 
 Repeat with the same interpreter and tools. Compare both wheels byte for
 byte. The validation job also checks that each packaged file has mode 0644.
+
+## Offline retry evidence
+
+Run `python -m pytest tests/test_witness.py` to exercise competing writers,
+restart, elapsed time and attempt limits. On a separate connection to the
+rehearsal log, call `ordinantia.witness.attempt_trace(log, journal_instance)`.
+Rows follow insertion order. Each contains the journal, epoch and sequence
+in `key`, plus `digest`, `time`, `attempt`, `result` and a boolean `sent`.
+The third failed simulated dispatch and an expired timer both produce
+`EXHAUSTED`. Only the former has `sent=true`. No network delivery occurs.
+
+Stop older writers and back up the rehearsal database before upgrading.
+The first write adds a nullable column in the same transaction. Historical
+rows retain their counters and have unknown dispatch status. Export rejects
+an affected journal as a whole. Preserve the updated log if rolling back.
+Use a backup only for isolated replay, since resuming from an earlier
+counter could repeat attempts. A trace alone grants no authority to migrate.

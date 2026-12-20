@@ -177,3 +177,76 @@ def test_failed_attempt_commit_releases_writer(tmp_path: Path) -> None:
         assert witness.rehearse_attempt(log, first, tick=1, available=True) == "RECORDED"
     with closing(sqlite3.connect(path)) as reader:
         assert reader.execute("SELECT tick,attempt FROM witness_attempts").fetchall() == [(1, 1)]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_concurrent_dispatch_evidence(tmp_path: Path, available: bool) -> None:
+    """One journal has one send budget across concurrent independent SQLite writers."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    path = tmp_path / "writers.sqlite"
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, _ = pair(db)
+    with closing(sqlite3.connect(path)) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+    barrier = Barrier(6, timeout=30)
+
+    def run() -> str:
+        with closing(sqlite3.connect(path, timeout=30, autocommit=True)) as connection:
+            barrier.wait()
+            return witness.rehearse_attempt(connection, first, tick=5, available=available)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        jobs = [pool.submit(run) for _ in range(6)]
+        results = [job.result() for job in jobs]
+    expected = (
+        ["RECORDED"] + ["REPLAY"] * 5
+        if available
+        else ["UNAVAILABLE", "UNAVAILABLE", "EXHAUSTED"] + ["HELD"] * 3
+    )
+    assert sorted(results) == sorted(expected)
+    with closing(sqlite3.connect(path)) as reader:
+        assert witness.attempt_trace(reader, "another") == ()
+        trace = witness.attempt_trace(reader, "test")
+        assert trace == tuple(
+            {
+                "key": ["test", 1, 1],
+                "time": 5,
+                "attempt": min(index + 1, 1 if available else 3),
+                "sent": index < (1 if available else 3),
+                "result": verdict,
+                "digest": first.boundary.sha256,
+            }
+            for index, verdict in enumerate(expected)
+        )
+        assert all(type(row["sent"]) is bool for row in trace)
+
+
+def test_elapsed_budget_and_legacy_evidence(tmp_path: Path) -> None:
+    """Distinguish a timer refusal from dispatch and preserve pre-upgrade counters."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, _ = pair(db)
+    with closing(sqlite3.connect(tmp_path / "elapsed.sqlite")) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+        assert witness.rehearse_attempt(log, first, tick=1, available=False) == "UNAVAILABLE"
+        assert witness.rehearse_attempt(log, first, tick=61, available=True) == "EXHAUSTED"
+        assert [row["sent"] for row in witness.attempt_trace(log, "test")] == [True, False]
+        log.execute("BEGIN")
+        with pytest.raises(ValueError, match="uncommitted"):
+            witness.attempt_trace(log, "test")
+    path = tmp_path / "previous.sqlite"
+    with closing(sqlite3.connect(path)) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+        witness.rehearse_attempt(log, first, tick=1, available=False)
+        log.execute("ALTER TABLE witness_attempts DROP COLUMN sent")
+        with pytest.raises(ValueError, match="missing dispatch evidence"):
+            witness.attempt_trace(log, "test")
+    with closing(sqlite3.connect(path)) as log:
+        assert witness.rehearse_attempt(log, first, tick=2, available=True) == "RECORDED"
+        assert log.execute("SELECT attempt,sent FROM witness_attempts ORDER BY id").fetchall() == [
+            (1, None),
+            (2, 1),
+        ]
+        with pytest.raises(ValueError, match="missing dispatch evidence"):
+            witness.attempt_trace(log, "test")
