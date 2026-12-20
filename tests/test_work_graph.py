@@ -231,3 +231,35 @@ def test_namespace_push_refusal(tmp_path: Path) -> None:
     hook.symlink_to(other)
     with pytest.raises(PermissionError, match="push refusal"):
         source.check_heads()
+
+
+def test_configuration_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reload shared includes and worktree restrictions on every pass."""
+    shared = tmp_path / "shared"
+    extra = tmp_path / "extra"
+    extra.write_text("[user]\n name = test\n")
+    shared.write_text("[include]\n path = extra\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(shared))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    heads = {
+        name: publish(tmp_path / name, json.dumps(definition(name + "-1")).encode(), name + "-1")
+        for name in ("ABC", "DEF")
+    }
+    source = Snapshot("local", heads, "0" * 64)
+    source.check_heads()
+    extra.write_text('[remote "blocked"]\n url = file:///missing\n')
+    with pytest.raises(PermissionError, match="remote configured"):
+        source.check_heads()
+    extra.write_text("[core]\n hooksPath = other\n")
+    with pytest.raises(PermissionError, match="overridden"):
+        source.check_heads()
+    extra.write_text("")
+    source.check_heads()
+    repo = heads["DEF"].repository
+    git(repo, "config", "core.repositoryformatversion", "1")
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    (repo / "config.worktree").write_text("[core]\n hooksPath = other\n")
+    with pytest.raises(PermissionError, match="overridden"):
+        source.check_heads()
+    (repo / "config.worktree").write_text("")
+    source.check_heads()

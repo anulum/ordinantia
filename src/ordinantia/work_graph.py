@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
 
+from dulwich.config import Config, StackedConfig
 from dulwich.objects import Blob, Commit, ObjectID, Tree
 from dulwich.repo import Repo
 
@@ -44,9 +45,8 @@ class Namespace:
     commit: str
 
 
-def _check_local(repo: Repo, root: Path) -> None:
-    """Require the local refusal hook without executing repository code."""
-    config = repo.get_config_stack()
+def _check_config(config: Config) -> None:
+    """Reject forbidden settings at any level of the Git configuration."""
     if any(section[0].lower() == b"remote" for section in config.sections()):
         raise PermissionError("namespace remote configured")
     try:
@@ -55,6 +55,14 @@ def _check_local(repo: Repo, root: Path) -> None:
         pass
     else:
         raise PermissionError("namespace hooks path overridden")
+
+
+def _check_local(repo: Repo, root: Path) -> None:
+    """Require the local refusal hook without executing repository code."""
+    local = repo.get_config()
+    _check_config(local)
+    if local.get_boolean((b"extensions",), b"worktreeconfig", False):
+        _check_config(repo.get_worktree_config())
     hook = root / "hooks" / "pre-push"
     if (
         hook.is_symlink()
@@ -136,6 +144,9 @@ class Snapshot:
                 if not repo.bare or not valid_oid(pin.commit) or repo.head().decode() != pin.commit:
                     raise PermissionError("unapproved namespace head")
                 _check_local(repo, pin.repository)
+        # The host backends are shared by every namespace in this pass.
+        # Reopen them on the final pass, including all their included files.
+        _check_config(StackedConfig.default())
 
     def read(self, envelope: Document, service_key: Document) -> dict[str, Document]:
         """Verify the signed snapshot and reconstruct its complete dependency graph."""

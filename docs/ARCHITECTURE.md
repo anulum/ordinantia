@@ -235,6 +235,13 @@ key. Keep all nested inputs immutable during use. Take the repository
 paths, key and accepted revisions from host policy. Never accept them
 from the reader or allow a failed signature to select the unsigned path.
 
+Keep the host Git configuration stable under the publication lock. The
+reader checks each bare repository, local settings, enabled worktree
+configuration and push refusal hook on every pass. Each pass reads the
+shared Git configuration once across all namespaces. The second pass
+after graph verification reloads the shared configuration and includes.
+No configuration result survives into the next publication.
+
 The feed withdraws all readers before loading Git objects on a worker.
 Every binding must belong to the signed hub. The worker verifies the
 signature, heads, graph closure and definitions, then derives the pins.
