@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .core_transport import CoreConnector, CoreEndpoint
 from .listing import ReaderSession
@@ -20,6 +20,7 @@ from .service import ExecutionService
 from .service_host import OperatorConnection, supervise_core
 from .service_store import ServiceVolume, capture_restart
 from .storage import PressureQueue, StorageMonitor
+from .witness_recovery import RestartEvidence
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ class WorkHost:
     pressure: PressureQueue
     build: Callable[[StorageMonitor], ExecutionService]
     observe: Callable[[asyncio.Event], None]
+
+    settlement: Callable[[], RestartEvidence] | None = field(default=None, kw_only=True)
 
     def _service(self, monitor: StorageMonitor) -> ExecutionService:
         service = self.build(monitor)
@@ -76,6 +79,17 @@ class WorkHost:
                     ),
                     queue=self.pressure,
                 )
+                if self.settlement is not None:
+                    evidence = self.settlement()
+                    evidence.verify(db, raw, pin)
+
+                def build() -> ExecutionService:
+                    # The peer handshake awaited network I/O. Reuse the pins, never the verdict.
+                    if self.settlement is not None:
+                        evidence.verify(db, raw, pin)
+                        peer.lease.require_binding(peer, self.namespace)
+                    return self._service(monitor)
+
                 connector = CoreConnector(
                     peer.hub,
                     peer.sender,
@@ -85,7 +99,7 @@ class WorkHost:
                     peer.closed,
                     peer.registration,
                     peer.sign,
-                    lambda: self._service(monitor),
+                    build,
                     operator_public_key=peer.operator_public_key,
                     lease=peer.lease,
                 )

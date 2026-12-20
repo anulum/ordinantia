@@ -882,3 +882,33 @@ Success returns the original resolution bytes for comparison only. On any
 error keep the journal paused. Investigate conflicting evidence in the
 review store. Recover outstanding attempts separately before trying again.
 This check neither sends events nor authorizes a live restart.
+
+### Rehearse startup with a settled journal
+
+For an offline rehearsal, pass a trusted factory as the keyword argument
+`WorkHost(settlement=..., ...)`. Each connection attempt calls it once
+to obtain a `witness_recovery.RestartEvidence` with the inputs above.
+The host supplies the open journal and the exact bytes and digest from
+its restart provider. Configure both providers outside the RPC surface.
+
+The host verifies settlement before dialing Core. After receiving the
+welcome frame, it verifies the same evidence again before constructing
+the service or registering the work prefix. The host holds its directory
+lock across both checks. Each database transaction ends before network
+I/O. Keep the independent inputs stable and make `current` reject any
+loss of the external fence, including during the handshake. Retain the
+connections in the owning process and close them after supervision.
+
+A reconnect requires a fresh check even if the service journal has not
+changed. After new events or receipts, supply an updated restart bundle
+and matching evidence. On refusal keep the service offline and reconcile
+the journal separately. Never retry by removing the factory. Omitting it
+selects the original rehearsal path without witness verification. Neither
+path provides production activation or ongoing authorization after startup.
+
+During the settlement check, `RestartEvidence.verify` preserves a
+resolver's existing `Hold`. It reports loss of the external fence as
+`stale_fence`, a conflicting ledger tip as `stale_witness`, and missing
+ledger entries or SQLite access failures as `missing_evidence`. Other
+invalid or untrusted inputs yield `untrusted_proof`. Keep the chained
+exception local. A hold never permits automatic fallback.

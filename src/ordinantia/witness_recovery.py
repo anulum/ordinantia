@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from .delivery import Destination
 from .leases import transaction
@@ -85,3 +86,53 @@ def verify_restart(
             resolver._retained(record, proof.delivery, proof.registration)
             proof.snapshot.check()
             return result
+
+
+@dataclass(frozen=True, kw_only=True)
+class RestartEvidence:
+    """Host-owned evidence for a single offline connection attempt."""
+
+    log: sqlite3.Connection
+    resolver: Resolver
+    record: Reservation
+    previous: Boundary
+    tip: Head
+    policy_sha256: str
+    manifest: Manifest
+    destinations_sha256: str
+    readers: Mapping[tuple[Destination, int], sqlite3.Connection]
+    current: Callable[[], bool]
+
+    def verify(self, source: sqlite3.Connection, raw: bytes, pin: str) -> None:
+        """Require settlement against this attempt's original independent pins."""
+        try:
+            verify_restart(
+                source,
+                self.log,
+                self.resolver,
+                self.record,
+                raw=raw,
+                restart_sha256=pin,
+                previous=self.previous,
+                tip=self.tip,
+                policy_sha256=self.policy_sha256,
+                manifest=self.manifest,
+                destinations_sha256=self.destinations_sha256,
+                readers=self.readers,
+                current=self.current,
+            )
+        except sqlite3.Error as exc:
+            raise Hold("missing_evidence") from exc
+        except (PermissionError, ValueError) as exc:
+            # Preserve existing Hold reasons and chain the original local diagnostic.
+            reason = {
+                "stale destination snapshot": "stale_fence",
+                "lost witness snapshot": "stale_fence",
+                "witness authority lost": "stale_fence",
+                "missing ledger position": "missing_evidence",
+                "missing registration": "missing_evidence",
+                "missing delivery": "missing_evidence",
+                "independent tip mismatch": "stale_witness",
+                "wrong witness tip": "stale_witness",
+            }.get(str(exc), "untrusted_proof")
+            raise Hold(reason) from exc

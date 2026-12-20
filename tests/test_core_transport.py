@@ -20,7 +20,7 @@ import ssl
 import subprocess
 import sys
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -34,15 +34,78 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from ordinantia import witness
+from ordinantia import witness_outbox as outbox
 from ordinantia.core_transport import CoreConnector, CoreSocket, OperatorLease
+from ordinantia.delivery import Destination
 from ordinantia.journal import Document
 from ordinantia.service import ExecutionService, WorkService
 from ordinantia.service_host import ReconnectExhausted, TransportLost, supervise_core
 from ordinantia.service_runtime import WorkHost
 from ordinantia.service_store import ServiceVolume, capture_restart
 from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
+from ordinantia.witness_destinations import Manifest, Route
+from ordinantia.witness_ledger import commission
+from ordinantia.witness_recovery import RestartEvidence
+from ordinantia.witness_resolution import (
+    Hold,
+    Resolver,
+    commission_floor,
+    commission_review,
+    install,
+)
 from tests.test_journal import claim, initialize
 from tests.test_service_store import _append
+from tests.test_witness import PIN, START
+from tests.test_witness_ledger import _ledger
+from tests.test_witness_range import LEDGER, Issuer
+
+
+def _settled(volume: ServiceVolume, stack: ExitStack) -> RestartEvidence:
+    log, receiver, ledger_db, floor, review = [
+        stack.enter_context(closing(sqlite3.connect(":memory:"))) for _ in range(5)
+    ]
+    dest = Destination("loop", "listener")
+    manifest = Manifest(8, (Route("ABC", dest, 3),))
+    with volume.open() as db:
+        db.backup(receiver)
+        draft = witness.reconstruct(db, START, 1, PIN)
+    log.executescript(witness.RETRY_SCHEMA)
+    outbox.provision(log)
+    install(log)
+    commission(ledger_db, LEDGER)
+    commission_floor(floor, LEDGER)
+    commission_review(review)
+    writer = outbox.Writer(lambda _: True, ledger_id=LEDGER)
+    rec = outbox.reserve(
+        log,
+        writer,
+        draft,
+        tick=1,
+        generation=8,
+        policy_sha256=PIN,
+        destinations_sha256=manifest.digest(),
+    )
+    issuer = Issuer(rec)
+    ledger = _ledger(ledger_db, issuer)
+    ack = ledger.register(rec)
+    outbox.acknowledge(log, writer, rec, ack, issuer)
+    meta = outbox.claim(log, writer, rec, ack, issuer, consume=ledger.consume)
+    proof = ledger.accept(rec, meta)
+    resolver = Resolver(ledger, floor, review, 8, 12, lambda r, f: r == rec and f == 12)
+    resolver.resolve(log, rec, offered=proof)
+    return RestartEvidence(
+        log=log,
+        resolver=resolver,
+        record=rec,
+        previous=START,
+        tip=resolver.position(),
+        policy_sha256=PIN,
+        manifest=manifest,
+        destinations_sha256=manifest.digest(),
+        readers={(dest, 3): receiver},
+        current=lambda: True,
+    )
 
 
 def contexts(path: Path) -> tuple[ssl.SSLContext, ssl.SSLContext, str]:
@@ -512,6 +575,50 @@ def test_tls_operator(tmp_path: Path) -> None:
             with pytest.raises(PermissionError, match="observer refused"):
                 await replace(host, observe=reject).serve_uwg(retry_delays_ms=())
             assert sockets[-1].writer.is_closing()
+
+            with ExitStack() as stack:
+                evidence = _settled(volume, stack)
+                baseline = len(sockets), len(stores)
+                messages.clear()
+                inactive = replace(evidence, current=lambda: False)
+                with pytest.raises(Hold, match="stale_fence"):
+                    await replace(host, settlement=lambda: inactive).serve_uwg(retry_delays_ms=(1,))
+                empty = stack.enter_context(closing(sqlite3.connect(":memory:")))
+                with pytest.raises(Hold, match="missing_evidence") as missing:
+                    await replace(host, settlement=lambda: replace(evidence, log=empty)).serve_uwg(
+                        retry_delays_ms=()
+                    )
+                assert isinstance(missing.value.__cause__, sqlite3.OperationalError)
+                assert (len(sockets), len(stores)) == baseline
+
+                async def rotate_witness_on_dial() -> CoreSocket:
+                    socket = await dial()
+                    # Revoke the signing key while the host waits for Core.
+                    issuer.key = Ed25519PrivateKey.generate()
+                    return socket
+
+                issuer = cast(Issuer, evidence.resolver.ledger.roster)
+                key = issuer.key
+                with pytest.raises(Hold, match="untrusted_proof") as untrusted:
+                    await replace(
+                        host,
+                        endpoint=replace(connect, dial=rotate_witness_on_dial),
+                        settlement=lambda: evidence,
+                    ).serve_uwg(retry_delays_ms=(1,))
+                assert sockets[-1].writer.is_closing()
+                assert isinstance(untrusted.value.__cause__, PermissionError)
+                assert str(untrusted.value.__cause__) == "untrusted witness signature"
+                assert not messages and sessions.empty() and len(stores) == baseline[1]
+                issuer.key = key
+                attempts_left = iter((evidence, inactive))
+                with pytest.raises(Hold, match="stale_fence"):
+                    await replace(host, settlement=lambda: next(attempts_left)).serve_uwg(
+                        retry_delays_ms=(1,)
+                    )
+                assert [m["type"] for m in messages] == ["service.register"]
+                assert not sessions.get_nowait().is_set()
+                assert (len(sockets), len(stores)) == (baseline[0] + 2, baseline[1] + 1)
+                assert _other_writer(volume.directory) == 0
 
             def changed() -> tuple[bytes, str]:
                 if not sessions.empty():
