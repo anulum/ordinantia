@@ -914,7 +914,10 @@ def test_listing_refusal_and_rollback(service_path: Path) -> None:
     changed: dict[str, object] = dict(items[0], severity="P1")
     refuse("disagrees", replace(grant, definition_pins={"ABC-1": jcs_sha256(changed)}), [changed])
     with volume.open() as db, db:
-        db.execute("UPDATE uwg_items SET state=''")
+        db.execute("UPDATE uwg_items SET namespace='DEF' WHERE item_id='ABC-1'")
+    refuse("listing disagrees with journal", grant, items)
+    with volume.open() as db, db:
+        db.execute("UPDATE uwg_items SET namespace='ABC',state=''")
     refuse("invalid listing row", grant, items)
     with closing(sqlite3.connect(index)) as check:
         check.execute("CREATE TABLE unexpected(x)")
