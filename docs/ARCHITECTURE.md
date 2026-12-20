@@ -410,6 +410,47 @@ stale snapshots. Keep signing keys with the issuer and authorize only
 the two signing callbacks. This adapter neither loads private keys
 nor authenticates the origin of the supplied public records.
 
+### Authenticate a signed operator enrollment
+
+For an externally issued enrollment use `install_signed` from
+`ordinantia.operator_issuer` in place of the lower-level
+`provider.install`. Do not fall back to an unsigned installation on
+failure. The host must already trust both Core bundles, the exact work
+grant and the retained decision. A service signature alone cannot grant
+access or promote a rehearsal into production.
+
+1. The approval authority computes `operator_statement` from the approved
+   enrollment, positive generation, issuer key stem, anchored time, root
+   and revocation list. Preserve its SHA-256 with those decision fields
+   independently of the candidate and the work volume. Never restore
+   the expected generation from a submitted envelope.
+2. The delegated `uwg_service` issuer signs those canonical bytes with
+   hybrid DSSE using the module's `DOMAIN`. The service delegation must
+   cover the Core sender. Use a separate Ed25519 key for transport.
+3. Provide the root, revocations, delegation chain and signed envelope
+   in `OperatorEvidence`. Keep the host decision available as a stable
+   immutable object, including across reconnects. Reconstruct it after
+   restart only from the independent authority.
+
+```python
+endpoint = install_signed(
+    provider, enrollment, evidence,
+    current=active_decision,
+    dial=dial, closed=ConnectionClosed,
+    registration=registration, sign=sign,
+)
+```
+
+The verifier checks the signature, identity, trust lifetime and scheduled
+withdrawals at installation. Every subsequent grant check, including the
+final transaction check, compares the retained decision by identity.
+Keep `active_decision()` local, synchronous and free of I/O. Return
+`None` on loss of authority. Forward withdrawal to the provider on
+the event loop to stop idle sessions too. Changes to the approval,
+revocations or trust root require a new decision. Rolling back the host's
+independent decision store together with the service remains outside
+this protection.
+
 ### Bind a Core WebSocket over TLS
 
 Pass an `ordinantia.core_transport.CoreConnector` to `supervise_core`.

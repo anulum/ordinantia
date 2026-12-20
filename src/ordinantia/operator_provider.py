@@ -103,7 +103,8 @@ def _expiry(deadline: datetime, keys: tuple[CoreKey, CoreKey]) -> datetime:
 
 
 class _EnrollmentLease(OperatorLease):
-    def __init__(self, source: CoreEnrollment) -> None:
+    def __init__(self, source: CoreEnrollment, guard: Callable[[], None] | None) -> None:
+        self.guard = guard
         labels = (source.hub, source.namespace, source.sender, source.key_id)
         if not all(isinstance(x, str) and x and x.isprintable() and x == x.strip() for x in labels):
             raise ValueError("invalid Core operator scope")
@@ -118,6 +119,8 @@ class _EnrollmentLease(OperatorLease):
         """Retire the grant permanently if either trusted record is replaced."""
         super().require_current()
         try:
+            if self.guard is not None:
+                self.guard()
             first, second = self.source._pair()
             if first is not self.keys[0] or second is not self.keys[1]:
                 raise PermissionError("replaced Core operator key")
@@ -160,10 +163,11 @@ class OperatorProvider:
         closed: type[Exception],
         registration: Callable[[], Document],
         sign: Callable[[Document, str, str, int], Document],
+        guard: Callable[[], None] | None = None,
     ) -> CoreEndpoint:
         """Withdraw first, even when the replacement cannot be admitted."""
         self.withdraw()
-        lease = _EnrollmentLease(enrollment)
+        lease = _EnrollmentLease(enrollment, guard)
         lease.require_current()
         self._lease = lease
         return CoreEndpoint(
