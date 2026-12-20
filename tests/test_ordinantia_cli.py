@@ -282,6 +282,10 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
         (folder / "checkpoint.v1.schema.json").read_bytes()
     )
     (folder / "proposals.v1.schema.json").write_text("true")
+    other_dialect = folder / "checkpoint.v1.schema.json"
+    checkpoint = json.loads(other_dialect.read_bytes())
+    checkpoint["$schema"] = "https://json-schema.org/draft/2019-09/schema"
+    other_dialect.write_text(json.dumps(checkpoint), encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-B", "-m", "ordinantia.cli", *command],
         cwd=package.parent,
@@ -301,5 +305,6 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
         "request.v1.schema.json": "invalid",
         "permit.v1.schema.json": "identity_mismatch",
         "proposals.v1.schema.json": "identity_mismatch",
+        "checkpoint.v1.schema.json": "identity_mismatch",
     }
     assert set(report["schemas"]) == set(expected) - set(report["issues"])
