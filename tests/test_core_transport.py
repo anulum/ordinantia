@@ -117,6 +117,29 @@ class Stream:
         await self.writer.wait_closed()
 
 
+def test_operator_deadline() -> None:
+    """Refuse expired grants synchronously and interrupt idle operation at expiry."""
+    with pytest.raises(ValueError, match="aware"):
+        OperatorLease(expires_at=datetime(2026, 1, 1))
+    expired = OperatorLease(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    with pytest.raises(PermissionError, match="withdrawn"):
+        expired.require_current()
+
+    async def exercise() -> None:
+        grant = OperatorLease(expires_at=datetime.now(UTC) + timedelta(milliseconds=500))
+
+        async def idle() -> None:
+            with grant.supervise():
+                await asyncio.Event().wait()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.create_task(idle()), 4)
+        with pytest.raises(PermissionError, match="withdrawn"):
+            grant.require_current()
+
+    asyncio.run(exercise())
+
+
 def test_tls_operator(tmp_path: Path) -> None:
     """Require authenticated TLS before registration, strict welcomes and scoped signatures."""
     server, client, pin = contexts(tmp_path)

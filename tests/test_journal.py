@@ -1807,6 +1807,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+    from ordinantia.core_transport import OperatorLease
     from ordinantia.seats import SCHEMA, SeatBinding, registration_scope
     from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget, WorkService
     from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
@@ -2129,6 +2130,17 @@ def test_shared_work_service(tmp_path: Path) -> None:
                     db.execute("DROP TRIGGER withdraw")
                     db.create_function("interrupt_write", 0, None)
                 assert not db.in_transaction and tuple(db.iterdump()) == before
+
+            operator = OperatorLease()
+            bound = session()
+            bound.bind_operator(operator.require_current)
+            with pytest.raises(PermissionError, match="already bound"):
+                bound.bind_operator(OperatorLease().require_current)
+            with bound.running():
+                with at_receipt(operator.revoke), pytest.raises(PermissionError, match="withdrawn"):
+                    bound.dispatch(call)
+                with pytest.raises(PermissionError, match="withdrawn"):
+                    bound.dispatch(a)
 
             def withdraw_authority(action: str) -> None:
                 nonlocal allowed, instant

@@ -233,6 +233,7 @@ class WorkService:
         readers: Callable[[], ReaderPool | None] | None = None,
     ) -> None:
         self._db = monitor.connection
+        self._operator: Callable[[], None] | None = None
         self._readers = readers
         self._hub = hub
         self._namespace = namespace
@@ -251,6 +252,17 @@ class WorkService:
             interval_ms,
             admit=self._admit,
         )
+
+    def bind_operator(self, require_current: Callable[[], None]) -> None:
+        """Bind a fresh service once to the trusted transport grant."""
+        if self._operator is not None:
+            raise PermissionError("service already bound to an operator")
+        require_current()
+        self._operator = require_current
+
+    def _check_operator(self) -> None:
+        if self._operator is not None:
+            self._operator()
 
     @contextmanager
     def running(self) -> Iterator[Self]:
@@ -380,6 +392,7 @@ class WorkService:
 
             def recheck() -> None:
                 admit()
+                self._check_operator()
                 if resolve() is not pool:
                     raise PermissionError("listing replaced")
 
@@ -394,6 +407,7 @@ class WorkService:
         return {"status": "fresh", "result": result}
 
     def _resolve(self, frame: Mapping[str, object]) -> SeatGate:
+        self._check_operator()
         identity = frame.get("identity")
         if (
             not isinstance(identity, dict)
@@ -443,6 +457,7 @@ class WorkService:
                 gate.admit(db, req)
                 if outcome.before_commit is not None:
                     outcome.before_commit()
+                self._check_operator()
 
             return replace(outcome, before_commit=check)
 

@@ -15,10 +15,12 @@ import hashlib
 import json
 import re
 import ssl
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Protocol
 
 from cryptography.exceptions import InvalidSignature
@@ -155,12 +157,30 @@ def _wire(closed: type[Exception]) -> Iterator[None]:
 class OperatorLease:
     """One host-controlled credential lifetime on the operator event loop."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, expires_at: datetime | None = None) -> None:
+        if expires_at is not None and expires_at.utcoffset() is None:
+            raise ValueError("operator expiry requires an aware timestamp")
+        self._expires = expires_at.astimezone(UTC) if expires_at is not None else None
+        self._deadline = (
+            time.monotonic() + (self._expires - datetime.now(UTC)).total_seconds()
+            if self._expires is not None
+            else None
+        )
         self._revoked = False
         self._tasks: set[asyncio.Task[object]] = set()
 
+    def _remaining(self) -> float | None:
+        if self._expires is None or self._deadline is None:
+            return None
+        return min(
+            self._deadline - time.monotonic(), (self._expires - datetime.now(UTC)).total_seconds()
+        )
+
     def require_current(self) -> None:
         """Reject reuse after withdrawal, including across reconnects."""
+        remaining = self._remaining()
+        if remaining is not None and remaining <= 0:
+            self.revoke()
         if self._revoked:
             raise PermissionError("operator credentials withdrawn")
 
@@ -180,11 +200,19 @@ class OperatorLease:
         task = asyncio.current_task()
         if task is None or task in self._tasks:
             raise RuntimeError("expected dedicated operator task")
+        remaining = self._remaining()
+        timer = (
+            asyncio.get_running_loop().call_later(remaining, self.revoke)
+            if remaining is not None
+            else None
+        )
         self._tasks.add(task)
         try:
             yield
         finally:
             self._tasks.remove(task)
+            if timer is not None:
+                timer.cancel()
 
 
 @dataclass(frozen=True)
@@ -286,4 +314,6 @@ class CoreConnector(CoreEndpoint):
                 await socket.send(wire)
             self.lease.require_current()
 
-        return OperatorConnection(self.hub, nonce, self.build(), receive, send, socket.close)
+        service = self.build()
+        service.bind_operator(self.lease.require_current)
+        return OperatorConnection(self.hub, nonce, service, receive, send, socket.close)

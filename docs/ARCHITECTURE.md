@@ -429,11 +429,20 @@ It cancels idle host tasks and retry sleeps. Await shutdown before
 replacing the endpoint and its signing callbacks. A dataclass copy
 shares the old lease unless given a fresh `OperatorLease()`.
 
-The connector checks the lease before and after signing and before
-delivering received frames. Already transmitted bytes and committed
-receipts cannot be recalled. The host must supply revocation signals
-and track expiry. Direct connector users manage idle cancellation
-themselves. No credential store is polled by the transport.
+For time-limited credentials pass `lease=OperatorLease(expires_at=expiry)`
+with the issuer's timezone-aware deadline. The earlier of UTC expiry
+and the initial monotonic lifetime controls admission. Reconnecting
+never renews the grant. A timer interrupts idle supervised hosts.
+Continue forwarding provider withdrawals and clock-change notifications.
+Without a deadline the host must signal expiry itself.
+
+The connector binds the service once, checks the grant around signing
+and checks it before delivering received frames. Forwarded writes check
+it again inside the transaction after the receipt and all other
+permission checks. Withdrawal there rolls back the write. Previously
+committed receipts and transmitted bytes cannot be recalled. Local
+maintenance has its own authority. Direct connector users manage idle
+cancellation themselves. The transport never polls a credential store.
 
 Before each dial the host obtains the restart bytes and independently
 retained digest from `restart()`. The journal must already contain events.
