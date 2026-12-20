@@ -1168,7 +1168,9 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
             with closing(sqlite3.connect(index)) as observer:
                 return int(observer.execute("SELECT count(*) FROM uwg_items_index").fetchone()[0])
 
-        with closing(managed):
+        from contextlib import ExitStack
+
+        with ExitStack() as pending, closing(managed):
             revoke = False
 
             def decision(seat: SeatBinding) -> ReadGrant | None:
@@ -1210,6 +1212,46 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
                 refresh()
             assert managed() is None and projected() == 0
             revoke = False
+            with rebuild_pool(
+                volume,
+                raw,
+                expected_sha256=hashlib.sha256(raw).hexdigest(),
+                mark=mark,
+                definition_pins=pins,
+                items=items,
+            ) as mixed:
+                selected = mixed
+                with (
+                    pytest.raises(PermissionError, match="incompatible"),
+                    mixed.attach_group((a, b), current={a: grants[a]}.get),
+                ):
+                    pytest.fail("partial group admitted")
+                assert projected() == 0
+                # A failed batch must allow the same seat to immediately retry.
+                with ExitStack() as independent:
+                    with mixed.attach_group((a,), current=decision):
+                        independent.enter_context(mixed.attach(b, current=decision))
+                        yield frame("b", limit=1)
+                        continuation = replies[-1].copy()["result"]["cursor"]
+                        assert continuation and projected() == 8
+                    assert projected() == 4
+                    yield frame("a")
+                    assert replies[-1] == {"status": "denied"}
+                    yield frame("b", cursor=continuation)
+                    assert [r["item_id"] for r in replies[-1]["result"]["items"]] == ["ABC-4"]
+                assert projected() == 0
+                selected = None
+            refresh((a,))
+            active = managed()
+            assert active is not None
+            pending.enter_context(active.attach(b, current=decision))
+            assert projected() == 8
+            managed.close()
+            assert projected() == 0
+            # A delayed detach cannot remove a successor's rows or touch a closed index.
+            refresh()
+            pending.close()
+            assert projected() == 8
             with pytest.raises(ValueError, match="already attached"):
                 refresh((a, a))
             assert managed() is None and projected() == 0

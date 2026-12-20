@@ -324,9 +324,6 @@ class ReaderPool:
             or not grant.visible <= self._ranked.keys()
         ):
             raise PermissionError("incompatible reader grant")
-        key = id(binding)
-        if key in self._readers:
-            raise ValueError("reader already attached")
         reader = _Listing(self._db, self._versions[0], self._index, grant, lambda: current(binding))
         prefix = secrets.token_hex(16) + ":"
         reader._prefix = prefix
@@ -336,47 +333,54 @@ class ReaderPool:
         reader._check()
         return reader
 
+    def _retire(self, keys: tuple[int, ...]) -> None:
+        # Pool shutdown may have already revoked outstanding attachment contexts.
+        if not self._readers or not keys:
+            return
+        retired = [self._readers.pop(key) for key in keys]
+        with transaction(self._index):
+            if _version(self._index) != self._versions[1]:
+                return
+            if not self._readers:
+                _reset(self._index)
+                return
+            self._index.executemany(
+                "DELETE FROM uwg_items_index WHERE namespace=? "
+                "AND filter_state>=? AND filter_state<?",
+                ((r._grant.namespace, r._prefix, r._prefix + "{") for r in retired),
+            )
+
     @contextmanager
-    def _generation(
-        self, bindings: tuple[SeatBinding, ...], current: Callable[[SeatBinding], ReadGrant | None]
+    def attach_group(
+        self,
+        bindings: tuple[SeatBinding, ...],
+        *,
+        current: Callable[[SeatBinding], ReadGrant | None],
     ) -> Iterator[None]:
-        """Install all initial readers on a new private pool before publication."""
+        """Attach all seats atomically and retire only this group's private ranges."""
+        staged: dict[int, _Listing] = {}
         with transaction(self._index):
             for binding in bindings:
-                self._readers[id(binding)] = self._stage_reader(binding, current)
-            for reader in self._readers.values():
+                key = id(binding)
+                if key in staged or key in self._readers:
+                    raise ValueError("reader already attached")
+                staged[key] = self._stage_reader(binding, current)
+            for reader in staged.values():
                 reader._check()
             self._check()
+        self._readers.update(staged)
         try:
             yield
         finally:
-            self._readers.clear()
-            with transaction(self._index):
-                if _version(self._index) == self._versions[1]:
-                    _reset(self._index)
+            self._retire(tuple(staged))
 
     @contextmanager
     def attach(
         self, binding: SeatBinding, *, current: Callable[[SeatBinding], ReadGrant | None]
     ) -> Iterator[None]:
         """Install a private range for one exact connection. Never share its cursors."""
-        key = id(binding)
-        with transaction(self._index):
-            reader = self._stage_reader(binding, current)
-        prefix = reader._prefix
-        grant = reader._grant
-        self._readers[key] = reader
-        try:
+        with self.attach_group((binding,), current=current):
             yield
-        finally:
-            del self._readers[key]
-            with transaction(self._index):
-                if _version(self._index) == self._versions[1]:
-                    self._index.execute(
-                        "DELETE FROM uwg_items_index WHERE namespace=? "
-                        "AND filter_state>=? AND filter_state<?",
-                        (grant.namespace, prefix, prefix + "{"),
-                    )
 
     def page(
         self,
@@ -425,7 +429,11 @@ def rebuild_pool(
             sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
         ) as index,
     ):
-        yield ReaderPool(db, index, mark, definition_pins, items, generation=generation)
+        pool = ReaderPool(db, index, mark, definition_pins, items, generation=generation)
+        try:
+            yield pool
+        finally:
+            pool._retire(tuple(pool._readers))
 
 
 class ReaderHost:
@@ -469,7 +477,7 @@ class ReaderHost:
                     items=items,
                 )
             )
-            pending.enter_context(pool._generation(bindings, current))
+            pending.enter_context(pool.attach_group(bindings, current=current))
             self._active = pending.pop_all()
             self._pool = pool
 

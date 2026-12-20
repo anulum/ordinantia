@@ -198,3 +198,10 @@ belongs to this generation. An external write invalidates the view and
 prevents this cleanup from deleting another generation. Keep the index
 private even after a failure. Independently attached readers still remove
 only their own range on detach.
+
+Use `pool.attach_group(bindings, current=resolve_grant)` to scope several
+readers together. A failed attachment leaves no registration behind.
+Leaving the group revokes only its members. Other attachments to the same
+open pool retain their rows and cursors. The last departure can clear the
+whole unchanged index. Closing the pool ends every remaining attachment
+before closing SQLite. A delayed context exit cannot affect a new pool.
