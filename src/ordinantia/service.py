@@ -21,7 +21,7 @@ import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
 
@@ -39,6 +39,7 @@ from . import (
 from .conformance import release_object
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
+from .listing import ReaderPool
 from .seats import SeatBinding, SeatGate
 from .storage import Handler, StorageMonitor
 from .writer import JournalWriter
@@ -229,7 +230,10 @@ class WorkService:
         authorize: Callable[[SeatBinding, Request], bool],
         clock: Callable[[], datetime],
         claim_exec: Handler,
+        readers: Callable[[], ReaderPool | None] | None = None,
     ) -> None:
+        self._db = monitor.connection
+        self._readers = readers
         self._hub = hub
         self._namespace = namespace
         self._current = current
@@ -333,6 +337,8 @@ class WorkService:
 
     def _reply(self, frame: Mapping[str, object]) -> dict[str, object]:
         try:
+            if frame.get("method") == "list_items":
+                return self._list_items(frame)
             receipt = self.dispatch(frame)
         except BlockingIOError:
             return {"status": "busy"}
@@ -344,6 +350,42 @@ class WorkService:
             "status": "replay" if receipt.replayed else "fresh",
             "result": json.loads(receipt.response_jcs),
         }
+
+    def _list_items(self, frame: Mapping[str, object]) -> dict[str, object]:
+        """Serve reads only on the authenticated stream, never via the mutation writer."""
+        gate = self._resolve(frame)
+        req = _body(frame, "work.list_items", self._namespace, gate)
+        if req.subject != self._namespace or not req.key.strip():
+            raise ValueError("invalid listing request")
+        resolve = self._readers
+        if resolve is None:
+            raise PermissionError("listing disabled")
+
+        def admit() -> None:
+            gate.admit(self._db, req)
+            if self._authorize(gate.binding, req) is not True:
+                raise PermissionError("listing denied")
+
+        with leases.transaction(self._db):
+            admit()
+            pool = resolve()
+            if pool is None:
+                raise PermissionError("listing unavailable")
+
+            def recheck() -> None:
+                admit()
+                if resolve() is not pool:
+                    raise PermissionError("listing replaced")
+
+            page = pool.page(self._db, gate.binding, self._namespace, req.params, recheck)
+            result = {
+                "namespace": self._namespace,
+                "uwgseq": page.mark.uwgseq,
+                "event_sha256": page.mark.event_sha256,
+                "items": [asdict(item) for item in page.items],
+                "cursor": page.cursor,
+            }
+        return {"status": "fresh", "result": result}
 
     def _resolve(self, frame: Mapping[str, object]) -> SeatGate:
         identity = frame.get("identity")
@@ -429,6 +471,7 @@ class ExecutionService(WorkService):
         local_landing: receipts.Resolver | None = None,
         completion_policy: completion.Policy | None = None,
         publication_policy: publication.Authority | None = None,
+        readers: Callable[[], ReaderPool | None] | None = None,
     ) -> None:
         self._publication_policy = publication_policy
         self._completion_policy = completion_policy
@@ -439,7 +482,6 @@ class ExecutionService(WorkService):
         self._review_policy = review_policy
         self._evidence = evidence
         self._preemption = preemption
-        self._db = monitor.connection
         self._build_policy = build_policy
         self._checkpoint = checkpoint
         super().__init__(
@@ -451,6 +493,7 @@ class ExecutionService(WorkService):
             authorize=authorize,
             clock=clock,
             claim_exec=self._claim,
+            readers=readers,
         )
 
     def _routes(self, claim: Handler) -> dict[str, Handler]:

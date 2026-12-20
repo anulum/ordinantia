@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import re
+import secrets
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -28,6 +29,7 @@ from typing import cast
 from .jcs import jcs_sha256
 from .leases import transaction
 from .recovery import Watermark
+from .seats import SeatBinding
 from .service_store import ServiceVolume
 from .validator import dependency_graph, explain_priorities
 
@@ -91,14 +93,16 @@ class Page:
 
 
 def _rows(
-    db: sqlite3.Connection, grant: ReadGrant, items: list[dict[str, object]]
+    db: sqlite3.Connection,
+    pins: Mapping[str, str],
+    visible: frozenset[str],
+    items: list[dict[str, object]],
 ) -> Iterator[ListedItem]:
-    pins = grant.definition_pins
     definitions = {str(i["id"]): i for i in items}
     if (
         len(definitions) != len(items)
         or definitions.keys() != pins.keys()
-        or not grant.visible <= pins.keys()
+        or not visible <= pins.keys()
     ):
         raise ValueError("incomplete listing definitions")
     for uid, row in definitions.items():
@@ -108,26 +112,28 @@ def _rows(
     graph = dependency_graph(items)
     if graph.keys() != pins.keys() or any(not deps <= pins.keys() for deps in graph.values()):
         raise ValueError("unresolved listing dependency")
-    scores = explain_priorities(grant.visible, items)
-    for uid, status in _states(db, grant):
+    scores = explain_priorities(visible, items)
+    for uid, status in _states(db, pins, visible):
         score = cast(float, scores[uid]["wsjf_score"])
         if not _STATE.fullmatch(status) or not math.isfinite(score) or score < 0:
             raise ValueError("invalid listing row")
         yield ListedItem(uid, status, str(scores[uid]["inherited_band"]), score)
 
 
-def _states(db: sqlite3.Connection, grant: ReadGrant) -> Iterator[tuple[str, str]]:
+def _states(
+    db: sqlite3.Connection, pins: Mapping[str, str], visible: frozenset[str]
+) -> Iterator[tuple[str, str]]:
     """Check hidden prerequisites too, without issuing a query per item."""
-    remaining = set(grant.definition_pins)
+    remaining = set(pins)
     for uid, scope, status, digest in db.execute(
         "SELECT item_id,namespace,state,definition_sha256 FROM uwg_items"
     ):
         if uid not in remaining:
             continue
-        if digest != grant.definition_pins[uid] or uid.partition("-")[0] != scope:
+        if digest != pins[uid] or uid.partition("-")[0] != scope:
             raise ValueError("listing disagrees with journal")
         remaining.remove(uid)
-        if uid in grant.visible:
+        if uid in visible:
             yield uid, status
     if remaining:
         raise ValueError("missing listing item")
@@ -147,6 +153,7 @@ class _Listing:
         grant: ReadGrant,
         current: Callable[[], ReadGrant | None],
     ) -> None:
+        self._prefix = ""
         self._journal = journal
         self._index = index
         self._grant = grant
@@ -181,7 +188,7 @@ class _Listing:
             raise ValueError("invalid listing scope")
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("invalid listing limit")
-        scope = (namespace, state or "")
+        scope = (namespace, self._prefix + (state or ""))
         start = ("", 0.0, "")
         if cursor is not None:
             if not isinstance(cursor, str) or not re.fullmatch("[0-9a-f]{64}", cursor):
@@ -201,6 +208,37 @@ class _Listing:
         )
         self._check()
         return Page(self._grant.mark, result, rows[limit - 1][-1] if len(rows) > limit else None)
+
+
+def _reset(index: sqlite3.Connection) -> None:
+    schema = index.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL").fetchall()
+    if schema and schema != [(_SCHEMA,)]:
+        raise ValueError("incompatible listing index")
+    if schema:
+        index.execute("DELETE FROM uwg_items_index")
+    else:
+        index.execute(_SCHEMA)
+
+
+def _insert(
+    index: sqlite3.Connection, namespace: str, prefix: str, rows: Iterator[ListedItem]
+) -> None:
+    index.executemany(
+        "INSERT INTO uwg_items_index VALUES (?,?,?,?,?,?,lower(hex(randomblob(32))))",
+        (
+            (namespace, prefix + scope, row.inherited_band, -row.wsjf_score, row.item_id, row.state)
+            for row in rows
+            for scope in ("", row.state)
+        ),
+    )
+
+
+def _head(db: sqlite3.Connection, mark: Watermark) -> None:
+    head = db.execute(
+        "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+    ).fetchone()
+    if type(mark.uwgseq) is not int or head != (mark.uwgseq, mark.event_sha256):
+        raise ValueError("stale listing watermark")
 
 
 @contextmanager
@@ -224,34 +262,131 @@ def rebuild_index(
     ):
         listing = _Listing(db, index, grant, current)
         listing._check()
-        head = db.execute(
-            "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
-        ).fetchone()
-        if head != (grant.mark.uwgseq, grant.mark.event_sha256):
-            raise ValueError("stale listing watermark")
+        _head(db, grant.mark)
         with transaction(index):
-            schema = index.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL").fetchall()
-            if schema and schema != [(_SCHEMA,)]:
-                raise ValueError("incompatible listing index")
-            if schema:
-                index.execute("DELETE FROM uwg_items_index")
-            else:
-                index.execute(_SCHEMA)
-            index.executemany(
-                "INSERT INTO uwg_items_index VALUES (?,?,?,?,?,?,lower(hex(randomblob(32))))",
-                (
-                    (
-                        grant.namespace,
-                        scope,
-                        row.inherited_band,
-                        -row.wsjf_score,
-                        row.item_id,
-                        row.state,
-                    )
-                    for row in _rows(db, grant, deepcopy(items))
-                    for scope in ("", row.state)
-                ),
+            _reset(index)
+            _insert(
+                index,
+                grant.namespace,
+                "",
+                _rows(db, grant.definition_pins, grant.visible, deepcopy(items)),
             )
             listing._check()
         listing._check()
         yield listing
+
+
+class ReaderPool:
+    """One host-owned generation. Attach seats on the service event loop."""
+
+    def __init__(
+        self,
+        db: sqlite3.Connection,
+        index: sqlite3.Connection,
+        mark: Watermark,
+        pins: Mapping[str, str],
+        items: list[dict[str, object]],
+    ) -> None:
+        self._db = db
+        self._index = index
+        self._mark = mark
+        self._pins = dict(pins)
+        self._versions = (_version(db), _version(index))
+        self._readers: dict[int, _Listing] = {}
+        _head(db, mark)
+        self._ranked = {
+            r.item_id: r for r in _rows(db, self._pins, frozenset(self._pins), deepcopy(items))
+        }
+        with transaction(index):
+            self._check()
+            _reset(index)
+
+    def _check(self) -> None:
+        if self._versions != (_version(self._db), _version(self._index)):
+            raise ValueError("stale reader pool")
+
+    @contextmanager
+    def attach(
+        self, binding: SeatBinding, *, current: Callable[[SeatBinding], ReadGrant | None]
+    ) -> Iterator[None]:
+        """Install a private range for one exact connection. Never share its cursors."""
+        grant = current(binding)
+        if (
+            grant is None
+            or grant.mark != self._mark
+            or grant.definition_pins != self._pins
+            or not grant.visible <= self._ranked.keys()
+        ):
+            raise PermissionError("incompatible reader grant")
+        key = id(binding)
+        if key in self._readers:
+            raise ValueError("reader already attached")
+        reader = _Listing(self._db, self._index, grant, lambda: current(binding))
+        prefix = secrets.token_hex(16) + ":"
+        reader._prefix = prefix
+        with transaction(self._index):
+            self._check()
+            reader._check()
+            _insert(self._index, grant.namespace, prefix, (self._ranked[k] for k in grant.visible))
+            reader._check()
+        self._readers[key] = reader
+        try:
+            yield
+        finally:
+            del self._readers[key]
+            with transaction(self._index):
+                if _version(self._index) == self._versions[1]:
+                    self._index.execute(
+                        "DELETE FROM uwg_items_index WHERE namespace=? "
+                        "AND filter_state>=? AND filter_state<?",
+                        (grant.namespace, prefix, prefix + "{"),
+                    )
+
+    def page(
+        self,
+        db: sqlite3.Connection,
+        binding: SeatBinding,
+        namespace: str,
+        params: Mapping[str, object],
+        recheck: Callable[[], None],
+    ) -> Page:
+        """Resolve an authenticated seat after service admission on the same journal."""
+        reader = self._readers.get(id(binding))
+        if reader is None or _main_path(db) != _main_path(self._db):
+            raise PermissionError("unbound listing reader")
+        state, cursor, limit = params.get("state"), params.get("cursor"), params.get("limit", 100)
+        if (
+            params.keys() - {"state", "cursor", "limit"}
+            or (state is not None and not isinstance(state, str))
+            or (cursor is not None and not isinstance(cursor, str))
+            or type(limit) is not int
+        ):
+            raise ValueError("invalid listing parameters")
+        page = reader.list_items(namespace, state=state, cursor=cursor, limit=limit)
+        recheck()
+        reader._check()
+        return page
+
+
+def _main_path(db: sqlite3.Connection) -> str:
+    return str(next(path for _, name, path in db.execute("PRAGMA database_list") if name == "main"))
+
+
+@contextmanager
+def rebuild_pool(
+    volume: ServiceVolume,
+    raw: bytes,
+    *,
+    expected_sha256: str,
+    mark: Watermark,
+    definition_pins: Mapping[str, str],
+    items: list[dict[str, object]],
+) -> Iterator[ReaderPool]:
+    """Verify one shared snapshot and score it once before attaching readers."""
+    with (
+        volume.restart(raw, expected_sha256=expected_sha256) as db,
+        closing(
+            sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
+        ) as index,
+    ):
+        yield ReaderPool(db, index, mark, definition_pins, items)

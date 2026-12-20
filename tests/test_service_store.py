@@ -975,3 +975,216 @@ def test_replay_namespace_limits(service_path: Path, namespace: str) -> None:
     assert board()
     assert events().board_refresh is None
     assert sent == ["work.event_published", "work.board_summary"]
+
+
+def test_authenticated_reader_pool(service_path: Path) -> None:
+    """Interleave signed seats and replace one grant without resetting another cursor."""
+    import asyncio
+    import hashlib
+    from collections.abc import AsyncIterator
+    from time import monotonic_ns
+    from typing import Any
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+    from ordinantia.listing import ReaderPool, ReadGrant, rebuild_pool
+    from ordinantia.seats import SeatBinding, registration_scope
+    from ordinantia.service import ExecutionService
+    from ordinantia.service_store import capture_restart
+    from ordinantia.storage import PressureQueue, StorageMonitor
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    seats: dict[str, SeatBinding] = {}
+    now = datetime(2026, 12, 15, tzinfo=UTC)
+
+    def frame(name: str, **params: object) -> dict[str, object]:
+        return dict(
+            type="service.forward",
+            prefix="work",
+            method="list_items",
+            token_id="1" * 48,
+            identity=dict(bound_name=name, key_source="bundle", pinned_key_id=name),
+            connection_tag=name,
+            body=dict(key="same", subject="ABC", params=params),
+        )
+
+    def join(name: str) -> dict[str, object]:
+        key = Ed25519PrivateKey.generate()
+        seat = SeatBinding(
+            delivery.SessionIdentity(delivery.Destination("hub", name), name, "operator"),
+            name,
+            "project",
+            "vendor",
+            "model",
+            "host",
+            "a" * 64,
+            key.public_key().public_bytes_raw(),
+        )
+        seats[name] = seat
+        req = journal.Request(
+            name, "reg", "ABC", journal.seat_subject("ABC", name), "work.register_seat", {}
+        )
+        start, end = "2026-12-15T00:00:00Z", "2026-12-15T01:00:00Z"
+        stmt = seat.statement(start, end, registration_scope(req))
+        sig = key.sign(canonicalise_jcs(stmt).encode()).hex()
+        return dict(
+            frame(name),
+            method="register_seat",
+            body=dict(key="reg", params=dict(issued=start, expires=end, signature=sig)),
+        )
+
+    items: list[dict[str, object]] = [{"id": f"ABC-{i}"} for i in range(1, 5)]
+    pins = {str(i["id"]): jcs_sha256(i) for i in items}
+    replies: list[dict[str, Any]] = []
+    selected: ReaderPool | None = None
+    switch: list[ReaderPool | None] = []
+
+    def resolve() -> ReaderPool | None:
+        return switch.pop(0) if switch else selected
+
+    allowed = True
+
+    async def send(message: dict[str, object]) -> None:
+        assert not db.in_transaction
+        if message["type"] == "service.reply":
+            assert isinstance(message["body"], dict)
+            replies.append(message["body"])
+
+    async def incoming() -> AsyncIterator[dict[str, object]]:
+        nonlocal selected, allowed
+        yield {"type": "service.registered", "prefix": "work"}
+        yield frame("a")
+        assert replies[-1] == {"status": "denied"}
+        yield join("a")
+        yield join("b")
+        assert [x["status"] for x in replies[-2:]] == ["fresh", "fresh"]
+        yield frame("a")
+        assert replies[-1] == {"status": "denied"}
+        yield dict(frame("a"), body=dict(key="k", subject="DEF", params={}))
+        assert replies[-1] == {"status": "invalid"}
+        raw = capture_restart(db)
+        mark = recovery.Watermark(
+            *db.execute(
+                "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+            ).fetchone()
+        )
+        a, b = seats["a"], seats["b"]
+        grant = ReadGrant(
+            "ABC", mark, pins, frozenset({"ABC-1", "ABC-2"}), monotonic_ns() + 60_000_000_000
+        )
+        grants = {a: grant, b: replace(grant, visible=frozenset({"ABC-3", "ABC-4"}))}
+        changes = db.total_changes
+        with rebuild_pool(
+            volume,
+            raw,
+            expected_sha256=hashlib.sha256(raw).hexdigest(),
+            mark=mark,
+            definition_pins=pins,
+            items=items,
+        ) as pool:
+            selected = pool
+            with (
+                pytest.raises(PermissionError, match="incompatible"),
+                pool.attach(a, current=lambda _: None),
+            ):
+                pytest.fail("unapproved seat attached")
+            with pool.attach(a, current=grants.get):
+                with (
+                    pytest.raises(ValueError, match="already attached"),
+                    pool.attach(a, current=grants.get),
+                ):
+                    pytest.fail("duplicate seat attached")
+                yield frame("b")
+                assert replies[-1] == {"status": "denied"}
+                yield frame("a", limit=1)
+                first = replies[-1]["result"]
+                assert [i["item_id"] for i in first["items"]] == ["ABC-1"]
+                with pool.attach(b, current=grants.get):
+                    yield frame("b", cursor=first["cursor"])
+                    assert replies[-1] == {"status": "invalid"}
+                    malformed: list[dict[str, object]] = [
+                        {"limit": True},
+                        {"cursor": 1},
+                        {"state": []},
+                        {"grant": 1},
+                    ]
+                    for invalid in malformed:
+                        yield frame("a", **invalid)
+                        assert replies[-1] == {"status": "invalid"}
+                    yield frame("b", limit=1, state="ready")
+                    other = replies[-1]["result"]
+                    assert [i["item_id"] for i in other["items"]] == ["ABC-3"]
+                    switch.extend([pool, None])
+                    yield frame("a", cursor=first["cursor"])
+                    assert replies[-1] == {"status": "denied"} and not switch
+                    allowed = False
+                    yield frame("a", cursor=first["cursor"])
+                    assert replies[-1] == {"status": "denied"}
+                    allowed = True
+                    yield frame("a", cursor=first["cursor"])
+                    assert [i["item_id"] for i in replies[-1]["result"]["items"]] == ["ABC-2"]
+                    grants[b] = replace(grants[b])
+                    yield frame("b", cursor=other["cursor"], state="ready")
+                    assert replies[-1] == {"status": "invalid"}
+                with pool.attach(b, current=grants.get):
+                    yield frame("b", cursor=other["cursor"], state="ready")
+                    assert replies[-1] == {"status": "invalid"}
+                    yield frame("a", cursor=first["cursor"])
+                    assert replies[-1]["result"]["cursor"] is None
+                    assert db.total_changes == changes
+                    _append(db, "changed")
+                    with (
+                        pytest.raises(ValueError, match="stale reader pool"),
+                        pool.attach(replace(a), current=grants.get),
+                    ):
+                        pytest.fail("stale pool admitted reader")
+                    yield frame("a")
+                    assert replies[-1] == {"status": "invalid"}
+                    with closing(sqlite3.connect(index)) as external, external:
+                        external.execute("DELETE FROM uwg_items_index")
+        selected = None
+
+    async def run() -> None:
+        nonlocal selected
+        monitor = StorageMonitor(
+            db,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: volume.measure(db, critical_bytes=1),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+
+        def host(enabled: bool) -> ExecutionService:
+            return ExecutionService(
+                "hub",
+                "ABC",
+                monitor,
+                1000,
+                current=seats.get,
+                authorize=lambda *_: allowed,
+                clock=lambda: now,
+                build_policy=lambda *_: None,
+                readers=resolve if enabled else None,
+            )
+
+        async def disabled() -> AsyncIterator[dict[str, object]]:
+            yield {"type": "service.registered", "prefix": "work"}
+            yield frame("a")
+
+        await host(True).serve(incoming(), send)
+        await host(False).serve(disabled(), send)
+        assert replies[-1] == {"status": "denied"}
+
+    with volume.open(provision=True) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,'ABC','ready',?)",
+                pins.items(),
+            )
+        asyncio.run(run())

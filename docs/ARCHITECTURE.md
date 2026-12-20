@@ -107,3 +107,41 @@ Use one active generation per volume. Rebuild on startup, after revocation
 or after any external write to either database, including a new receipt.
 A failed grant lookup retires the reader. No persistent cursor survives a
 rebuild. This interface provides no live RPC, execution lease or migration.
+
+### Serve several registered readers
+
+The optional `work.list_items` route runs on the authenticated service
+stream. It is disabled unless the host supplies a `readers` callback
+to the service. Keep it disabled until the host can verify the connection,
+resolve current policy and supply an independently pinned journal.
+
+Use `listing.rebuild_pool` instead of the single-reader rebuild on that
+volume. It verifies one committed snapshot and scores the complete graph
+once. Keep the pool and service on the same event loop. Each live seat
+enters `pool.attach(binding, current=resolve_grant)` with the exact
+`SeatBinding` object returned by the host for that connection. Its grant
+must match the head and all definition pins. Opening or retiring a seat
+changes only its own rows. Closing a connection requires withdrawing its
+binding and leaving its attachment context. One service can interleave
+requests from several seats. It handles one forwarded frame at a time.
+
+For example, the body of a Core call with prefix `work` and method
+`list_items` can request up to 20 ready tasks in the ABC namespace.
+
+```json
+{"key":"read-1","subject":"ABC","params":{"state":"ready","limit":20}}
+```
+
+The authenticated host sets the caller. The subject must equal the service
+namespace. The optional parameters are `state`, `cursor` and `limit`.
+A fresh response contains the namespace, event sequence and digest, a
+list of items and the next cursor. Continue under the same seat and filter.
+An invalid or denied response contains no page. A read appends no event
+and creates no idempotency receipt. Its key cannot replay old permissions.
+
+The service checks seat registration and host permission on both sides of
+the lookup. It also rechecks the pool and grant before returning. The
+journal transaction ends before sending. After any journal write, withdraw
+the pool, discard old cursors and rebuild with a fresh snapshot. Keep the
+companion database exclusively under the host's control. A pool rebuild
+replaces the previous generation. The read route never grants a claim.
