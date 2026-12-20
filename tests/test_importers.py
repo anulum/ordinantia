@@ -1107,3 +1107,72 @@ def test_attach_evidence_to_review(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     output = io.StringIO()
     assert main(args + two + ["--json"], stdout=output) == 2
     assert json.loads(output.getvalue())["error"] == "evidence changed during scan"
+
+
+def test_lineage_coordinates_and_redaction(tmp_path: Path) -> None:
+    """Preserve separate source coordinates and verify exact text before redaction."""
+    table = tmp_path / "lineage.tsv"
+    text = "  Check patient_id exactly.  "
+    row = dict(
+        lane="supplement",
+        disciplines="01",
+        programme="ALPHA",
+        ordinal="7",
+        task="LAB-1",
+        mirror="LAB/docs/internal/TODO.md",
+        row_sha256="a" * 64,
+        gate_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        placement="exact",
+        text=text,
+        source_field="original_question",
+        reference="matrix_question",
+        physical_line="3",
+        dispatch="false",
+    )
+    header = "\t".join(row)
+    line = "\t".join(row.values())
+    table.write_text(f"{header}\n{line}\n")
+    cs, report = import_namespace_readonly("LAB", planning_files=[table])
+    item = cast(list[dict[str, dict[str, object]]], cs["patches"])[0]["value"]
+    assert (
+        item["source_line"] == 2 and item["row_sha256"] == hashlib.sha256(line.encode()).hexdigest()
+    )
+    assert item["state"] == "review" and item["source_fields"] == dict(
+        row, text="  Check [REDACTED-PII] exactly.  "
+    )
+    assert report["redactions_applied"] == 1 and "patient_id" not in json.dumps(cs)
+    assert (
+        cast(dict[str, dict[str, object]], report["tsv_sources"])["lineage.tsv"][
+            "unmapped_column_indices"
+        ]
+        == []
+    )
+    for change in (
+        {"ordinal": "07"},
+        {"physical_line": "0"},
+        {"task": "LAB-1 LAB-2"},
+        {"row_sha256": "bad"},
+        {"dispatch": "true"},
+        {"text": text.strip()},
+        {"reference": "owner"},
+        {"lane": "base"},
+        {"programme": " "},
+        {"source_field": "scope"},
+        {"reference": "invented"},
+    ):
+        table.write_text(header + "\n" + "\t".join((row | change).values()) + "\n")
+        with pytest.raises(ValueError, match="lineage"):
+            import_namespace_readonly("LAB", planning_files=[table])
+    for invalid in (
+        header,
+        header + "\n" + line + "\tprivate",
+        header.replace("physical_line", "line") + "\n" + line,
+    ):
+        table.write_text(invalid)
+        with pytest.raises(ValueError, match="lineage"):
+            import_namespace_readonly("LAB", planning_files=[table])
+    table.write_text(f"{header}\n{line}\n")
+    other = tmp_path / "another.tsv"
+    other.write_text(header + "\n" + line.replace("LAB-1", "LAB-2") + "\n")
+    with pytest.raises(ValueError, match="duplicate lineage"):
+        import_namespace_readonly("LAB", planning_files=[table, other])

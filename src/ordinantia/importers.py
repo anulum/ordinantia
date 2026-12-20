@@ -381,8 +381,75 @@ def _programme_fields(header: list[str], cells: list[str]) -> tuple[dict[str, st
     return fields, redactions
 
 
+_LINEAGE_FIELDS: Final = frozenset(
+    [
+        "lane",
+        "disciplines",
+        "programme",
+        "ordinal",
+        "task",
+        "mirror",
+        "row_sha256",
+        "gate_sha256",
+        "placement",
+        "text",
+        "source_field",
+        "reference",
+        "physical_line",
+        "dispatch",
+    ]
+)
+_LINEAGE_REFERENCES: Final = {
+    ("base", "base"): {"gate"},
+    ("supplement", "owner"): {
+        "scope",
+        "role",
+        "acceptance",
+        "gate",
+        "required_gate",
+        "proposed_gate",
+    },
+    ("supplement", "programme_table"): {"programme_table"},
+    ("supplement", "matrix_question"): {"original_question"},
+}
+type _LineageKey = tuple[str, str, str]
+
+
+def _lineage_fields(
+    header: list[str], cells: list[str], seen: set[_LineageKey]
+) -> tuple[dict[str, str], int]:
+    """Check a review-only link. Upstream row hashes are claims, not proof of origin."""
+    row = dict(zip(header, cells, strict=True))
+    allowed = _LINEAGE_REFERENCES.get((row["lane"], row["reference"]), set())
+    if (
+        not all(value.strip() for value in cells)
+        or any(value != value.strip() for key, value in row.items() if key != "text")
+        or row["dispatch"] != "false"
+        or row["source_field"] not in allowed
+        or not re.fullmatch("[A-Z][A-Z0-9_-]{1,79}", row["task"])
+        or not re.fullmatch("[1-9][0-9]*", row["ordinal"])
+        or not re.fullmatch("[1-9][0-9]*", row["physical_line"])
+        or not re.fullmatch("[0-9a-f]{64}", row["row_sha256"])
+        or hashlib.sha256(row["text"].encode()).hexdigest() != row["gate_sha256"]
+    ):
+        raise ValueError("invalid TSV lineage link")
+    redactions = 0
+    for field, value in row.items():
+        row[field], count = redact_sensitive_text(value)
+        redactions += count
+    key = (row["lane"], row["programme"], row["ordinal"])
+    if key in seen:
+        raise ValueError("duplicate lineage coordinate")
+    seen.add(key)
+    return row, redactions
+
+
 def _scan_tsv(
-    path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
+    path: Path,
+    display_path: str,
+    tracked: bool,
+    ledger: dict[str, object],
+    lineage_keys: set[_LineageKey],
 ) -> tuple[list[ImportedCandidate], str, int]:
     """Keep each physical obligation separate, including plural task cells."""
     raw = path.read_bytes()
@@ -392,15 +459,25 @@ def _scan_tsv(
     keys = [i for i, name in enumerate(header) if name in {"task", "tasks"}]
     if len(keys) != 1 or len(set(header)) != len(header):
         raise ValueError("TSV requires unique headers and one task or tasks column")
+    lineage = {"gate_sha256", "source_field", "reference"} <= set(header) or (
+        path.name.lower() == "lineage.tsv" and "programme" in header
+    )
+    if lineage and (set(header) != _LINEAGE_FIELDS or len(lines) < 2):
+        raise ValueError("invalid TSV lineage header or empty inventory")
     candidates = []
     pending = []
     redactions = 0
     for number, line in enumerate(lines[1:], 2):
         cells = line.split("\t")
-        if len(cells) != len(header) or not cells[keys[0]].strip():
+        if lineage:
+            if len(cells) != len(header):
+                raise ValueError("invalid TSV lineage width")
+            fields, count = _lineage_fields(header, cells, lineage_keys)
+        elif len(cells) != len(header) or not cells[keys[0]].strip():
             pending.append(number)
             continue
-        fields, count = _programme_fields(header, cells)
+        else:
+            fields, count = _programme_fields(header, cells)
         clean = fields[header[keys[0]]]
         redactions += count
         explicit = re.fullmatch(r"[A-Z][A-Z0-9_-]{1,79}", clean)
@@ -428,7 +505,9 @@ def _scan_tsv(
         "tracked": tracked,
         "task_column": header[keys[0]],
         "unmapped_column_indices": [
-            i for i, key in enumerate(header) if key not in _PROGRAMME_FIELDS
+            i
+            for i, key in enumerate(header)
+            if key not in (_LINEAGE_FIELDS if lineage else _PROGRAMME_FIELDS)
         ],
         "candidate_count": len(candidates),
         "review_lines": pending,
@@ -727,10 +806,14 @@ def _align_parents(line: str, parents: list[tuple[int, int]]) -> int:
 
 
 def _scan_plan(
-    path: Path, display_path: str, tracked: bool, ledger: dict[str, object]
+    path: Path,
+    display_path: str,
+    tracked: bool,
+    ledger: dict[str, object],
+    lineage_keys: set[_LineageKey],
 ) -> tuple[list[ImportedCandidate], str, int]:
     if path.suffix.lower() == ".tsv":
-        return _scan_tsv(path, display_path, tracked, ledger)
+        return _scan_tsv(path, display_path, tracked, ledger, lineage_keys)
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     tag = hashlib.sha256(display_path.encode()).hexdigest()[:8].upper()
@@ -818,7 +901,7 @@ def scan_markdown_file_readonly(
     path: Path, *, display_path: str, tracked: bool
 ) -> tuple[list[ImportedCandidate], str, int]:
     """Extract proposals with one-based source coordinates without modifying the plan."""
-    return _scan_plan(path, display_path, tracked, {})
+    return _scan_plan(path, display_path, tracked, {}, set())
 
 
 def scan_sqlite_tasks_readonly(
@@ -1001,6 +1084,7 @@ def import_namespace_readonly(
     redactions_total = 0
 
     ledger: dict[str, object] = {}
+    lineage_keys: set[_LineageKey] = set()
     sources = [*planning_files, *untracked_todo_files]
     if sqlite_db_path is not None:
         sources.append(sqlite_db_path)
@@ -1014,7 +1098,7 @@ def import_namespace_readonly(
     for p in sorted(planning_files, key=source_order.__getitem__):
         if p.is_file():
             rel = names[p]
-            items, sha, n_red = _scan_plan(p, rel, True, ledger)
+            items, sha, n_red = _scan_plan(p, rel, True, ledger, lineage_keys)
             all_candidates.extend(items)
             base_definitions[rel] = sha
             redactions_total += n_red
@@ -1022,7 +1106,7 @@ def import_namespace_readonly(
     for p in sorted(untracked_todo_files, key=source_order.__getitem__):
         if p.is_file():
             rel = names[p]
-            items, sha, n_red = _scan_plan(p, rel, False, ledger)
+            items, sha, n_red = _scan_plan(p, rel, False, ledger, lineage_keys)
             all_candidates.extend(items)
             base_definitions[rel] = sha
             redactions_total += n_red
