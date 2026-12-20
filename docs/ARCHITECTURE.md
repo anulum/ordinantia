@@ -388,6 +388,12 @@ Then `build` constructs a fresh authenticated `WorkService`. Use
 `sign(frame, hub, nonce, seq)`. The connector checks the envelope and
 message binding. Core verifies the signature.
 
+If Core is still starting, a TCP connection refusal or a timeout while
+opening the socket consumes the next available retry. The ten-second
+deadline is shared across dialing and authentication. A timeout after
+the socket opens, including a timeout in the signing provider, stops
+the run. Every attempt counts against the same finite retry schedule.
+
 Received close codes 1012 and 1013 request a bounded retry. A connection
 lost without either close frame also qualifies when the cause is EOF,
 a reset or a broken pipe. Normal closure, policy refusal, failed pinning

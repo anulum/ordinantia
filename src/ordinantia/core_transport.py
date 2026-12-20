@@ -127,8 +127,13 @@ class CoreConnector:
 
     async def __call__(self) -> OperatorConnection:
         """Close every failed handshake before propagating the original refusal."""
-        async with asyncio.timeout(10):
-            socket = await self.dial()
+        deadline = asyncio.get_running_loop().time() + 10
+        try:
+            async with asyncio.timeout_at(deadline):
+                socket = await self.dial()
+        except (ConnectionRefusedError, TimeoutError) as exc:
+            raise TransportLost("Core dial unavailable") from exc
+        async with asyncio.timeout_at(deadline):
             try:
                 _pin(socket, self.certificate_sha256)
                 with _wire(self.closed):

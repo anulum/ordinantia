@@ -13,6 +13,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import socket as net
 import sqlite3
 import ssl
 from contextlib import closing
@@ -30,7 +31,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from ordinantia.core_transport import CoreConnector, CoreSocket
 from ordinantia.journal import Document
 from ordinantia.service import WorkService
-from ordinantia.service_host import TransportLost
+from ordinantia.service_host import ReconnectExhausted, TransportLost, supervise_core
 from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
 from tests.test_journal import claim, initialize
 
@@ -126,6 +127,10 @@ def test_tls_operator(tmp_path: Path) -> None:
                 while data := await reader.readline():
                     packet = json.loads(data)
                     messages.append(packet)
+                    if packet["type"] == "service.register":
+                        writer.write(b'{"type":"service.registered","prefix":"work"}\nclose 1012\n')
+                        await writer.drain()
+                        continue
                     writer.write((str(packet.get("reply", "ok")) + "\n").encode())
                     await writer.drain()
         finally:
@@ -257,6 +262,46 @@ def test_tls_operator(tmp_path: Path) -> None:
                 ]
             finally:
                 await live.close()
+
+            with net.socket() as unavailable:
+                unavailable.bind(("127.0.0.1", 0))
+                count = 0
+
+                async def restarting() -> CoreSocket:
+                    nonlocal count, greeting
+                    count += 1
+                    if count % 2 == 0:
+                        await asyncio.open_connection(*unavailable.getsockname())
+                        pytest.fail("unbound listener accepted a connection")
+                    greeting = json.dumps(dict(welcome, session_nonce=f"{count:024d}"))
+                    return await dial()
+
+                for budget in ((1,), (1, 1)):
+                    count = 0
+                    messages.clear()
+                    with pytest.raises(ReconnectExhausted):
+                        await supervise_core(
+                            "loop", "ABC", replace(connect, dial=restarting), retry_delays_ms=budget
+                        )
+                    assert count == len(budget) + 1
+                    assert [m["type"] for m in messages] == ["service.register"] * len(budget)
+                    assert all(s.writer.is_closing() for s in sockets)
+
+            async def stalled() -> CoreSocket:
+                async with asyncio.timeout(0):
+                    await asyncio.sleep(1)
+                pytest.fail("dial timeout ignored")
+
+            with pytest.raises(TransportLost) as lost:
+                await replace(connect, dial=stalled)()
+            assert isinstance(lost.value.__cause__, TimeoutError)
+
+            def key_timeout() -> Document:
+                raise TimeoutError("signing unavailable")
+
+            with pytest.raises(TimeoutError, match="signing unavailable"):
+                await replace(connect, registration=key_timeout)()
+            assert sockets[-1].writer.is_closing()
 
     with closing(sqlite3.connect(tmp_path / "journal.sqlite")) as db:
         initialize(db)
