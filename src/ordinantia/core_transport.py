@@ -112,8 +112,8 @@ def _wire(closed: type[Exception]) -> Iterator[None]:
 
 
 @dataclass(frozen=True)
-class CoreConnector:
-    """Bind the host's Core signing functions to the verified socket and welcome."""
+class CoreEndpoint:
+    """Fixed peer and operator signing configuration across connection attempts."""
 
     hub: str
     sender: str
@@ -123,6 +123,12 @@ class CoreConnector:
     closed: type[Exception]
     registration: Callable[[], Document]
     sign: Callable[[Document, str, str, int], Document]
+
+
+@dataclass(frozen=True)
+class CoreConnector(CoreEndpoint):
+    """Bind the host's Core signing functions to the verified socket and welcome."""
+
     build: Callable[[], WorkService]
 
     async def __call__(self) -> OperatorConnection:

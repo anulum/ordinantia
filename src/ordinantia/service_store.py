@@ -258,6 +258,20 @@ class ServiceVolume:
                     raise ValueError("unsafe service file")
 
     @contextmanager
+    def exclusive(self, *, allow_missing_index: bool = False) -> Iterator[None]:
+        """Exclude cooperating service hosts and offline rebuilds on one local directory."""
+        import fcntl
+        import os
+
+        self._check(allow_missing_index=allow_missing_index)
+        fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+    @contextmanager
     def open(
         self,
         *,

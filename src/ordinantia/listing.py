@@ -667,6 +667,7 @@ class ReaderSession:
         current: Callable[[SeatBinding], ReadGrant | None],
         rejected: Callable[[str], None],
     ) -> None:
+        self._volume = volume
         self._feed = ReaderFeed(volume)
         self._updates = updates
         self._publication = publication

@@ -399,3 +399,39 @@ lost without either close frame also qualifies when the cause is EOF,
 a reset or a broken pipe. Normal closure, policy refusal, failed pinning
 and incompatible welcomes stop the run. This adapter grants no authority
 to activate the service or migrate queues.
+
+### Host the work service on an existing volume
+
+Use the asynchronous `WorkHost.serve_uwg(retry_delays_ms=...)` in
+`ordinantia.service_runtime` from a trusted operator process. Configure a
+`CoreEndpoint` with the same transport and signing callbacks as above.
+The host supplies the namespace, service volume, peak write rate, autonomy
+period, critical reserve in bytes and pressure queue. Keep the admission
+policy, seat bindings and signing providers outside incoming frames.
+
+Before each dial the host obtains the restart bytes and independently
+retained digest from `restart()`. The journal must already contain events.
+The service verifies the checkpoint, history and acknowledged positions.
+A new attempt also compares the last disconnected session's cumulative
+snapshot to the current one. Any difference stops the run. Retain new
+checkpoints independently across process restarts. The in-memory comparison
+cannot detect whole-machine rollback.
+
+After the verified welcome, `build(monitor)` must return a fresh
+`ExecutionService` for that exact monitor, hub and namespace. Use the
+same volume for its optional `ReaderSession`. The synchronous
+`observe(event)` callback receives a new readiness event before service
+registration. Only inspect or await the event. Clear any cached access
+decisions on disconnect. Cancel and await the host task on shutdown.
+
+On local Linux storage the host holds a nonblocking advisory lock on the
+service directory through all retries and cleanup. A competing host
+raises `BlockingIOError`. The offline `rebuild-index` command uses the
+same lock and returns a refusal while the service owns it. Stop the host
+before maintenance. Keep the directory private and stable. This mechanism
+requires cooperating processes and local filesystem lock support. It does
+not fence raw SQLite clients, directory replacement or other machines.
+
+This is a pre-K2 host API for controlled integration runs. It does not
+provision an empty journal, obtain production credentials, start a daemon
+or authorize migration.

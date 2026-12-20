@@ -13,13 +13,17 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import socket as net
 import sqlite3
 import ssl
+import subprocess
+import sys
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
 
@@ -30,10 +34,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ordinantia.core_transport import CoreConnector, CoreSocket
 from ordinantia.journal import Document
-from ordinantia.service import WorkService
+from ordinantia.service import ExecutionService, WorkService
 from ordinantia.service_host import ReconnectExhausted, TransportLost, supervise_core
+from ordinantia.service_runtime import WorkHost
+from ordinantia.service_store import ServiceVolume, capture_restart
 from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
 from tests.test_journal import claim, initialize
+from tests.test_service_store import _append
 
 
 def contexts(path: Path) -> tuple[ssl.SSLContext, ssl.SSLContext, str]:
@@ -118,6 +125,7 @@ def test_tls_operator(tmp_path: Path) -> None:
     messages: list[Document] = []
     greeting = json.dumps(welcome)
     attempts = 0
+    keep_open = False
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -128,7 +136,9 @@ def test_tls_operator(tmp_path: Path) -> None:
                     packet = json.loads(data)
                     messages.append(packet)
                     if packet["type"] == "service.register":
-                        writer.write(b'{"type":"service.registered","prefix":"work"}\nclose 1012\n')
+                        writer.write(b'{"type":"service.registered","prefix":"work"}\n')
+                        if not keep_open:
+                            writer.write(b"close 1012\n")
                         await writer.drain()
                         continue
                     writer.write((str(packet.get("reply", "ok")) + "\n").encode())
@@ -158,7 +168,7 @@ def test_tls_operator(tmp_path: Path) -> None:
         }
 
     async def exercise() -> None:
-        nonlocal greeting
+        nonlocal greeting, keep_open
         async with await asyncio.start_server(serve, "127.0.0.1", 0, ssl=server) as listener:
             port = listener.sockets[0].getsockname()[1]
             sockets: list[Stream] = []
@@ -303,6 +313,117 @@ def test_tls_operator(tmp_path: Path) -> None:
                 await replace(connect, registration=key_timeout)()
             assert sockets[-1].writer.is_closing()
 
-    with closing(sqlite3.connect(tmp_path / "journal.sqlite")) as db:
+            sessions: asyncio.Queue[asyncio.Event] = asyncio.Queue()
+            stores: list[sqlite3.Connection] = []
+
+            def execute(monitor: StorageMonitor) -> ExecutionService:
+                stores.append(monitor.connection)
+                return ExecutionService(
+                    "loop",
+                    "ABC",
+                    monitor,
+                    1000,
+                    current=lambda _: None,
+                    authorize=lambda *_: False,
+                    clock=lambda: datetime.now(UTC),
+                    build_policy=lambda *_: None,
+                )
+
+            def restart() -> tuple[bytes, str]:
+                return raw_checkpoint, hashlib.sha256(raw_checkpoint).hexdigest()
+
+            host = WorkHost(
+                connect,
+                "ABC",
+                volume,
+                restart,
+                1,
+                1,
+                1,
+                PressureQueue(
+                    operations=lambda _: True,
+                    compact_cold=lambda _: True,
+                    audit_scratch=lambda _: True,
+                ),
+                execute,
+                sessions.put_nowait,
+            )
+            with pytest.raises(ValueError, match="restart pin"):
+                await replace(host, restart=lambda: (raw_checkpoint, "0" * 64)).serve_uwg(
+                    retry_delays_ms=()
+                )
+            with pytest.raises(PermissionError, match="foreign service"):
+                await replace(host, namespace="DEF").serve_uwg(retry_delays_ms=())
+
+            def wrong_reader(monitor: StorageMonitor) -> ExecutionService:
+                service = execute(monitor)
+                service._readers = lambda: None
+                return service
+
+            with pytest.raises(PermissionError, match="foreign reader"):
+                await replace(host, build=wrong_reader).serve_uwg(retry_delays_ms=())
+
+            def reject(event: asyncio.Event) -> None:
+                raise PermissionError("observer refused")
+
+            with pytest.raises(PermissionError, match="observer refused"):
+                await replace(host, observe=reject).serve_uwg(retry_delays_ms=())
+            assert sockets[-1].writer.is_closing()
+
+            def changed() -> tuple[bytes, str]:
+                if not sessions.empty():
+                    with volume.open() as other:
+                        _append(other, "external")
+                return restart()
+
+            with pytest.raises(PermissionError, match="journal changed"):
+                await replace(host, restart=changed).serve_uwg(retry_delays_ms=(1,))
+            assert not sessions.get_nowait().is_set()
+
+            keep_open = True
+            task = asyncio.create_task(host.serve_uwg(retry_delays_ms=()))
+            try:
+                ready = await asyncio.wait_for(sessions.get(), 5)
+                await asyncio.wait_for(ready.wait(), 5)
+                with pytest.raises(BlockingIOError):
+                    await host.serve_uwg(retry_delays_ms=())
+                assert _other_writer(volume.directory) == 1
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert not ready.is_set() and _other_writer(volume.directory) == 0
+            for conn in stores:
+                with pytest.raises(sqlite3.ProgrammingError):
+                    conn.execute("SELECT 1")
+
+    root = Path(os.environ.get("ORDINANTIA_TEST_VOLUME", Path(__file__).resolve().parents[1]))
+    with (
+        TemporaryDirectory(dir=root) as folder,
+        closing(sqlite3.connect(tmp_path / "journal.sqlite")) as db,
+    ):
+        path = Path(folder)
+        volume = ServiceVolume(path, path, "non_root_persistent", True, True)
+        (path / "index.sqlite").touch(mode=0o600)
+        with volume.open(provision=True) as writer:
+            _append(writer, "initial")
+            raw_checkpoint = capture_restart(writer)
         initialize(db)
         asyncio.run(exercise())
+
+
+def _other_writer(path: Path) -> int:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import os,sys,fcntl; fd=os.open(sys.argv[1],os.O_RDONLY);"
+            "fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)",
+            str(path),
+        ],
+        capture_output=True,
+        timeout=5,
+    )
+    assert proc.returncode == 0 or b"BlockingIOError" in proc.stderr
+    return proc.returncode

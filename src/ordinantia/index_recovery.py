@@ -149,7 +149,8 @@ def run(path: Path, expected: str, checkpoint: Path, root: Path) -> tuple[int, D
         volume = ServiceVolume(
             root, Path(str(value["directory"])), "non_root_persistent", True, True
         )
-        count = _recover(value, checkpoint.read_bytes(), volume)
+        with volume.exclusive(allow_missing_index=True):
+            count = _recover(value, checkpoint.read_bytes(), volume)
     except (
         NotGitRepository,
         OSError,

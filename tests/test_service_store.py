@@ -1910,6 +1910,9 @@ def test_offline_index_operator(service_path: Path) -> None:
     invoke(uwgseq=True)
     invoke(event_sha256="0" * 64)
     invoke(checkpoint_sha256="0" * 64)
+    with volume.exclusive(allow_missing_index=True):
+        invoke()
+        assert not index.exists()
     orphan = service_path / "index.sqlite-wal"
     orphan.write_bytes(b"retain")
     invoke()
