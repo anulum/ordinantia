@@ -19,8 +19,8 @@ import math
 import re
 import secrets
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from contextlib import ExitStack, closing, contextmanager
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import ExitStack, aclosing, asynccontextmanager, closing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from time import monotonic_ns
@@ -543,13 +543,14 @@ async def _offload[T](operation: Callable[[], T]) -> T:
     cancelled = False
     while not future.done():
         try:
-            await asyncio.shield(future)
+            await asyncio.wait((future,))
         except asyncio.CancelledError:
             cancelled = True
-    result = future.result()
     if cancelled:
+        # A worker refusal must not send a cancelled supervisor back to its stream.
+        future.exception()
         raise asyncio.CancelledError
-    return result
+    return future.result()
 
 
 class ReaderFeed:
@@ -608,6 +609,11 @@ class ReaderFeed:
         current: Callable[[SeatBinding], ReadGrant | None],
     ) -> None:
         """Withdraw on a gap, failed verification, cancellation or end of stream."""
+        await self._drive(updates, lambda update: self._prepare(update, current))
+
+    async def _drive[T](
+        self, updates: AsyncIterator[T | None], install: Callable[[T], Awaitable[None]]
+    ) -> None:
         if self._running:
             raise RuntimeError("reader feed already running")
         self._running = True
@@ -615,7 +621,7 @@ class ReaderFeed:
             async for update in updates:
                 await self._withdraw()
                 if update is not None:
-                    await self._prepare(update, current)
+                    await install(update)
         finally:
             try:
                 await self._withdraw()
@@ -630,21 +636,70 @@ class ReaderFeed:
         current: Callable[[SeatBinding], ReadGrant | None],
     ) -> None:
         """Require a live host decision and signed Git definitions before serving each view."""
-        active: SignedReaderUpdate | None = None
+        await self._drive(
+            updates, lambda update: self._install_signed(update, publication, current)
+        )
+
+    async def _install_signed(
+        self,
+        update: SignedReaderUpdate,
+        publication: Callable[[], SignedReaderUpdate | None],
+        current: Callable[[SeatBinding], ReadGrant | None],
+    ) -> None:
+        if publication() is not update:
+            raise PermissionError("withdrawn reader publication")
 
         def resolve(binding: SeatBinding) -> ReadGrant | None:
-            return current(binding) if publication() is active else None
+            return current(binding) if publication() is update else None
 
-        async def verified() -> AsyncIterator[ReaderUpdate | None]:
-            nonlocal active
-            async for update in updates:
-                # Retire even when the next publication is invalid or slow to read.
-                yield None
-                if update is None:
-                    continue
-                if publication() is not update:
-                    raise PermissionError("withdrawn reader publication")
-                active = update
-                yield await _offload(update._verify)
+        await self._prepare(await _offload(update._verify), resolve)
 
-        await self.follow(verified(), current=resolve)
+
+class ReaderSession:
+    """Own a signed feed for exactly one authenticated service connection."""
+
+    def __init__(
+        self,
+        volume: ServiceVolume,
+        updates: AsyncGenerator[SignedReaderUpdate | None, None],
+        *,
+        publication: Callable[[], SignedReaderUpdate | None],
+        current: Callable[[SeatBinding], ReadGrant | None],
+        rejected: Callable[[str], None],
+    ) -> None:
+        self._feed = ReaderFeed(volume)
+        self._updates = updates
+        self._publication = publication
+        self._current = current
+        self._rejected = rejected
+        self._used = False
+        self._open = False
+
+    def __call__(self) -> ReaderPool | None:
+        """Withdraw immediately on service exit even if a worker is still draining."""
+        return self._feed() if self._open else None
+
+    @asynccontextmanager
+    async def running(self, hub: str) -> AsyncIterator[None]:
+        """Wait for new host decisions after refusal. Never retry a cached update."""
+        if self._used:
+            raise RuntimeError("reader session already used")
+        self._used = True
+
+        async def install(update: SignedReaderUpdate) -> None:
+            try:
+                if update.source.hub != hub:
+                    raise PermissionError("wrong service hub")
+                await self._feed._install_signed(update, self._publication, self._current)
+            except (ValueError, OSError, LookupError, sqlite3.Error) as exc:
+                await self._feed._withdraw()
+                self._rejected(type(exc).__name__)
+
+        async with aclosing(self._updates), asyncio.TaskGroup() as tasks:
+            self._open = True
+            worker = tasks.create_task(self._feed._drive(self._updates, install))
+            try:
+                yield
+            finally:
+                self._open = False
+                worker.cancel()

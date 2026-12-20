@@ -20,7 +20,7 @@ import json
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Self, cast
@@ -39,7 +39,7 @@ from . import (
 from .conformance import release_object
 from .jcs import jcs_sha256
 from .journal import Outcome, Receipt, Request, seat_subject
-from .listing import ReaderPool
+from .listing import ReaderPool, ReaderSession
 from .seats import SeatBinding, SeatGate
 from .storage import Handler, StorageMonitor
 from .writer import JournalWriter
@@ -324,16 +324,22 @@ class WorkService:
             ack = await anext(incoming, None)
             if not ack or ack.get("type") != "service.registered" or ack.get("prefix") != "work":
                 raise PermissionError("work service registration failed")
-            async for frame in incoming:
-                token = frame.get("token_id")
-                if (
-                    frame.get("type") != "service.forward"
-                    or frame.get("prefix") != "work"
-                    or not isinstance(token, str)
-                    or not re.fullmatch("[0-9a-f]{48}", token)
-                ):
-                    raise PermissionError("invalid Core forward")
-                await send({"type": "service.reply", "token_id": token, "body": self._reply(frame)})
+            readers = self._readers
+            async with (
+                readers.running(self._hub) if isinstance(readers, ReaderSession) else nullcontext()
+            ):
+                async for frame in incoming:
+                    token = frame.get("token_id")
+                    if (
+                        frame.get("type") != "service.forward"
+                        or frame.get("prefix") != "work"
+                        or not isinstance(token, str)
+                        or not re.fullmatch("[0-9a-f]{48}", token)
+                    ):
+                        raise PermissionError("invalid Core forward")
+                    await send(
+                        {"type": "service.reply", "token_id": token, "body": self._reply(frame)}
+                    )
 
     def _reply(self, frame: Mapping[str, object]) -> dict[str, object]:
         try:

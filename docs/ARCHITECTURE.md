@@ -299,3 +299,30 @@ Exit 2 refuses recovery. Verify the manifest, service stop, volume,
 checkpoint, permissions and publication heads before retrying. The index
 is disposable. It cannot substitute for a journal, grant, live reader
 subscription or approval to migrate. Startup still verifies fresh inputs.
+
+### Supervise signed readers on one Core connection
+
+Pass a fresh `ReaderSession(volume, updates, publication=active_update,
+current=resolve_grant, rejected=record_failure)` directly as the service
+constructor's `readers` argument. A wrapper callback only resolves a
+pool and does not attach the session lifecycle. Supply an asynchronous
+generator of complete signed updates or gaps. Keep publication and
+grant decisions independent of the stream as described above.
+
+The service starts supervision after authenticated prefix registration.
+An update for another hub, even if correctly signed, cannot activate.
+Before every replacement the session withdraws the previous pool.
+For a rejected update, record_failure receives only the exception
+class name. The session waits for the next host notification. It never
+rereads the failed update automatically. Send a newly verified decision
+after correcting the inputs. Sending a gap withdraws the view immediately
+when consumed. Revoke host authority first to cover queued notifications.
+
+Stream exhaustion leaves reads unavailable. Unexpected producer,
+cleanup or failure-handler errors terminate the supervised service.
+Handle task group exceptions at the connection boundary. On transport
+loss or shutdown the session stops serving, drains its worker and closes
+the update generator. Keep the executor available through cleanup.
+Use a new writer, new session, fresh authenticated bindings and fresh
+decisions on reconnect. No connection lifecycle is inferred for direct
+dispatch or a manually supplied reader callback.

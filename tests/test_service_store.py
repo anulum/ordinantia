@@ -1543,7 +1543,7 @@ def test_signed_reader_recovery(service_path: Path) -> None:
     import asyncio
     import hashlib
     import json
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from threading import Event
     from time import monotonic_ns
 
@@ -1552,7 +1552,7 @@ def test_signed_reader_recovery(service_path: Path) -> None:
 
     from ordinantia.crypto import build_key_bundle, sign_hybrid_dsse
     from ordinantia.jcs import jcs_sha256
-    from ordinantia.listing import ReaderFeed, ReadGrant, SignedReaderUpdate
+    from ordinantia.listing import ReaderFeed, ReaderSession, ReadGrant, SignedReaderUpdate
     from ordinantia.seats import SeatBinding
     from ordinantia.service_store import capture_restart
     from ordinantia.work_graph import DOMAIN, Snapshot
@@ -1658,9 +1658,135 @@ def test_signed_reader_recovery(service_path: Path) -> None:
             await feed.follow_signed(once(update), publication=publication, current=current)
         assert feed() is None
 
+    async def supervise() -> None:
+        from ordinantia.service import ExecutionService
+        from ordinantia.storage import PressureQueue, StorageMonitor
+
+        other = replace(
+            seat, peer=replace(peer, destination=delivery.Destination("elsewhere", "reader"))
+        )
+        active = update
+        errors: list[str] = []
+        ready = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def publications() -> AsyncGenerator[SignedReaderUpdate | None, None]:
+            nonlocal active
+            try:
+                yield update
+                assert session() is not None
+                active = replace(update, expected_sha256="0" * 64)
+                yield active
+                assert session() is None
+                foreign = replace(source, hub="elsewhere")
+                active = replace(
+                    update,
+                    source=foreign,
+                    envelope=sign_hybrid_dsse(DOMAIN, foreign.statement(), key, ed, pq),
+                    bindings=(other,),
+                )
+                yield active
+                assert session() is None
+                yield None
+                active = replace(update)
+                yield active
+                ready.set()
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        session = ReaderSession(
+            volume,
+            publications(),
+            publication=lambda: active,
+            current=lambda binding: grant if binding is seat or binding is other else None,
+            rejected=errors.append,
+        )
+        monitor = StorageMonitor(
+            writer,
+            peak_bytes_per_second=1,
+            autonomy_seconds=1,
+            sample=lambda _: volume.measure(writer, critical_bytes=1),
+            queue=PressureQueue(
+                operations=lambda _: True, compact_cold=lambda _: True, audit_scratch=lambda _: True
+            ),
+        )
+        service = ExecutionService(
+            "local",
+            "ABC",
+            monitor,
+            1000,
+            current=lambda _: seat,
+            authorize=lambda *_: True,
+            clock=lambda: datetime.now(UTC),
+            build_policy=lambda *_: None,
+            readers=session,
+        )
+        retained = []
+
+        async def frames() -> AsyncIterator[dict[str, object]]:
+            yield {"type": "service.registered", "prefix": "work"}
+            await asyncio.wait_for(ready.wait(), 10)
+            pool = session()
+            assert pool is not None
+            retained.append(pool)
+            assert pool.page(writer, seat, "ABC", {}, lambda: None).items[0].item_id == "ABC-1"
+
+        async def send(frame: dict[str, object]) -> None:
+            assert frame["type"] == "service.register"
+
+        assert session() is None
+        await service.serve(frames(), send)
+        assert stopped.is_set() and session() is None
+        assert errors == ["ValueError", "PermissionError"]
+        with pytest.raises(PermissionError, match="withdrawn reader pool"):
+            retained[0].page(writer, seat, "ABC", {}, lambda: None)
+        with pytest.raises(RuntimeError, match="already used"):
+            async with session.running("local"):
+                pytest.fail("reused reader session")
+        with closing(sqlite3.connect(index)) as companion:
+            assert companion.execute("SELECT count(*) FROM uwg_items_index").fetchone() == (0,)
+
+        entered, resume = Event(), Event()
+        stopped.clear()
+
+        class InterruptibleSnapshot(Snapshot):
+            def check_heads(self) -> None:
+                super().check_heads()
+                entered.set()
+                assert resume.wait(10)
+                raise PermissionError("withdrawn while cancelling")
+
+        active = replace(
+            update, source=InterruptibleSnapshot(source.hub, heads, source.graph_sha256)
+        )
+
+        async def paused() -> AsyncGenerator[SignedReaderUpdate | None, None]:
+            try:
+                yield active
+                pytest.fail("cancelled session resumed publication intake")
+            finally:
+                stopped.set()
+
+        fresh = ReaderSession(
+            volume,
+            paused(),
+            publication=lambda: active,
+            current=lambda _: grant,
+            rejected=errors.append,
+        )
+        async with fresh.running("local"):
+            async with asyncio.timeout(5):
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+            asyncio.get_running_loop().call_soon(resume.set)
+        assert stopped.is_set() and fresh() is None
+        assert errors == ["ValueError", "PermissionError"]
+
     index.unlink()
     index.touch(mode=0o600)
     with volume.restart(raw, expected_sha256=pin) as writer:
+        asyncio.run(supervise())
         asyncio.run(exercise())
         assert capture_restart(writer) == raw
 
