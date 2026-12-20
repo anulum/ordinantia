@@ -858,3 +858,27 @@ present in the reconstructed interval, once per distinct destination.
    operating system accounts. The host is responsible for that boundary.
 
 This comparison does not grant dispatch authority or activate a worker.
+
+### Check a settled restart against the witness
+
+Use `ordinantia.witness_recovery.verify_restart` after resolving the final
+delivery of a paused offline journal. Keep the writer fence and stable
+snapshots across the entire call. The host must authenticate each store
+and supply separate connections to independent stores. Connection identity
+alone cannot distinguish two handles to one file.
+
+1. Obtain the restart bundle and its independent digest, the trusted prior
+   boundary, policy and membership pins, and the independently retained
+   current ledger head. Never derive the expected head from the backup.
+2. Supply the original reservation and a resolver with current trust and
+   lease checks. The verifier reconstructs the interval at each affected
+   receiver and compares the exact source restart bytes, including receipts.
+3. The final delivery must coincide with both the retained floor and the
+   witness tip. The verifier checks the signed range again under current
+   trust and compares the registration and delivery with the stored result.
+   A later registration, even without a delivery, prevents this check.
+
+Success returns the original resolution bytes for comparison only. On any
+error keep the journal paused. Investigate conflicting evidence in the
+review store. Recover outstanding attempts separately before trying again.
+This check neither sends events nor authorizes a live restart.
