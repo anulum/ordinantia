@@ -125,3 +125,13 @@ def test_bounds() -> None:
                 )
             assert witness.rehearse_attempt(log, final, tick=61, available=False) == result
             assert witness.rehearse_attempt(log, one, tick=62, available=True) == "HELD"
+
+
+def test_affected_namespaces_are_interval_local() -> None:
+    """Exclude both a witnessed prefix and later events from each interval."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, _ = pair(db)
+        second = witness.reconstruct(db, first.boundary, 2, PIN)
+        third = witness.reconstruct(db, second.boundary, 3, PIN)
+        assert json.loads(second.frame)["payload"]["namespaces"] == ["DEF"]
+        assert json.loads(third.frame)["payload"]["namespaces"] == ["ABC"]
