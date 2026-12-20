@@ -17,6 +17,8 @@ from typing import cast
 
 from jsonschema import Draft202012Validator
 
+from .schema_documents import read_document
+
 #: Packaged purely synthetic example registry for tests and documentation only.
 SYNTHETIC_REGISTRY_DIR = Path(__file__).resolve().parent / "examples" / "synthetic_registries"
 
@@ -134,8 +136,7 @@ def load_owners(registry_dir: Path) -> dict[str, object]:
 
 def _repository_row_validator() -> Draft202012Validator:
     """Load and check the Draft 2020-12 repository-row schema."""
-    schema = json.loads(_REPO_ROW_SCHEMA_PATH.read_text(encoding="utf-8"))
-    Draft202012Validator.check_schema(schema)
+    _, schema = read_document(_REPO_ROW_SCHEMA_PATH, "registry_repository.v1")
     return Draft202012Validator(schema)
 
 

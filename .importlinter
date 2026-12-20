@@ -39,3 +39,4 @@ layers =
     standard_packs
     condition_dsl
     jcs | schema_validation | registries | publication_gate | model_check | leases | history
+    schema_documents

@@ -5,19 +5,20 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — JSON Schema Draft 2020-12 loader and validator
-"""Load and validate all sixteen UWG v0.4 JSON Schema Draft 2020-12 contracts."""
+"""Load and validate the packaged UWG v0.4 JSON Schema Draft 2020-12 contracts."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from datetime import datetime
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError
+
+from .schema_documents import SchemaIdentityError, parse_document, read_document
 
 SCHEMA_NAMES = (
     "work_item.v1",
@@ -64,21 +65,15 @@ def schema_catalog() -> tuple[dict[str, str], dict[str, str]]:
     for name in SCHEMA_NAMES:
         filename = f"{name}.schema.json"
         try:
-            raw = (_SCHEMA_DIR / filename).read_bytes()
-            schema = json.loads(raw.decode("utf-8"))
-            Draft202012Validator.check_schema(schema)
+            raw, _ = read_document(_SCHEMA_DIR / filename, name)
+        except SchemaIdentityError:
+            issues[filename] = "identity_mismatch"
+            continue
         except FileNotFoundError:
             issues[filename] = "missing"
             continue
         except (OSError, ValueError, SchemaError, RecursionError):
             issues[filename] = "invalid"
-            continue
-        if (
-            not isinstance(schema, dict)
-            or schema.get("$id") != f"https://anulum.li/schemas/ordinantia/{filename}"
-            or schema.get("$schema") != "https://json-schema.org/draft/2020-12/schema"
-        ):
-            issues[filename] = "identity_mismatch"
             continue
         schemas[filename] = hashlib.sha256(raw).hexdigest()
     return schemas, issues
@@ -89,9 +84,7 @@ def load_schema(name: str) -> dict[str, object]:
     if name not in SCHEMA_NAMES:
         raise ValueError(f"unknown schema name: {name}")
     path = _SCHEMA_DIR / f"{name}.schema.json"
-    schema = json.loads(path.read_text(encoding="utf-8"))
-    Draft202012Validator.check_schema(schema)
-    return dict(schema)
+    return read_document(path, name)[1]
 
 
 def validate_instance(name: str, instance: object) -> tuple[str, ...]:
@@ -107,11 +100,13 @@ def validate_instance(name: str, instance: object) -> tuple[str, ...]:
     )
 
 
-@cache
-def _event_validator() -> Draft202012Validator:
-    return Draft202012Validator(load_schema("event.v1"), format_checker=_UTC_FORMAT_CHECKER)
+@lru_cache(maxsize=1)
+def _event_validator(raw: bytes) -> Draft202012Validator:
+    """Reuse a compiled validator only for identical contract bytes."""
+    return Draft202012Validator(parse_document(raw, "event.v1"), format_checker=_UTC_FORMAT_CHECKER)
 
 
 def valid_event(event: object) -> bool:
-    """Check journal envelopes without reloading the schema for each row."""
-    return bool(_event_validator().is_valid(event))
+    """Check journal envelopes against the current packaged event contract."""
+    raw = (_SCHEMA_DIR / "event.v1.schema.json").read_bytes()
+    return bool(_event_validator(raw).is_valid(event))

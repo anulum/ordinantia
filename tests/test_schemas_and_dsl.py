@@ -4,8 +4,8 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — conformance tests for 16 UWG schemas, RFC 8785 JCS and RIGOR v1.1 DSL
-"""Verify all 16 Draft 2020-12 schemas, RFC 8785 JCS Appendix B vectors and RIGOR v1.1 DSL."""
+# ORDINANTIA — conformance tests for packaged UWG schemas, RFC 8785 JCS and RIGOR v1.1 DSL
+"""Verify all packaged Draft 2020-12 schemas, RFC 8785 JCS Appendix B vectors and RIGOR v1.1 DSL."""
 
 from __future__ import annotations
 
@@ -323,3 +323,44 @@ def test_completion_receipt_owner_provenance_contract() -> None:
         "accepted_at_utc": "2026-12-07T02:13:00Z",
     }
     assert validate_instance("completion_receipt.v1", with_delivery) == ()
+
+
+def test_swapped_schema_cannot_admit_an_unrelated_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository row must never pass work item checks after a packaging mix-up."""
+    from ordinantia import schema_validation
+
+    name = "work_item.v1"
+    filename = f"{name}.schema.json"
+    source = Path(schema_validation.__file__).parent / "schemas"
+    row = json.loads((FIXTURES / "positive/registry_repository.v1.json").read_bytes())
+    assert validate_instance(name, row)
+    (tmp_path / filename).write_bytes((source / "registry_repository.v1.schema.json").read_bytes())
+    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", tmp_path)
+    assert schema_validation.schema_catalog()[1][filename] == "identity_mismatch"
+    with pytest.raises(ValueError, match="identity_mismatch"):
+        validate_instance(name, row)
+
+
+def test_event_schema_replacement_after_cache_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Observe replacement, removal and recovery in one journal reader process."""
+    from ordinantia import schema_validation
+
+    source = Path(schema_validation.__file__).parent / "schemas"
+    target = tmp_path / "event.v1.schema.json"
+    original = (source / target.name).read_bytes()
+    target.write_bytes(original)
+    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", tmp_path)
+    event = json.loads((FIXTURES / "positive/event.v1.json").read_bytes())
+    assert schema_validation.valid_event(event)
+    target.write_bytes((source / "checkpoint.v1.schema.json").read_bytes())
+    with pytest.raises(ValueError, match="identity_mismatch"):
+        schema_validation.valid_event(event)
+    target.unlink()
+    with pytest.raises(FileNotFoundError):
+        schema_validation.valid_event(event)
+    target.write_bytes(original)
+    assert schema_validation.valid_event(event)

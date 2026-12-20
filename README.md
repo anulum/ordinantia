@@ -51,6 +51,12 @@ invalid or misidentified schema. Keep the original queue authoritative and
 report the filename and issue code without sharing task data. A matching
 catalog does not grant permission to import or execute work.
 
+The catalogue, work item validator and repository registry check each schema
+against its expected identifier and dialect. They reject duplicate JSON keys.
+If a file is missing or mismatched, restore the reviewed package before retrying.
+A matching identifier alone does not establish byte equality. Journal checks
+reuse the compiled event validator only while the schema bytes stay identical.
+
 ## Review a planning import
 
 Run from a stable source directory and pass only the files under review.

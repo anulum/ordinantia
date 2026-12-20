@@ -269,3 +269,16 @@ def test_distinct_keys_cannot_claim_the_same_checkout(tmp_path: Path) -> None:
     rows[2]["monorepo_relpath"] = rows[0]["monorepo_relpath"]
     path.write_text(json.dumps(doc))
     assert validate_registries(registry) == ("VAL-02: duplicate repository path at row[2]",)
+
+
+def test_registry_refuses_a_different_schema_in_the_repository_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A different valid schema must not authorise repository rows."""
+    from ordinantia import registries
+
+    path = tmp_path / "registry_repository.v1.schema.json"
+    path.write_text('{"$id":"https://example.invalid/other","type":"object"}', encoding="utf-8")
+    monkeypatch.setattr(registries, "_REPO_ROW_SCHEMA_PATH", path)
+    with pytest.raises(ValueError, match="identity_mismatch"):
+        validate_registries(SYNTHETIC_REGISTRY_DIR)
