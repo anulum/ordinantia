@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -249,3 +251,47 @@ def test_draft_approval_conditions(tmp_path: Path) -> None:
     output = io.StringIO()
     assert main(["review-drafts", "--file", str(path)], stdout=output) == 2
     assert "invalid_gate_condition" in output.getvalue()
+
+
+def test_schema_catalog_matches_package_and_reports_partial_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check actual schema bytes and diagnose broken copies without exposing file contents."""
+    from ordinantia import schema_validation
+
+    source = Path(schema_validation.__file__).parent / "schemas"
+    expected = {
+        f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in source.glob("*.schema.json")
+    }
+    assert "registry_repository.v1.schema.json" in expected
+    assert len(expected) == len(schema_validation.SCHEMA_NAMES)
+    out = io.StringIO()
+    command = ["schema-catalog", "--json"]
+    assert main(command, stdout=out) == 0
+    report = json.loads(out.getvalue())
+    assert report["schemas"] == expected
+    assert report["issues"] == {}
+    assert report["mode"] == "offline"
+
+    folder = shutil.copytree(source, tmp_path / "schemas")
+    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", folder)
+    (folder / "work_item.v1.schema.json").unlink()
+    (folder / "event.v1.schema.json").write_text('{"type": "sensitive"}')
+    (folder / "request.v1.schema.json").write_text("not json")
+    (folder / "permit.v1.schema.json").write_bytes(
+        (folder / "checkpoint.v1.schema.json").read_bytes()
+    )
+    (folder / "proposals.v1.schema.json").write_text("true")
+    out = io.StringIO()
+    assert main(command, stdout=out) == 2
+    assert "sensitive" not in out.getvalue()
+    report = json.loads(out.getvalue())
+    assert report["status"] == "invalid"
+    assert report["issues"] == {
+        "work_item.v1.schema.json": "missing",
+        "event.v1.schema.json": "invalid",
+        "request.v1.schema.json": "invalid",
+        "permit.v1.schema.json": "identity_mismatch",
+        "proposals.v1.schema.json": "identity_mismatch",
+    }
+    assert set(report["schemas"]) == set(expected) - set(report["issues"])

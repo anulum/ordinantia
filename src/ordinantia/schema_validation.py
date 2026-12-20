@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -16,6 +17,7 @@ from functools import cache
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema.exceptions import SchemaError
 
 SCHEMA_NAMES = (
     "work_item.v1",
@@ -34,6 +36,7 @@ SCHEMA_NAMES = (
     "delegation_certificate.v1",
     "revocations.v1",
     "hybrid_dsse.v1",
+    "registry_repository.v1",
 )
 _SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
 _UTC_RFC3339_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")
@@ -52,6 +55,33 @@ def _check_rfc3339_utc(value: object) -> bool:
 
 
 _UTC_FORMAT_CHECKER.checks("date-time", raises=ValueError)(_check_rfc3339_utc)
+
+
+def schema_catalog() -> tuple[dict[str, str], dict[str, str]]:
+    """Return hashes of packaged schemas and per-file failures without reading task data."""
+    schemas: dict[str, str] = {}
+    issues: dict[str, str] = {}
+    for name in SCHEMA_NAMES:
+        filename = f"{name}.schema.json"
+        try:
+            raw = (_SCHEMA_DIR / filename).read_bytes()
+            schema = json.loads(raw.decode("utf-8"))
+            Draft202012Validator.check_schema(schema)
+        except FileNotFoundError:
+            issues[filename] = "missing"
+            continue
+        except (OSError, ValueError, SchemaError, RecursionError):
+            issues[filename] = "invalid"
+            continue
+        if (
+            not isinstance(schema, dict)
+            or schema.get("$id") != f"https://anulum.li/schemas/ordinantia/{filename}"
+            or schema.get("$schema") != "https://json-schema.org/draft/2020-12/schema"
+        ):
+            issues[filename] = "identity_mismatch"
+            continue
+        schemas[filename] = hashlib.sha256(raw).hexdigest()
+    return schemas, issues
 
 
 def load_schema(name: str) -> dict[str, object]:

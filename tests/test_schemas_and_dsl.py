@@ -36,6 +36,7 @@ from ordinantia.schema_validation import SCHEMA_NAMES, load_schema, validate_ins
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 EXPECTED_NEGATIVE_ERRORS: dict[str, str] = {
+    "registry_repository.v1": "$: 'repo_key' is a required property",
     "work_item.v1": "id: 'bad-id' does not match",
     "event.v1": "time: '2026-13-45T99:99:99Z' is not a 'date-time'",
     "completion_receipt.v1": "statement/predicate/reviews/0: 'transcripts' is a required property",

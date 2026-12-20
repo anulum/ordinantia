@@ -41,6 +41,16 @@ benchmarks, property-based tests, and local Tier 0 v2 governance gates.
 Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
 and package releases remain gated on separate owner authorisation.
 
+## Check schemas before an import
+
+Run `ordinantia schema-catalog --json` and `synapse work schema-catalog --json`
+on the same host. Both commands run offline without reading a queue. Compare
+the filenames and SHA-256 values with the reviewed package. Equal version
+numbers alone cannot identify a build. Exit code 2 signals a missing, unreadable,
+invalid or misidentified schema. Keep the original queue authoritative and
+report the filename and issue code without sharing task data. A matching
+catalog does not grant permission to import or execute work.
+
 ## Review a planning import
 
 Run from a stable source directory and pass only the files under review.

@@ -541,6 +541,20 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     subcmd = getattr(args, "work_command", None)
     if subcmd == "status":
         code, payload = _offline_status(Path(args.root))
+    elif subcmd == "schema-catalog":
+        from ordinantia.schema_validation import schema_catalog
+
+        schemas, issues = schema_catalog()
+        code = 2 if issues else 0
+        payload = {
+            "command": subcmd,
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "invalid" if issues else "ok",
+            "schemas": schemas,
+            "issues": issues,
+        }
     elif subcmd == "validate-registries":
         code, payload = _offline_registries(args.registry_dir, synthetic=args.synthetic)
     elif subcmd == "validate":
@@ -613,6 +627,9 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     status_cmd.add_argument("--offline", action="store_true", default=True)
     status_cmd.add_argument("--root", default=".", help="Work directory or repository root.")
     status_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
+
+    catalog = sub.add_parser("schema-catalog", help="Check packaged schema files offline.")
+    catalog.add_argument("--json", action="store_true", help="Show SHA-256 digests and failures.")
 
     registries = sub.add_parser("validate-registries", help="Check registry consistency offline.")
     source = registries.add_mutually_exclusive_group()
