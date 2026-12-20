@@ -527,6 +527,27 @@ def _table_cells(line: str) -> list[str]:
     ]
 
 
+def _table_separator(lines: list[str], number: int) -> list[str] | None:
+    """Read the separator immediately after a one-based header line."""
+    if number >= len(lines) or not lines[number].startswith("|"):
+        return None
+    cells = _table_cells(lines[number].rstrip())
+    return cells if all(re.fullmatch(r":?-+:?", cell) for cell in cells) else None
+
+
+def _register_header_issue(cells: list[str], separator: list[str]) -> str | None:
+    """Distinguish malformed outcome registers from ordinary Markdown tables."""
+    names = tuple(c.casefold() for c in cells)
+    if names[:3] not in {
+        ("item", "status", "priority"),
+        ("private finding", "status", "priority"),
+    }:
+        return None
+    if len(cells) != len(separator):
+        return "column_count_mismatch"
+    return None if names in _REGISTERS else "unsupported_register_header"
+
+
 def _table_structure(text: str) -> dict[str, str]:
     """Keep valid headings and owning-register links as review evidence."""
     lines = text.splitlines()
@@ -542,33 +563,24 @@ def _table_structure(text: str) -> dict[str, str]:
                 structure[str(number)] = "unsupported_register_row"
             continue
         cells = _table_cells(line)
-        if number < len(lines) and lines[number].startswith("|"):
-            following = _table_cells(lines[number].rstrip())
-            if all(re.fullmatch(r":?-+:?", c) for c in following):
-                names = tuple(c.casefold() for c in cells)
-                outcome = names[:3] in {
-                    ("item", "status", "priority"),
-                    ("private finding", "status", "priority"),
-                }
-                held = outcome and (names not in _REGISTERS or len(cells) != len(following))
-                if held:
-                    directory = False
-                    structure[str(number)] = (
-                        "column_count_mismatch"
-                        if len(cells) != len(following)
-                        else "unsupported_register_header"
-                    )
-                    structure[str(number + 1)] = "separator"
-                    continue
-                if len(cells) != len(following):
-                    continue
-                structure[str(number)] = "structural_header"
+        following = _table_separator(lines, number)
+        if following is not None:
+            issue = _register_header_issue(cells, following)
+            held = issue is not None
+            if issue is not None:
+                directory = False
+                structure[str(number)] = issue
                 structure[str(number + 1)] = "separator"
-                directory = [c.casefold() for c in cells] == [
-                    "registered project",
-                    "owning register",
-                ]
                 continue
+            if len(cells) != len(following):
+                continue
+            structure[str(number)] = "structural_header"
+            structure[str(number + 1)] = "separator"
+            directory = [c.casefold() for c in cells] == [
+                "registered project",
+                "owning register",
+            ]
+            continue
         if held:
             structure.setdefault(str(number), "unsupported_register_row")
         if (

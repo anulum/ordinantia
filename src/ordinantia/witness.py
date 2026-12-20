@@ -57,6 +57,13 @@ def genesis(journal_instance: str, epoch: int) -> Boundary:
     return Boundary(journal_instance, epoch, 0, "", pin)
 
 
+def _validate_pins(previous: Boundary, policy_sha256: str) -> None:
+    """Check both external pins before reading journal entries."""
+    for pin in (previous.sha256, policy_sha256):
+        if not re.fullmatch("[0-9a-f]{64}", pin):
+            raise ValueError("invalid witness pin")
+
+
 def reconstruct(db: sqlite3.Connection, previous: Boundary, end: int, policy_sha256: str) -> Draft:
     """Recompute an exact interval from one committed snapshot and external policy pin.
 
@@ -73,9 +80,7 @@ def reconstruct(db: sqlite3.Connection, previous: Boundary, end: int, policy_sha
         or not 0 <= start < end <= _MAX_INT
     ):
         raise ValueError("invalid witness interval or uncommitted snapshot")
-    for pin in (previous.sha256, policy_sha256):
-        if not re.fullmatch("[0-9a-f]{64}", pin):
-            raise ValueError("invalid witness pin")
+    _validate_pins(previous, policy_sha256)
     leaves: list[bytes] = []
     affected: set[str] = set()
     for seq, (namespace, digest) in enumerate(verified_digests(db), 1):

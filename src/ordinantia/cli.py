@@ -536,6 +536,25 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
     return code
 
 
+def _generate(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
+    """Route the two offline document generators."""
+    if args.work_command == "generate-surfaces":
+        return _offline_generate_surfaces(
+            Path(args.profile),
+            Path(args.output_dir),
+            internal_preview=bool(args.internal_preview),
+        )
+    return _offline_generate_profile_aggregate(
+        profile_paths=list(args.profile or ()),
+        manifest_path=args.manifest,
+        total_public_repositories=args.total_public_repositories,
+        ecosystem_standards_url=str(args.ecosystem_standards_url),
+        locale=str(args.locale),
+        output_dir=Path(args.output_dir),
+        internal_preview=bool(args.internal_preview),
+    )
+
+
 def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     """Execute one parsed ``status``, ``validate``, ``why`` or ``model-check`` subcommand."""
     subcmd = getattr(args, "work_command", None)
@@ -596,22 +615,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         )
     elif subcmd == "scan-evidence":
         code, payload = _offline_scan_evidence(Path(args.root))
-    elif subcmd == "generate-surfaces":
-        code, payload = _offline_generate_surfaces(
-            Path(args.profile),
-            Path(args.output_dir),
-            internal_preview=bool(args.internal_preview),
-        )
-    elif subcmd == "generate-profile-aggregate":
-        code, payload = _offline_generate_profile_aggregate(
-            profile_paths=list(args.profile or ()),
-            manifest_path=args.manifest,
-            total_public_repositories=args.total_public_repositories,
-            ecosystem_standards_url=str(args.ecosystem_standards_url),
-            locale=str(args.locale),
-            output_dir=Path(args.output_dir),
-            internal_preview=bool(args.internal_preview),
-        )
+    elif subcmd in ("generate-surfaces", "generate-profile-aggregate"):
+        code, payload = _generate(args)
     else:
         return 4
     _emit(payload, as_json=bool(args.json), stream=stream)
