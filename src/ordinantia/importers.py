@@ -532,16 +532,36 @@ def _table_structure(text: str) -> dict[str, str]:
     lines = text.splitlines()
     structure: dict[str, str] = {}
     directory = False
+    held = False
     for number, line, skip in _markdown_lines(text):
+        if skip or line.lstrip().startswith("#") or (number > 1 and not lines[number - 2].strip()):
+            directory = held = False
         if skip or not line.startswith("|"):
             directory = False
+            if held:
+                structure[str(number)] = "unsupported_register_row"
             continue
-        if number > 1 and not lines[number - 2].strip():
-            directory = False
         cells = _table_cells(line)
         if number < len(lines) and lines[number].startswith("|"):
             following = _table_cells(lines[number].rstrip())
-            if len(cells) == len(following) and all(re.fullmatch(r":?-+:?", c) for c in following):
+            if all(re.fullmatch(r":?-+:?", c) for c in following):
+                names = tuple(c.casefold() for c in cells)
+                outcome = names[:3] in {
+                    ("item", "status", "priority"),
+                    ("private finding", "status", "priority"),
+                }
+                held = outcome and (names not in _REGISTERS or len(cells) != len(following))
+                if held:
+                    directory = False
+                    structure[str(number)] = (
+                        "column_count_mismatch"
+                        if len(cells) != len(following)
+                        else "unsupported_register_header"
+                    )
+                    structure[str(number + 1)] = "separator"
+                    continue
+                if len(cells) != len(following):
+                    continue
                 structure[str(number)] = "structural_header"
                 structure[str(number + 1)] = "separator"
                 directory = [c.casefold() for c in cells] == [
@@ -549,6 +569,8 @@ def _table_structure(text: str) -> dict[str, str]:
                     "owning register",
                 ]
                 continue
+        if held:
+            structure.setdefault(str(number), "unsupported_register_row")
         if (
             directory
             and len(cells) == 2
@@ -665,6 +687,13 @@ _REGISTERS: Final = {
         "id",
         "status",
         "priority",
+        "required_outcome",
+    ),
+    ("item", "status", "priority", "owner", "required outcome"): (
+        "id",
+        "status",
+        "priority",
+        "owner",
         "required_outcome",
     ),
     ("private finding", "status", "priority", "owning project/group", "required outcome"): (

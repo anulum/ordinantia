@@ -1198,3 +1198,44 @@ def test_reserved_lineage_name_requires_full_header(tmp_path: Path) -> None:
     path.write_text("task\nLAB-1\n")
     with pytest.raises(ValueError, match="lineage"):
         import_namespace_readonly("LAB", planning_files=[path])
+
+
+def test_status_register_owner_and_ambiguous_formats(tmp_path: Path) -> None:
+    """Keep owner distinct from project and hold unsupported layouts without guessing."""
+    plan = tmp_path / "backlog.md"
+    header = "| Item | Status | Priority | Owner | Required outcome |\n"
+    separator = "|---|---|---|---|---|\n"
+    plan.write_text(
+        header
+        + separator
+        + "| QA-1 | Open | P1 | Review team | Verify a\\|b |\n"
+        + "| QA-2 | Open | P1 | Review team | Verify a|b |\n"
+        + header.replace("Owner", "Account")
+        + separator
+        + "| QA-3 | Pending | P2 | Other | Review |\n"
+        + header
+        + "|---|---|---|---|\n"
+        + "| QA-4 | Pending | P2 | Other | Review |\n"
+        + "  - [ ] Hidden continuation\n"
+        + "\n- [ ] Independent work\n"
+    )
+    cs, report = import_namespace_readonly("LAB", planning_files=[plan])
+    rows = [patch["value"] for patch in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["source_line"] for r in rows] == [3, 13]
+    assert rows[0]["source_fields"] == {
+        "status": "Open",
+        "priority": "P1",
+        "owner": "Review team",
+        "required_outcome": "Verify a\\|b",
+    }
+    assert rows[0]["state"] == "review" and "acceptance" in cast(
+        list[str], rows[0]["missing_fields"]
+    )
+    ledger = cast(dict[str, dict[str, object]], report["markdown_sources"])["backlog.md"]
+    reasons = cast(dict[str, str], ledger["review_reasons"])
+    assert reasons["4"] == "column_count_mismatch"
+    assert reasons["5"] == "unsupported_register_header"
+    assert reasons["7"] == "unsupported_register_row"
+    assert reasons["8"] == "column_count_mismatch"
+    assert reasons["10"] == reasons["11"] == "unsupported_register_row"
+    assert len(cast(dict[str, str], ledger["row_sha256"])) == 12
