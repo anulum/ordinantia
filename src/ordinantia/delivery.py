@@ -399,6 +399,14 @@ class BoardChannel:
             raise ValueError("board permission changed")
         return grant
 
+    def _check_receipt_grant(self, grant: BoardAdmission) -> None:
+        """Retire a withdrawn attempt even if the database transaction rolls back."""
+        try:
+            self._check(grant)
+        except ValueError:
+            self._active = None
+            raise
+
     def reserve(self) -> BoardTicket:
         """Supersede prior work without placing any board content in the queue."""
         with self._lock:
@@ -460,9 +468,10 @@ class BoardChannel:
             grant, attempt = self._active
             _check_ack(attempt, verified_session, body)
             with transaction(db):
+                self._check_receipt_grant(grant)
                 advanced = _advance(
                     db, attempt.topic, attempt.mark, self._identity.destination, self._namespace
                 )
-                self._check(grant)
+                self._check_receipt_grant(grant)
             self._active = None
             return advanced

@@ -992,6 +992,31 @@ def test_board_channel_receipts(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="permission changed"):
             accept(a, second)
         assert not db.in_transaction and refresh("ABC") == mark
+        grants["ABC"] = original
+        with pytest.raises(ValueError, match="no matching"):
+            accept(a, second)
+        assert refresh("ABC") == mark
+        a.dispatch(db, [], enqueue=enqueue)
+        interrupted = sent[-1]
+
+        def withdraw() -> None:
+            del grants["ABC"]
+
+        db.create_function("withdraw_board", 0, withdraw)
+        db.execute(
+            "CREATE TEMP TRIGGER withdraw_on_ack AFTER INSERT ON uwg_board_delivery "
+            "BEGIN SELECT withdraw_board(); END"
+        )
+        try:
+            with pytest.raises(ValueError, match="inactive"):
+                accept(a, interrupted)
+        finally:
+            db.execute("DROP TRIGGER withdraw_on_ack")
+            db.create_function("withdraw_board", 0, None)
+        assert not db.in_transaction and refresh("ABC") == mark
+        grants["ABC"] = original
+        with pytest.raises(ValueError, match="no matching"):
+            accept(a, interrupted)
         a.dispatch(db, [], enqueue=enqueue)
         third = sent[-1]
         b.dispatch(db, [], enqueue=enqueue)
@@ -1004,15 +1029,19 @@ def test_board_channel_receipts(tmp_path: Path) -> None:
         assert refresh("ABC") is None and refresh("DEF") == mark
         a.dispatch(db, [], enqueue=enqueue)
         assert not accept(a, sent[-1])
-        del grants["DEF"]
+        saved = grants.pop("DEF")
         with pytest.raises(ValueError, match="inactive"):
             accept(b, other)
+        grants["DEF"] = saved
+        with pytest.raises(ValueError, match="no matching"):
+            accept(b, other)
+        assert refresh("ABC") is None and refresh("DEF") == mark
         b.close()
         with pytest.raises(ValueError, match="no matching"):
             accept(b, other)
         with pytest.raises(ValueError, match="inactive"):
             b.dispatch(db, [], enqueue=enqueue)
-        assert len(sent) == 5
+        assert len(sent) == 6
     with closing(sqlite3.connect(path)) as db:
         assert refresh("ABC") is None and refresh("DEF") == mark
 
