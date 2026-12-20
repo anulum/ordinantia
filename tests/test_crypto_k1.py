@@ -40,6 +40,8 @@ from ordinantia.crypto import (
     RAW_PUBKEY_LENGTHS,
     RAW_SIGNATURE_LENGTHS,
     REVOCATIONS_PAYLOAD_TYPE,
+    ROLE_REQUIRED_PQC_ALG,
+    VALID_ROLES,
     AnchoredTime,
     CryptoBackendError,
     CryptoError,
@@ -71,6 +73,8 @@ from ordinantia.crypto import (
     verify_mldsa_via_pinned_liboqs,
     verify_pqc_backend_floor,
 )
+from ordinantia.jcs import IJSON_MAX_INTEGER
+from ordinantia.schema_validation import load_schema
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 ANCHOR_HEX = "d" * 64
@@ -1117,3 +1121,61 @@ def test_rfc9162_merkle_root_inclusion_and_consistency_proofs() -> None:
     forked_root = compute_merkle_root(forked_leaves)
     with pytest.raises(CryptoVerificationError, match="failed verification"):
         verify_consistency_proof(roots[3], forked_root, cp_3_7)
+
+
+def test_operational_bundle_profile(request: pytest.FixtureRequest) -> None:
+    """Keep the operational role registry, wire shape and identifier epoch aligned."""
+    bundle_schema: dict[str, Any] = load_schema("gotm_key_bundle.v1")
+    delegation: dict[str, Any] = load_schema("delegation_certificate.v1")
+    assert (
+        set(bundle_schema["properties"]["role"]["enum"])
+        == VALID_ROLES
+        == set(ROLE_REQUIRED_PQC_ALG)
+    )
+    assert set(delegation["properties"]["allowed_roles"]["items"]["enum"]) == VALID_ROLES - {"root"}
+    for role in sorted(VALID_ROLES):
+        ident = _make_identity(role, IJSON_MAX_INTEGER)
+        pq = "ml-dsa-87" if role == "root" else "ml-dsa-65"
+        alternate = "ml-dsa-65" if role == "root" else "ml-dsa-87"
+        assert set(decode_key_bundle_pubkeys(ident.bundle)) == {"ed25519", pq}
+        assert parse_dsse_keyid(f"{ident.stem}:{pq}").epoch == IJSON_MAX_INTEGER
+        with pytest.raises(CryptoVerificationError, match="order"):
+            decode_key_bundle_pubkeys({**ident.bundle, "algs": [pq, "ed25519"]})
+        keys = cast(dict[str, str], ident.bundle["pubkeys"])
+        with pytest.raises(CryptoVerificationError, match="algorithm"):
+            decode_key_bundle_pubkeys(
+                {
+                    **ident.bundle,
+                    "algs": ["ed25519", pq, alternate],
+                    "pubkeys": {
+                        **keys,
+                        alternate: base64.b64encode(bytes(RAW_PUBKEY_LENGTHS[alternate])).decode(),
+                    },
+                }
+            )
+
+    service = _make_identity("uwg_service")
+    for bad in (True, 1.0, IJSON_MAX_INTEGER + 1):
+        with pytest.raises(CryptoVerificationError):
+            compute_key_stem({**service.bundle, "epoch": bad})
+        error: type[Exception] = CryptoError
+        if (
+            type(bad) is float
+            and request.config.getoption("typeguard_packages", default=None) == "ordinantia"
+        ):
+            from typeguard import TypeCheckError
+
+            error = TypeCheckError
+        with pytest.raises(error, match="epoch"):
+            build_key_bundle(
+                "uwg_service",
+                cast(int, bad),
+                service.ed_priv.public_key(),
+                service.pqc_priv.public_key(),
+            )
+    for token in (str(IJSON_MAX_INTEGER + 1), "1" * 5000):
+        stem = f"gotm:key:reviewer:e{token}:{'a' * 64}"
+        with pytest.raises(CryptoVerificationError, match="epoch"):
+            parse_dsse_keyid(stem + ":ed25519")
+        with pytest.raises(CryptoVerificationError, match="epoch"):
+            verify_distinct_author_reviewer_stems(service.stem, stem)

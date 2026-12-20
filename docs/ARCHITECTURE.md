@@ -912,3 +912,19 @@ resolver's existing `Hold`. It reports loss of the external fence as
 ledger entries or SQLite access failures as `missing_evidence`. Other
 invalid or untrusted inputs yield `untrusted_proof`. Keep the chained
 exception local. A hold never permits automatic fallback.
+
+### Public key bundle interoperability
+
+For the current hybrid profile use an integer epoch from 1 through
+9007199254740991 in the public bundle and its identifiers. The ordered
+`algs` list is `["ed25519", "ml-dsa-87"]` for the root and
+`["ed25519", "ml-dsa-65"]` for operational roles. The `pubkeys` object
+must contain exactly those names. Object member order has no effect on
+the canonical digest. Array order does.
+
+`compute_key_bundle_digest64` supports structural reference vectors.
+A digest match alone does not validate operational key material.
+Use `decode_key_bundle_pubkeys` to check the profile, encoding and
+lengths before verification. Quarantine a mismatched bundle for issuer
+review. Reordering the array or removing a component would change its
+identity. Never silently rewrite an enrolled bundle.

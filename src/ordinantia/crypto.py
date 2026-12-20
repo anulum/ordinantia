@@ -38,7 +38,7 @@ from cryptography.hazmat.primitives.asymmetric.mldsa import (
 )
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from ordinantia.jcs import jcs_sha256
+from ordinantia.jcs import IJSON_MAX_INTEGER, jcs_sha256
 from ordinantia.schema_validation import validate_instance
 
 HYBRID_DSSE_DOMAIN: Final[str] = "gotm.hybrid-dsse.v1"
@@ -323,6 +323,9 @@ def compute_key_bundle_digest64(bundle: Mapping[str, object]) -> str:
     errors = validate_instance("gotm_key_bundle.v1", bundle)
     if errors:
         raise CryptoVerificationError(f"invalid gotm-key-bundle.v1: {errors[0]}")
+    epoch = bundle["epoch"]
+    if type(epoch) is not int or not 1 <= epoch <= IJSON_MAX_INTEGER:
+        raise CryptoVerificationError("expected a positive I-JSON integer epoch")
     algs = cast(list[str], bundle["algs"])
     pubkeys = cast(dict[str, str], bundle["pubkeys"])
     if set(algs) != set(pubkeys):
@@ -348,11 +351,11 @@ def decode_key_bundle_pubkeys(bundle: Mapping[str, object]) -> dict[str, bytes]:
         raise CryptoVerificationError(
             f"role {role!r} requires hybrid pubkeys ed25519 and {required_pqc}"
         )
+    if bundle["algs"] != ["ed25519", required_pqc]:
+        raise CryptoVerificationError("unsupported verification key algorithm list or order")
     decoded: dict[str, bytes] = {}
     for alg, b64_key in pubkeys.items():
-        expected_len = RAW_PUBKEY_LENGTHS.get(alg)
-        if expected_len is None:
-            raise CryptoVerificationError(f"unsupported verification key algorithm: {alg!r}")
+        expected_len = RAW_PUBKEY_LENGTHS[alg]
         raw = decode_strict_base64(b64_key, field_name=f"pubkeys.{alg}")
         if len(raw) != expected_len:
             raise CryptoVerificationError(
@@ -360,6 +363,13 @@ def decode_key_bundle_pubkeys(bundle: Mapping[str, object]) -> dict[str, bytes]:
             )
         decoded[alg] = raw
     return decoded
+
+
+def _parse_epoch(text: str) -> int:
+    """Bound the positive decimal token before converting it."""
+    if len(text) > len(str(IJSON_MAX_INTEGER)) or int(text) > IJSON_MAX_INTEGER:
+        raise CryptoVerificationError("key epoch exceeds the I-JSON range")
+    return int(text)
 
 
 def parse_dsse_keyid(keyid: str) -> ParsedKeyId:
@@ -370,7 +380,7 @@ def parse_dsse_keyid(keyid: str) -> ParsedKeyId:
     role, epoch_text, digest64, alg = match.groups()
     if role not in VALID_ROLES:
         raise CryptoVerificationError(f"unknown keyid role: {role!r}")
-    epoch = int(epoch_text)
+    epoch = _parse_epoch(epoch_text)
     return ParsedKeyId(
         role=role,
         epoch=epoch,
@@ -389,8 +399,8 @@ def build_key_bundle(
     """Build a canonical ``gotm-key-bundle.v1`` mapping for a hybrid public keypair."""
     if role not in VALID_ROLES:
         raise CryptoError(f"unknown role: {role!r}")
-    if epoch < 1:
-        raise CryptoError("epoch must be >= 1")
+    if type(epoch) is not int or not 1 <= epoch <= IJSON_MAX_INTEGER:
+        raise CryptoError("epoch must be >= 1 and an exact I-JSON integer")
     required_pqc = ROLE_REQUIRED_PQC_ALG[role]
     if required_pqc == "ml-dsa-87" and not isinstance(mldsa_pub, MLDSA87PublicKey):
         raise CryptoError("root role requires an ML-DSA-87 public key")
@@ -588,6 +598,7 @@ def verify_distinct_author_reviewer_stems(author_stem: str, reviewer_stem: str) 
         match = _STEM_RE.fullmatch(value)
         if match is None or match.group(1) not in VALID_ROLES:
             raise CryptoVerificationError(f"invalid logical key stem for {label}: {value!r}")
+        _parse_epoch(match.group(2))
     if author_stem == reviewer_stem:
         raise CryptoVerificationError("author_stem and reviewer_stem must be distinct")
 
