@@ -685,3 +685,40 @@ requires two previously authenticated observations.
 Both checks are read-only. Failure leaves the hold in place. Success
 alone cannot advance the independent floor, write a resolution event,
 clear a pending attempt, permit a retry or release a checkpoint.
+
+## Reserve an offline witness handoff
+
+Use `ordinantia.witness_outbox` on a dedicated, durable SQLite retry log.
+Initialize a new log with `witness.RETRY_SCHEMA` and call `provision` once.
+Do not run setup during recovery or adopt a previous simulator database.
+Keep the retry log separate from the independent witness account.
+
+1. Hold the exclusive writer fence. Keep one private `Writer` instance
+   in memory. Its synchronous `current(record)` must verify current
+   ownership, snapshot generation, policy, destination membership and
+   budget from trusted local state. For retries require independent
+   evidence of the preceding outcome. An unknown outcome remains held.
+2. Supply a trusted reconstructed draft to `reserve`. The returned
+   reservation contains the original frame and a fresh random ID.
+   Only after commit may the host register the exact binding with the
+   witness. On a lost reply, consult the independent retained history.
+   Never allocate a new ID for an unresolved slot.
+3. Pass the authenticated registration head, full envelope and retained
+   digest as `Registration` to `acknowledge` with the current witness
+   roster. Repeating an identical acknowledgement before claim is
+   read-only. A competing writer cannot inherit the original commitment.
+4. Supply `claim` with the same record, registration and roster. The
+   host's `consume(record, digest)` must atomically consume the original
+   independent dispatch right only once for the exact registered tuple,
+   attempt, ID and receipt. It runs outside the SQLite transaction.
+   Return true only on the first successful durable transition. Never
+   grant a second right on replay or an ambiguous response.
+5. A successful claim returns the ID and registration digest as canonical
+   metadata outside the original frame. No transport runs here. The
+   pending row remains held even if the process stops before network I/O.
+
+After restart, `recover` compares the durable binding against the supplied
+original draft. Its result permits reconciliation only. Never persist,
+copy or reconstruct the writer capability. A missing guard, expired fence,
+lost response or failure after external consumption requires independent
+resolution. These operations do not infer delivery or clear a pending row.

@@ -248,6 +248,8 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
     head = draft.boundary
     journal = head.journal_instance
     with transaction(log):
+        if log.execute("SELECT 1 FROM sqlite_master WHERE name='witness_outbox'").fetchone():
+            raise PendingAttempt("bound witness log requires its original dispatcher")
         _prepare(log, journal)
         last = log.execute(
             "SELECT tick,verdict FROM witness_attempts WHERE journal=? ORDER BY id DESC LIMIT 1",
