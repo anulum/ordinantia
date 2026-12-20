@@ -1309,3 +1309,37 @@ def test_private_finding_header_never_falls_back_to_legacy_rows(tmp_path: Path) 
     ledger = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])["findings.md"]
     assert ledger["review_reasons"]["1"] == "unsupported_register_header"
     assert ledger["review_reasons"]["3"] == "unsupported_register_row"
+
+
+def test_register_boundaries_preserve_only_supported_rows(tmp_path: Path) -> None:
+    """Hold near-miss layouts and overlong compound keys without losing the next valid table."""
+    plan = tmp_path / "registers.md"
+    longest = "A" * 79 + ":" + "b" * 80
+    plan.write_text(
+        "| Card | Owner and change | Acceptance and release decision | Extra |\n"
+        "|---|---|---|---|\n| QA-1 | Verify | approved | note |\n"
+        "| ID | Priority | Status | Finding | Next step |\n"
+        "|---|---|---|---|\n| QA-2 | P0 | DONE | verify | hold |\n"
+        "| Owning task IDs | Priority | Source-recorded status | Complete owning plan |"
+        " Original records |\n|---|---|---|---|---|\n"
+        f"| {'A' * 80}:item | P1 | DONE | plan | notes |\n"
+        f"| A:{'b' * 81} | P1 | DONE | plan | notes |\n"
+        f"| {longest} | P1 | DONE | plan | notes |\n"
+    )
+    changes, report = import_namespace_readonly("LAB", planning_files=[plan])
+    rows = [p["value"] for p in cast(list[dict[str, dict[str, object]]], changes["patches"])]
+    assert [row["legacy_id"] for row in rows] == [longest]
+    assert rows[0]["state"] == "review"
+    ledger = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])
+    assert ledger[plan.name]["review_reasons"] == {
+        "1": "unsupported_register_header",
+        "2": "separator",
+        "3": "unsupported_register_row",
+        "4": "column_count_mismatch",
+        "5": "separator",
+        "6": "unsupported_register_row",
+        "7": "structural_header",
+        "8": "separator",
+        "9": "unresolved_identifier",
+        "10": "unresolved_identifier",
+    }
