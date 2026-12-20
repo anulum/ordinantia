@@ -9,11 +9,14 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -175,17 +178,24 @@ def test_volume_policy_precedes_any_sqlite_write(tmp_path: Path) -> None:
     assert not (tmp_path / "uwg.sqlite").exists()
 
 
-def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Use real SQLite files even on CI runners with only a system disk."""
-    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
-    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
-    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
+@pytest.fixture
+def service_path() -> Iterator[Path]:
+    """Use a disposable directory on storage accepted by the actual service policy."""
+    root = Path(os.environ.get("ORDINANTIA_TEST_VOLUME", Path(__file__).resolve().parents[1]))
+    root = importers.validate_non_root_scratch_root(root, allowed_scratch_roots=(root,))
+    with TemporaryDirectory(dir=root, prefix=".ordinantia-service-") as directory:
+        yield Path(directory)
+
+
+def test_service_volume_files_and_monitor(service_path: Path) -> None:
+    """Exercise the service and volume monitor against real SQLite files."""
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
     with pytest.raises(ValueError, match="existing service index"), volume.open(provision=True):
         pytest.fail("missing index accepted")
-    index = tmp_path / "index.sqlite"
+    index = service_path / "index.sqlite"
     with closing(sqlite3.connect(index)) as db:
         db.execute("CREATE TABLE items(id INTEGER)")
-    alias = tmp_path / "uwg.sqlite-wal"
+    alias = service_path / "uwg.sqlite-wal"
     alias.symlink_to(index)
     with pytest.raises(ValueError, match="unsafe service file"), volume.open(provision=True):
         pytest.fail("unsafe WAL accepted")
@@ -194,7 +204,7 @@ def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.Mo
     with pytest.raises(ValueError, match="unsafe service file"), volume.open(provision=True):
         pytest.fail("shared inode accepted")
     alias.unlink()
-    assert not (tmp_path / "uwg.sqlite").exists()
+    assert not (service_path / "uwg.sqlite").exists()
     with volume.open(provision=True) as db:
         first = _append(db, "first")
         dest = delivery.Destination("hub", "reader")
@@ -218,7 +228,7 @@ def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.Mo
     ) as db:
         assert _append(db, "second").uwgseq == 2
     with (
-        open_journal(tmp_path / "other.db", provision=True) as other,
+        open_journal(service_path / "other.db", provision=True) as other,
         pytest.raises(ValueError, match="different service journal"),
     ):
         volume.measure(other, critical_bytes=1000)
@@ -387,17 +397,15 @@ def test_board_positions_cannot_move_between_namespaces(tmp_path: Path) -> None:
         pytest.fail("namespace-specific event accepted")
 
 
-def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_restart_bundle(service_path: Path) -> None:
     """One externally pinned snapshot survives a restart and subsequent progress."""
     import hashlib
     import json
 
     from ordinantia.service_store import capture_restart
 
-    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
-    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
-    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
-    with closing(sqlite3.connect(tmp_path / "index.sqlite")) as index:
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    with closing(sqlite3.connect(service_path / "index.sqlite")) as index:
         index.execute("CREATE TABLE items(id INTEGER)")
     dest = delivery.Destination("hub", "reader")
     with volume.open(provision=True) as db:
@@ -408,7 +416,7 @@ def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         assert delivery.record_ack(
             db, "work.event_published", first, destination=dest, authenticated=dest
         )
-        with closing(sqlite3.connect(tmp_path / "uwg.sqlite", timeout=0)) as other:
+        with closing(sqlite3.connect(service_path / "uwg.sqlite", timeout=0)) as other:
             blocked = []
 
             def compete(statement: str) -> None:
@@ -426,7 +434,7 @@ def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
             other.rollback()
         assert raw == capture_restart(db)
         pin = hashlib.sha256(raw).hexdigest()
-        path = tmp_path / "offline.json"
+        path = service_path / "offline.json"
         path.write_bytes(raw)
         second = _append(db, "second")
         assert delivery.record_ack(
@@ -464,17 +472,15 @@ def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
             pytest.fail("invalid restart bytes accepted")
 
 
-def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_replay_after_disconnect(service_path: Path) -> None:
     """Persist only confirmed progress across retries and recheck the session on every reply."""
     import hashlib
 
     from ordinantia.jcs import canonicalise_jcs
     from ordinantia.service_store import capture_restart
 
-    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
-    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
-    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
-    with closing(sqlite3.connect(tmp_path / "index.sqlite")) as index:
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    with closing(sqlite3.connect(service_path / "index.sqlite")) as index:
         index.execute("CREATE TABLE items(id INTEGER)")
     with volume.open(provision=True) as db:
         first = _append(db, "first")
@@ -489,7 +495,7 @@ def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     def exchange(
         attempt: delivery.DeliveryAttempt, wire: bytes
     ) -> tuple[delivery.SessionIdentity, str, dict[str, object]]:
-        with closing(sqlite3.connect(tmp_path / "uwg.sqlite", timeout=0)) as writer:
+        with closing(sqlite3.connect(service_path / "uwg.sqlite", timeout=0)) as writer:
             writer.execute("BEGIN IMMEDIATE")
             writer.rollback()
         assert (
@@ -549,7 +555,7 @@ def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             delivery.Position(peer.destination, "work.event_published", third),
         )
     # A bad reference outside the requested page must prevent any transport call.
-    with closing(sqlite3.connect(tmp_path / "uwg.sqlite")) as writer, writer:
+    with closing(sqlite3.connect(service_path / "uwg.sqlite")) as writer, writer:
         writer.execute("DELETE FROM uwg_delivery_v2")
         writer.execute(
             "INSERT INTO uwg_events SELECT 4,'other',specversion,type,source,subject,"
@@ -562,8 +568,6 @@ def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 def test_pending_rechecks_transaction_after_lazy_checkpoints(tmp_path: Path) -> None:
     """Materialising the checkpoint source must not admit an uncommitted journal."""
-    from collections.abc import Iterator
-
     with open_journal(tmp_path / "lazy.db", provision=True) as db:
         _append(db, "original")
         checkpoint = recovery.capture_dry_run(db)

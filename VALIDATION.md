@@ -14,6 +14,26 @@ Local validation checks repository metadata, source attribution, REUSE
 compliance, strict typing (`mypy --strict`), linting (`ruff`), documentation
 build (`mkdocs build --strict`), and behavioural test coverage (`pytest`).
 
+## Service storage and consumer checks
+
+The restart, replay and capacity tests create and remove a private directory
+on the checkout filesystem. If the checkout is on the system disk, in a
+system temporary directory or on a RAM filesystem, set
+`ORDINANTIA_TEST_VOLUME` to an existing writable directory on a separate
+persistent filesystem. The service checks the actual device and filesystem
+before opening SQLite. An unsuitable directory fails the run.
+
+The hosted Linux job creates a disposable ext4 loop volume before checkout.
+This exercises filesystem checks, journal recovery after reopening
+and file handling. Its backing file shares the runner disk. Separate physical
+fault domains and survival of a host power loss require deployment evidence.
+
+For a standalone checkout, set `RIGOR_FOUNDRY_SRC` to the consumer's
+`src` directory and `RIGOR_PYTHON` to a Python 3.13 interpreter provisioned
+with its hashed `requirements/runtime.txt`. Use the exact RIGOR revision in
+the correctness workflow. Run `python -m pytest -q tests/test_service_store.py
+tests/test_standard_packs.py` in the ORDINANTIA development environment.
+
 ## Support Window Policy (SPEC 0)
 
 Ordinantia follows SPEC 0 (`spec-0000`) for Python support windows, testing across Python 3.12 through Python 3.15.

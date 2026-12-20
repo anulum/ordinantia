@@ -32,6 +32,17 @@ jobs:
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
         with:
           egress-policy: audit
+      - name: Prepare disposable ext4 volume for SQLite restart tests
+        run: |
+          set -euo pipefail
+          # Provision before checkout. The hosted VM discards the mount at job end.
+          base=$(mktemp -d "$RUNNER_TEMP/ordinantia-volume.XXXXXXXX")
+          mkdir "$base/data"
+          truncate -s 128M "$base/disk.img"
+          mkfs.ext4 -q -F "$base/disk.img"
+          sudo mount -o loop,nodev,nosuid,noexec "$base/disk.img" "$base/data"
+          sudo chown "$(id -u):$(id -g)" "$base/data"
+          echo "ORDINANTIA_TEST_VOLUME=$base/data" >> "$GITHUB_ENV"
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
