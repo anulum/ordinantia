@@ -459,10 +459,15 @@ def _scan_tsv(
     keys = [i for i, name in enumerate(header) if name in {"task", "tasks"}]
     if len(keys) != 1 or len(set(header)) != len(header):
         raise ValueError("TSV requires unique headers and one task or tasks column")
-    lineage = {"gate_sha256", "source_field", "reference"} <= set(header) or (
-        path.name.lower() == "lineage.tsv" and "programme" in header
+    columns = set(header)
+    # Never downgrade damaged lineage to a task-only draft. Recognise a
+    # renamed export even if either pair of provenance columns was dropped.
+    lineage = (
+        path.name.lower() == "lineage.tsv"
+        or {"source_field", "reference"} <= columns
+        or {"gate_sha256", "physical_line"} <= columns
     )
-    if lineage and (set(header) != _LINEAGE_FIELDS or len(lines) < 2):
+    if lineage and (columns != _LINEAGE_FIELDS or len(lines) < 2):
         raise ValueError("invalid TSV lineage header or empty inventory")
     candidates = []
     pending = []

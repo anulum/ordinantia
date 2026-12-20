@@ -1176,3 +1176,25 @@ def test_lineage_coordinates_and_redaction(tmp_path: Path) -> None:
     other.write_text(header + "\n" + line.replace("LAB-1", "LAB-2") + "\n")
     with pytest.raises(ValueError, match="duplicate lineage"):
         import_namespace_readonly("LAB", planning_files=[table, other])
+
+
+@pytest.mark.parametrize("name", ["lineage.tsv", "renamed.tsv"])
+def test_partial_lineage_does_not_fall_back_to_generic_tsv(tmp_path: Path, name: str) -> None:
+    """Missing programme and digest must not silently discard source coordinates."""
+    path = tmp_path / name
+    for header in (
+        "lane ordinal task source_field reference physical_line dispatch",
+        "lane ordinal task gate_sha256 physical_line dispatch",
+    ):
+        columns = header.split()
+        path.write_text("\t".join(columns) + "\n" + "\t".join(["LAB-1"] * len(columns)) + "\n")
+        with pytest.raises(ValueError, match="lineage"):
+            import_namespace_readonly("LAB", planning_files=[path])
+
+
+def test_reserved_lineage_name_requires_full_header(tmp_path: Path) -> None:
+    """Reject even a task-only remnant under the reserved lineage filename."""
+    path = tmp_path / "LINEAGE.TSV"
+    path.write_text("task\nLAB-1\n")
+    with pytest.raises(ValueError, match="lineage"):
+        import_namespace_readonly("LAB", planning_files=[path])
