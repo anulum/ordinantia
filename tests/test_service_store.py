@@ -911,3 +911,67 @@ def test_listing_refusal_and_rollback(service_path: Path) -> None:
     with closing(sqlite3.connect(index)) as check:
         check.execute("CREATE TABLE unexpected(x)")
     refuse("incompatible", grant, items)
+
+
+@pytest.mark.parametrize("namespace", ["A", "AB", "ABCDEFGH", "ABCDEFGHI"])
+def test_replay_namespace_limits(service_path: Path, namespace: str) -> None:
+    """Reject out-of-range names before reading the pin or opening either database."""
+    import hashlib
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+    from ordinantia.service_store import capture_restart
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    peer = delivery.SessionIdentity(delivery.Destination("hub", "reader"), "key", "operator")
+    sent: list[str] = []
+
+    def exchange(
+        attempt: delivery.DeliveryAttempt, wire: bytes
+    ) -> tuple[delivery.SessionIdentity, str, dict[str, object]]:
+        sent.append(attempt.topic)
+        return peer, "session", attempt.acknowledgement()
+
+    def events() -> recovery.NotificationPlan:
+        return volume.replay_events(
+            raw,
+            expected_sha256=pin,
+            peer=peer,
+            session_nonce="session",
+            namespace=namespace,
+            exchange=exchange,
+            timeout_ns=10**10,
+        )
+
+    def board() -> bool:
+        return volume.replay_board(
+            raw,
+            expected_sha256=pin,
+            peer=peer,
+            session_nonce="session",
+            namespace=namespace,
+            exchange=exchange,
+            items=[],
+            current=lambda *_: grant,
+        )
+
+    raw = b""
+    pin = "0" * 64
+    grant = None
+    if namespace in {"A", "ABCDEFGHI"}:
+        with pytest.raises(ValueError, match="invalid board namespace"):
+            events()
+        with pytest.raises(ValueError, match="invalid board namespace"):
+            board()
+        assert not sent and not list(service_path.iterdir())
+        return
+    (service_path / "index.sqlite").touch()
+    with volume.open(provision=True) as db:
+        mark = _append(db, "one")
+        raw = capture_restart(db)
+    pin = hashlib.sha256(raw).hexdigest()
+    grant = BoardAdmission(namespace, mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+    assert events().board_refresh == mark
+    assert board()
+    assert events().board_refresh is None
+    assert sent == ["work.event_published", "work.board_summary"]
