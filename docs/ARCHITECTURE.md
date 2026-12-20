@@ -694,7 +694,10 @@ Do not run setup during recovery or adopt a previous simulator database.
 Keep the retry log separate from the independent witness account.
 
 1. Hold the exclusive writer fence. Keep one private `Writer` instance
-   in memory. Its synchronous `current(record)` must verify current
+   in memory. Set its `ledger_id` from the independently authenticated
+   witness snapshot. Omitting that pin permits offline comparison of
+   the signed chain only and does not establish host membership.
+   Its synchronous `current(record)` must verify current
    ownership, snapshot generation, policy, destination membership and
    budget from trusted local state. For retries require independent
    evidence of the preceding outcome. An unknown outcome remains held.
@@ -705,7 +708,11 @@ Keep the retry log separate from the independent witness account.
    Never allocate a new ID for an unresolved slot.
 3. Pass the authenticated registration head, full envelope and retained
    digest as `Registration` to `acknowledge` with the current witness
-   roster. Repeating an identical acknowledgement before claim is
+   roster. Use the exact previous head returned by the ledger. Only
+   position one permits an omitted predecessor, derived from genesis.
+   The sender recomputes the head from the predecessor and canonical
+   entry at acknowledgement and claim, before consuming any right.
+   Repeating an identical acknowledgement before claim is
    read-only. A competing writer cannot inherit the original commitment.
 4. Supply `claim` with the same record, registration and roster. The
    host's `consume(record, digest)` must atomically consume the original

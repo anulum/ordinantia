@@ -61,6 +61,11 @@ def test_durable_owner(tmp_path: Path) -> None:
         restored = outbox.recover(log, first)
         assert restored == record
         issuer, receipt = _signed(restored)
+        altered = replace(receipt, head=replace(receipt.head, ledger_id="c" * 64))
+        with pytest.raises(ValueError, match="pin"):
+            outbox.acknowledge(log, writer, record, altered, issuer)
+        with pytest.raises(ValueError, match="unexpected witness ledger"):
+            receipt.verify(record, issuer, ledger_id="c" * 64)
         with pytest.raises(ValueError, match="pin"):
             outbox.acknowledge(log, writer, record, replace(receipt, sha256="0" * 64), issuer)
         with pytest.raises(PermissionError, match="signature"):
@@ -84,6 +89,9 @@ def test_durable_owner(tmp_path: Path) -> None:
             called.append(r.reservation_id)
             return True
 
+        with pytest.raises(ValueError, match="pin"):
+            outbox.claim(log, writer, record, altered, issuer, consume=consume)
+        assert not called
         result = outbox.claim(log, writer, record, receipt, issuer, consume=consume)
         assert json.loads(result) == dict(
             reservation_id=record.reservation_id, registration_sha256=receipt.sha256

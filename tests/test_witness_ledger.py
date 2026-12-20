@@ -57,7 +57,7 @@ def test_end_to_end(tmp_path: Path) -> None:
     path = tmp_path / "witness.db"
     record = _record()
     issuer = Issuer(record)
-    writer = outbox.Writer(lambda _: True)
+    writer = outbox.Writer(lambda _: True, ledger_id=LEDGER)
     with (
         closing(sqlite3.connect(path)) as db,
         closing(sqlite3.connect(tmp_path / "retry.db")) as log,
@@ -159,6 +159,22 @@ def test_retries() -> None:
             with pytest.raises(PermissionError, match="unresolved"):
                 confirmed.register(bad)
         second = confirmed.register(retry)
+        second.verify(retry, ledger.roster, ledger_id=LEDGER)
+        assert second.previous == first.head
+        for previous in (None, START, replace(first.head, ledger_id="c" * 64)):
+            with pytest.raises(ValueError, match="predecessor"):
+                replace(second, previous=previous).verify(retry, ledger.roster)
+        with pytest.raises(ValueError, match="pin"):
+            replace(second, previous=replace(first.head, ledger_head_sha256="b" * 64)).verify(
+                retry, ledger.roster
+            )
+        with pytest.raises(ValueError, match="pin"):
+            replace(
+                second,
+                head=replace(second.head, ledger_id="e" * 64),
+                previous=replace(first.head, ledger_id="e" * 64),
+            ).verify(retry, ledger.roster)
+
         with pytest.raises(ValueError, match="attempt"):
             ledger.accept(rec, _meta(rec, first))
         assert confirmed.consume(retry, second.sha256)

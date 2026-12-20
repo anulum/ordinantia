@@ -45,6 +45,7 @@ class Writer:
     """Original in-memory owner and local, synchronous snapshot and budget fence."""
 
     current: Callable[[Reservation], bool]
+    ledger_id: str | None = None
     _nonce: bytes = field(default_factory=lambda: secrets.token_bytes(32), init=False, repr=False)
 
     def check(self, record: Reservation) -> None:
@@ -65,12 +66,29 @@ class Registration:
     raw: bytes
     head: Head
     sha256: str
+    previous: Head | None = None
 
-    def verify(self, record: Reservation, roster: WitnessRoster) -> None:
+    def verify(
+        self, record: Reservation, roster: WitnessRoster, *, ledger_id: str | None = None
+    ) -> None:
         """Authenticate the exact registration before entering a write transaction."""
-        observed = _observe(self.raw, self.head.ledger_id, roster, record.binding(), None)
+        ledger = self.head.ledger_id
+        if ledger_id is not None and ledger_id != ledger:
+            raise ValueError("unexpected witness ledger")
+        observed = _observe(self.raw, ledger, roster, record.binding(), None)
+        previous = self.previous
+        if previous is None and self.head.witness_seq == 1:
+            digest = hashlib.sha256(b"uwg.witness.genesis.v1\x00" + bytes.fromhex(ledger))
+            previous = Head(ledger, 0, digest.hexdigest())
         if (
-            self.head.witness_seq == 0
+            previous is None
+            or previous.ledger_id != ledger
+            or previous.witness_seq + 1 != self.head.witness_seq
+        ):
+            raise ValueError("missing or mismatched registration predecessor")
+        expected = hashlib.sha256(bytes.fromhex(previous.ledger_head_sha256) + observed.entry)
+        if (
+            expected.hexdigest() != self.head.ledger_head_sha256
             or observed.head != self.head
             or hashlib.sha256(self.raw).hexdigest() != self.sha256
         ):
@@ -209,7 +227,7 @@ def acknowledge(
     roster: WitnessRoster,
 ) -> None:
     """Persist an independently retained signed acknowledgement before any claim."""
-    registration.verify(record, roster)
+    registration.verify(record, roster, ledger_id=writer.ledger_id)
     with transaction(log):
         if _read(log, record.draft) == (record, writer.digest, registration.raw, 0):
             writer.check(record)
@@ -238,7 +256,7 @@ def claim(
     The host's consume operation must durably compare and swap this reservation
     and registration digest. A lost reply or local commit failure leaves a hold.
     """
-    registration.verify(record, roster)
+    registration.verify(record, roster, ledger_id=writer.ledger_id)
     with transaction(log):
         _require(log, writer, record, registration.raw, 0)
     if consume(record, registration.sha256) is not True:

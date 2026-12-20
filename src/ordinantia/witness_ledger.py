@@ -252,7 +252,7 @@ class WitnessLedger:
             event = self._lookup(record, "registration") or self._append(record, None, tip)
             self._check(record)
         raw = self._receipt(record, event, None)
-        return Registration(raw, event.head, _sha(raw))
+        return Registration(raw, event.head, _sha(raw), self._head(event.head.witness_seq - 1))
 
     def _registered(self, record: Reservation) -> tuple[_Event, bytes]:
         event = self._lookup(record, "registration")
