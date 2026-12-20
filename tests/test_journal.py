@@ -12,8 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import AsyncIterator
-from contextlib import closing
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -917,7 +917,6 @@ def test_scheduler_snapshot_refusals() -> None:
 
 def test_board_admission_lifetime() -> None:
     """Reject stale policy even when the next event concerns another namespace."""
-    from collections.abc import Iterator
     from time import monotonic_ns
 
     from ordinantia.board import BoardAdmission, project_admitted_board
@@ -1804,6 +1803,7 @@ def test_registration_subject_replay(tmp_path: Path) -> None:
 def test_shared_work_service(tmp_path: Path) -> None:
     """One writer checks the live caller, item and policy even on receipt replay."""
     import asyncio
+    from functools import partial
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -1925,6 +1925,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
         custom = session()
         with pytest.raises(ValueError, match="unsupported"):
             custom.dispatch({"type": "service.forward", "prefix": "work", "method": "start"})
+        instant = NOW + timedelta(seconds=5)
         host = ExecutionService(
             "loop",
             "ABC",
@@ -1932,7 +1933,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             1000,
             current=seats.get,
             authorize=lambda binding, req: allowed and db.in_transaction,
-            clock=lambda: NOW + timedelta(seconds=5),
+            clock=lambda: instant,
             build_policy=policy,
         )
         a, b = join("worker-a"), join("worker-b")
@@ -2113,6 +2114,47 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute(
                 "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
             ).fetchone() == ("ready", 0)
+
+            @contextmanager
+            def at_receipt(change: Callable[[], None]) -> Iterator[None]:
+                before = tuple(db.iterdump())
+                db.create_function("interrupt_write", 0, change)
+                db.execute(
+                    "CREATE TEMP TRIGGER withdraw AFTER INSERT ON uwg_idempotency "
+                    "BEGIN SELECT interrupt_write(); END"
+                )
+                try:
+                    yield
+                finally:
+                    db.execute("DROP TRIGGER withdraw")
+                    db.create_function("interrupt_write", 0, None)
+                assert not db.in_transaction and tuple(db.iterdump()) == before
+
+            def withdraw_authority(action: str) -> None:
+                nonlocal allowed, instant
+                if action == "deny":
+                    allowed = False
+                elif action == "replace":
+                    seats["worker-a"] = replace(original)
+                elif action == "expire":
+                    instant = NOW + timedelta(hours=1)
+                else:
+                    instant = permit.expires
+
+            for action, reason in (
+                ("deny", "permission denied"),
+                ("replace", "inactive seat"),
+                ("expire", "EXPIRED_SEAT"),
+                ("deadline", "LEASE_OUTSIDE_VALIDITY"),
+            ):
+                with (
+                    at_receipt(partial(withdraw_authority, action)),
+                    pytest.raises(PermissionError, match=reason),
+                ):
+                    host.dispatch(call)
+                allowed = True
+                instant = NOW + timedelta(seconds=5)
+                seats["worker-a"] = original
             grant = host.dispatch(call)
             assert not grant.replayed and json.loads(grant.response_jcs)["epoch"] == 1
             decision = replace(permit, seat="worker-b", item="ABC-2")
@@ -2512,6 +2554,18 @@ def test_shared_work_service(tmp_path: Path) -> None:
                     "INSERT INTO uwg_build_history VALUES ('ABC-1',1,'worker-a','vendor',?)",
                     (pin,),
                 )
+
+            def expire_review() -> None:
+                nonlocal clock
+                clock = approved.expires
+
+            previous_clock = clock
+            with (
+                at_receipt(expire_review),
+                pytest.raises(PermissionError, match="LEASE_OUTSIDE_VALIDITY"),
+            ):
+                resumed.dispatch(review(reviewer))
+            clock = previous_clock
             claimed = resumed.dispatch(review(reviewer))
             assert json.loads(claimed.response_jcs)["epoch"] == 9
             assert resumed.dispatch(review(reviewer)).replayed

@@ -21,7 +21,7 @@ import re
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Self, cast
 
@@ -242,7 +242,7 @@ class WorkService:
         self._handlers = self._routes(claim_exec)
         self._writer = JournalWriter(
             {
-                **self._handlers,
+                **{method: self._guard(handler) for method, handler in self._handlers.items()},
                 "work.lease_expire": maintenance.expire,
                 "work.scratch_reaped": maintenance.confirm,
                 "work.host_reaped": maintenance.reap,
@@ -430,6 +430,24 @@ class WorkService:
         ):
             raise PermissionError("item outside service namespace")
 
+    def _guard(self, handler: Handler) -> Handler:
+        """Revalidate forwarded authority after all writes, including the receipt."""
+
+        def apply(db: sqlite3.Connection, req: Request) -> Outcome:
+            outcome = handler(db, req)
+
+            def check() -> None:
+                gate = cast(_Forwarded, req).gate
+                if self._authorize(gate.binding, req) is not True:
+                    raise PermissionError("work permission denied")
+                gate.admit(db, req)
+                if outcome.before_commit is not None:
+                    outcome.before_commit()
+
+            return replace(outcome, before_commit=check)
+
+        return apply
+
     @staticmethod
     def _register(db: sqlite3.Connection, req: Request) -> Outcome:
         return cast(_Forwarded, req).gate.register(db, req)
@@ -604,6 +622,9 @@ class ExecutionService(WorkService):
                 **({"resume_checkpoint_sha256": previous[0]} if previous else {}),
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
+            before_commit=lambda: leases.require_holder(
+                db, req.subject, "exec", req.caller, epoch, self._clock()
+            ),
         )
 
     def _write(self, req: Request) -> Receipt:
@@ -704,6 +725,9 @@ class ExecutionService(WorkService):
                 "epoch": epoch,
                 "expires": permit.expires.astimezone(UTC).isoformat().replace("+00:00", "Z"),
             },
+            before_commit=lambda: leases.require_holder(
+                db, req.subject, "review", req.caller, epoch, self._clock()
+            ),
         )
 
     def _submit(self, db: sqlite3.Connection, req: Request) -> Outcome:

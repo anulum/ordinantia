@@ -435,3 +435,26 @@ not fence raw SQLite clients, directory replacement or other machines.
 This is a pre-K2 host API for controlled integration runs. It does not
 provision an empty journal, obtain production credentials, start a daemon
 or authorize migration.
+
+### Withdraw a seat or permission during a write
+
+The trusted host supplies a current seat resolver and a repeatable,
+side-effect-free `authorize(binding, request)` predicate. Maintain the
+same binding object only while that exact session remains trusted.
+Replace or withdraw it on disconnect or revocation. Keep the predicate
+independent of the task's pre-transition state. A fresh write evaluates
+it under the journal lock both before the transition and after inserting
+the receipt. Reserve resources in the transition itself.
+
+At the final check the service revalidates the binding and registration
+against the current clock. A new execution or review lease must still
+belong to the same seat at the granted epoch and remain unexpired.
+Publication also checks its original time window. Failure rolls back
+the transition, history, event and receipt together. A retry after a
+rollback needs current authority. A committed receipt requires current
+admission on replay and never recreates or extends a lease.
+
+The final check samples the host's current decision. Coordinate external
+authority changes with the writer when they must be serialized through
+the actual SQLite commit. Revoke future access separately from handling
+already committed effects.
