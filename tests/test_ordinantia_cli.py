@@ -427,7 +427,19 @@ def test_closed_migration(tmp_path: Path) -> None:
     for invalid in (None, [None], [core], [core, sec, sec], [core, {"code": "SEC"}]):
         lane_file.write_text(json.dumps({**lanes, "lanes": invalid}))
         run([draft(2)], 4)
+    lane_file.write_text(json.dumps({**lanes, "lanes": [core, {**sec, "code": "OTHER"}]}))
+    run([draft(2)], 4)
+    namespace_file = registry / "namespaces.json"
+    original_namespaces = namespace_file.read_bytes()
+    namespaces = json.loads(original_namespaces)
+    alpha = next(entry for entry in namespaces["namespaces"] if entry["code"] == "ALPHA")
+    alpha["lanes"] = ["CORE", "CORE"]
+    namespace_file.write_text(json.dumps(namespaces))
+    lane_file.write_text(json.dumps({**lanes, "lanes": [core]}))
+    run([draft(2)], 4)
+    namespace_file.write_bytes(original_namespaces)
     lane_file.write_bytes(original)
+    assert run([draft(2)], 0) == {}
     (registry / "OWNERS").write_text("{}")
     run([draft(2)], 4)
 
