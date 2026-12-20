@@ -944,3 +944,21 @@ even when dry runs are requested. Delegation verification rejects an
 allowed-role list containing the witness, including a mixed list with an
 existing operational role. Author and reviewer checks also refuse witness
 stems. Existing handoff receipts do not change these restrictions.
+
+### Comparing consecutive witness policies offline
+
+While the caller holds the receiver snapshots in `witness_destinations.compare`,
+call `witness_policy.policy_pair` with the retained start and end boundaries
+of the prior interval and the independently pinned active policy digest.
+The first interval needs a separate genesis review. A genesis marker alone
+cannot serve as the prior checkpoint. The function reconstructs the prior
+interval and the entire offered frame, including its consistency proof.
+It rejects a changed predecessor, a different offer or an expired snapshot.
+
+Pass the returned `prior` and `offered` bytes directly to RIGOR-FOUNDRY's
+`WitnessTransitionInputs`. Each digest covers the canonical payload alone.
+Supply the active pin, profiles, reviewed registry and registry digest
+independently. Keep the snapshots stable through the assessment. An empty
+registry gives `UNASSESSED`. Even a structural match for a transition and
+its approval record cannot authorize a policy change. The comparison
+writes no state and grants no signing or migration privileges.
