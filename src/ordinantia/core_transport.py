@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — signed Core operator transport
+"""Bridge a dedicated TLS WebSocket to a supervised Core service session."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import re
+import ssl
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Protocol
+
+from .conformance import release_object
+from .journal import Document
+from .service import WorkService
+from .service_host import OperatorConnection, TransportLost
+
+
+class CoreSocket(Protocol):
+    """A host-opened, frame-bounded WebSocket with its underlying asyncio transport."""
+
+    @property
+    def transport(self) -> asyncio.BaseTransport:
+        """Expose the TLS transport for the connected socket."""
+        ...
+
+    async def recv(self) -> str | bytes:
+        """Receive one complete bounded frame."""
+        ...
+
+    async def send(self, message: str) -> None:
+        """Send one text frame."""
+        ...
+
+    async def close(self) -> None:
+        """Release this socket and wait for shutdown."""
+        ...
+
+
+def _pin(socket: CoreSocket, digest: str) -> None:
+    tls = socket.transport.get_extra_info("ssl_object")
+    if (
+        not isinstance(tls, ssl.SSLObject)
+        or tls.context.verify_mode != ssl.CERT_REQUIRED
+        or not tls.context.check_hostname
+        or not tls.server_hostname
+        or not (cert := tls.getpeercert(binary_form=True))
+        or hashlib.sha256(cert).hexdigest() != digest
+    ):
+        raise PermissionError("unverified Core TLS peer")
+
+
+def _welcome(raw: str | bytes, hub: str) -> str:
+    if not isinstance(raw, str):
+        raise PermissionError("Core text welcome required")
+    frame = release_object(raw.encode())
+    nonce = frame.get("session_nonce")
+    if (
+        frame.get("type") != "welcome"
+        or frame.get("sender") != "SynapseHub"
+        or frame.get("target") != "self"
+        or frame.get("hub_id") != hub
+        or type(frame.get("protocol_version")) is not int
+        or frame["protocol_version"] != 7
+        or frame.get("frame_signatures") != "required"
+        or not isinstance(nonce, str)
+        or not re.fullmatch("[A-Za-z0-9_-]{24}", nonce)
+    ):
+        raise PermissionError("incompatible Core welcome")
+    return nonce
+
+
+def _signature(proof: object, key_id: str) -> Document:
+    """Check the Core envelope before sending. The remote verifier checks the signature."""
+    if (
+        not isinstance(proof, dict)
+        or proof.get("algorithm") != "ed25519"
+        or proof.get("key_id") != key_id
+        or not isinstance(proof.get("value"), str)
+        or len(base64.b64decode(proof["value"], validate=True)) != 64
+    ):
+        raise PermissionError("invalid Core signature envelope")
+    return proof
+
+
+@contextmanager
+def _wire(closed: type[Exception]) -> Iterator[None]:
+    try:
+        yield
+    except closed as exc:
+        received = getattr(exc, "rcvd", None)
+        if getattr(received, "code", None) in (1012, 1013):
+            raise TransportLost("Core requested reconnect") from exc
+        if (
+            received is None
+            and getattr(exc, "sent", None) is None
+            and isinstance(exc.__cause__, (EOFError, ConnectionResetError, BrokenPipeError))
+        ):
+            raise TransportLost("Core socket interrupted") from exc
+        raise
+
+
+@dataclass(frozen=True)
+class CoreConnector:
+    """Bind the host's Core signing functions to the verified socket and welcome."""
+
+    hub: str
+    sender: str
+    key_id: str
+    certificate_sha256: str
+    dial: Callable[[], Awaitable[CoreSocket]]
+    closed: type[Exception]
+    registration: Callable[[], Document]
+    sign: Callable[[Document, str, str, int], Document]
+    build: Callable[[], WorkService]
+
+    async def __call__(self) -> OperatorConnection:
+        """Close every failed handshake before propagating the original refusal."""
+        async with asyncio.timeout(10):
+            socket = await self.dial()
+            try:
+                _pin(socket, self.certificate_sha256)
+                with _wire(self.closed):
+                    await socket.send(self._heartbeat())
+                    nonce = _welcome(await socket.recv(), self.hub)
+                return self._bind(socket, nonce)
+            except BaseException:
+                await socket.close()
+                raise
+
+    def _heartbeat(self) -> str:
+        frame = self.registration()
+        if (
+            frame.get("type") != "heartbeat"
+            or frame.get("sender") != self.sender
+            or frame.get("target") != "System"
+        ):
+            raise PermissionError("invalid operator registration")
+        _signature(frame.get("signature"), self.key_id)
+        return json.dumps(frame, allow_nan=False)
+
+    def _bind(self, socket: CoreSocket, nonce: str) -> OperatorConnection:
+        seq = 0
+
+        async def receive() -> str | bytes:
+            with _wire(self.closed):
+                return await socket.recv()
+
+        async def send(frame: Document) -> None:
+            nonlocal seq
+            seq += 1
+            message = {**frame, "sender": self.sender, "target": "System"}
+            signed = self.sign(deepcopy(message), self.hub, nonce, seq)
+            proof = _signature(signed.get("frame_signature"), self.key_id)
+            if (
+                proof.get("hub_id") != self.hub
+                or proof.get("session_nonce") != nonce
+                or type(proof.get("seq")) is not int
+                or proof["seq"] != seq
+                or json.dumps(signed, sort_keys=True, allow_nan=False)
+                != json.dumps(
+                    {**message, "frame_signature": proof}, sort_keys=True, allow_nan=False
+                )
+            ):
+                raise PermissionError("misbound Core signature")
+            with _wire(self.closed):
+                await socket.send(json.dumps(signed, allow_nan=False))
+
+        return OperatorConnection(self.hub, nonce, self.build(), receive, send, socket.close)

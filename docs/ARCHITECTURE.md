@@ -361,3 +361,35 @@ lost after the journal commits. Clients retry the same request with the
 original idempotency key and unchanged parameters through a currently
 authorised connection. A new client connection must register its own
 seat binding before receiving any new authority.
+
+### Bind a Core WebSocket over TLS
+
+Pass an `ordinantia.core_transport.CoreConnector` to `supervise_core`.
+Configure the expected hub, service sender, signing key ID and lowercase
+SHA-256 digest of the leaf certificate in DER form out of band. Review
+the pin again before certificate rotation.
+
+The host's `dial` opens a fresh dedicated WSS socket with certificate
+chain and hostname checks, bounded frames, connect and close timeouts
+and keepalives. Use the approved endpoint directly. Keep credentials out
+of URLs, proxies, redirects and handshake headers. Pass
+`websockets.exceptions.ConnectionClosed` as `closed`. The connector
+checks the TLS peer before calling `registration`. The ten-second opening
+budget includes the heartbeat and welcome.
+
+Use Core's `identity_keys.sign_registration` for each fresh heartbeat
+from the service to `System`, including the online payload, public
+identity key, fresh registration nonce and increasing registration
+sequence. Supply any required host authentication only after pinning.
+Expect a protocol 7 welcome from `SynapseHub` to `self` for the configured
+hub with mandatory frame signatures and a 24-character base64url nonce.
+Then `build` constructs a fresh authenticated `WorkService`. Use
+`frame_signature.sign_session_frame` with the same key for
+`sign(frame, hub, nonce, seq)`. The connector checks the envelope and
+message binding. Core verifies the signature.
+
+Received close codes 1012 and 1013 request a bounded retry. A connection
+lost without either close frame also qualifies when the cause is EOF,
+a reset or a broken pipe. Normal closure, policy refusal, failed pinning
+and incompatible welcomes stop the run. This adapter grants no authority
+to activate the service or migrate queues.
