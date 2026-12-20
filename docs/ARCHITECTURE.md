@@ -647,3 +647,41 @@ qualified name for replay. RIGOR compares inventory names with its short
 audit name. Regenerate and sign a new inventory for that audit. Never
 rewrite an inventory underneath an existing receipt. Matching the subject
 does not establish signer eligibility or independent input verification.
+
+## Verify a witness delivery offline
+
+A matching checkpoint cannot tell which attempt reached the witness.
+For an independently retained reservation, use
+`ordinantia.witness_range.verify_delivery` to check the registration,
+its linked delivery and the intervening ledger entries.
+
+1. Reconstruct the exact original draft from the trusted journal and
+   compare its bytes with the durable reservation. Supply that draft,
+   its original ID, attempt, tick, snapshot generation, policy digest
+   and destination manifest digest in `Reservation`. Never fill missing
+   reservation fields from an offered receipt.
+2. Load the ledger floor and latest head from the independent authority.
+   Check the head pin against canonical head bytes in the same fenced
+   read. Supply both heads in `Snapshot`. Its synchronous `current`
+   callback must check continued ownership of the read lease and the
+   same active trust and policy snapshot. Never take the tip from
+   the offered range.
+3. Pass a RIGOR-FOUNDRY `VerificationTrustStore` containing only current
+   witness keys. The host must exclude revoked identities and principals
+   or keys used for dispatch, review or receipt signing. Keep the roster
+   and authority separate from the evidence.
+4. Pass exact canonical UTF-8 bytes as `registration`, `delivery` and
+   `evidence`. Cap transport input before buffering. Envelopes are
+   limited to 65,536 bytes each. The range verifier processes one entry
+   at a time with a default budget of 65,536 entries. Set
+   `Snapshot.max_entries` to the authorized local verification budget.
+   Refuse over-budget ranges in full. Never skip a prefix to fit.
+
+The range starts immediately after the earlier of the retained floor
+and the position preceding registration. It must reach the independent
+tip, including entries after delivery. The lower-level `verify_range`
+requires two previously authenticated observations.
+
+Both checks are read-only. Failure leaves the hold in place. Success
+alone cannot advance the independent floor, write a resolution event,
+clear a pending attempt, permit a retry or release a checkpoint.
