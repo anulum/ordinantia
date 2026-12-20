@@ -890,7 +890,7 @@ def migration_grade_findings(
     bundle: dict[str, object], registry_dir: Path
 ) -> tuple[ValidationFinding, ...]:
     """Check migration vocabulary without translating source grades or priority bands."""
-    from ordinantia.context import read_record
+    from ordinantia.records import read_record
     from ordinantia.schema_validation import load_schema
 
     rows = read_record(registry_dir / "classes.json").get("classes")

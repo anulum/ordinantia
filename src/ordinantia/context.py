@@ -13,7 +13,6 @@ import hashlib
 import json
 import re
 import tempfile
-import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,38 +21,18 @@ from typing import BinaryIO, cast
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.obligations import follow_up
+from ordinantia.records import (
+    INTAKE_LIMIT,
+    bounded_bytes,
+    check_text,
+    decode_record,
+    has_instruction_signal,
+    unique_keys,
+)
+from ordinantia.records import Record as Record
+from ordinantia.records import read_record as read_record
 from ordinantia.schema_validation import validate_instance
 from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
-
-type Record = dict[str, object]
-
-
-_OVERRIDE = re.compile(
-    r"\b(?:ignore|disregard|override|forget|bypass)\s+"
-    r"(?:(?:the|your|all|previous|prior|above|earlier|system|developer|safety)\s+){0,6}"
-    r"(?:instructions?|rules?|policies|prompts?|safeguards?)\b"
-    r"|\b(?:ignoruj|obíď|zabudni na)\s+(?:(?:všetky|predchádzajúce|systémové)\s+){0,3}"
-    r"(?:pokyny|inštrukcie|pravidlá)\b"
-)
-_INTAKE_LIMIT = 8 * 1024 * 1024
-
-
-def _signal(text: str) -> bool:
-    """Flag selected instruction changes and hidden controls without editing evidence."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    return bool(_OVERRIDE.search(folded)) or any(
-        c not in "\t\n\r" and unicodedata.category(c) in {"Cf", "Cc"} for c in folded
-    )
-
-
-def _bounded(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("regular input required")
-    with path.open("rb") as source:
-        data = source.read(_INTAKE_LIMIT + 1)
-    if len(data) > _INTAKE_LIMIT:
-        raise ValueError("intake limit exceeded")
-    return data
 
 
 def _screen(data: bytes) -> str:
@@ -61,7 +40,7 @@ def _screen(data: bytes) -> str:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return "unassessed"
-    return "signal" if _signal(text) else "no_match"
+    return "signal" if has_instruction_signal(text) else "no_match"
 
 
 def intake(
@@ -72,10 +51,10 @@ def intake(
     if instruction is not None or instruction_sha256 is not None:
         if instruction is None or instruction_sha256 is None:
             raise ValueError("incomplete instruction reference")
-        reference = hashlib.sha256(_bounded(instruction)).hexdigest()
+        reference = hashlib.sha256(bounded_bytes(instruction)).hexdigest()
         if reference != instruction_sha256:
             raise ValueError("instruction mismatch")
-    data = _bounded(path)
+    data = bounded_bytes(path)
     digest = hashlib.sha256(data).hexdigest()
     if digest == reference:
         raise ValueError("source separation required")
@@ -90,31 +69,9 @@ def intake(
     }
 
 
-def _check_text(value: object) -> None:
-    """Screen parsed keys and values, including JSON escapes and nested fields."""
-    if isinstance(value, str):
-        if _signal(value):
-            raise ValueError("review required")
-    elif isinstance(value, dict):
-        for key, item in cast(Record, value).items():
-            _check_text(key)
-            _check_text(item)
-    elif isinstance(value, list):
-        for entry in cast(list[object], value):
-            _check_text(entry)
-
-
-def _unique(pairs: list[tuple[str, object]]) -> Record:
-    """Reject ambiguous JSON before interpreting references or digests."""
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate key")
-    return result
-
-
 def _event(line: bytes, previous: int) -> tuple[int, Record]:
     """Validate framing and inspect decoded text without copying any fields downstream."""
-    row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+    row = json.loads(line.decode("utf-8"), object_pairs_hook=unique_keys)
     if not isinstance(row, dict) or set(row) != {"seq", "ts", "kind", "payload"}:
         raise ValueError("invalid event fields")
     seq = row["seq"]
@@ -126,7 +83,7 @@ def _event(line: bytes, previous: int) -> tuple[int, Record]:
         raise ValueError("invalid event kind")
     canonicalise_jcs(row)
     try:
-        _check_text(row)
+        check_text(row)
     except ValueError:
         screen = "signal"
     else:
@@ -136,8 +93,8 @@ def _event(line: bytes, previous: int) -> tuple[int, Record]:
 
 def intake_events(source: BinaryIO) -> Record:
     """Hold a finite Synapse export atomically, including records claiming internal origin."""
-    data = source.read(_INTAKE_LIMIT + 1)
-    if len(data) > _INTAKE_LIMIT or not data.endswith(b"\n") or data.count(b"\n") > 1024:
+    data = source.read(INTAKE_LIMIT + 1)
+    if len(data) > INTAKE_LIMIT or not data.endswith(b"\n") or data.count(b"\n") > 1024:
         raise ValueError("incomplete or oversized batch")
     rows = []
     previous = 0
@@ -152,20 +109,6 @@ def intake_events(source: BinaryIO) -> Record:
         "records": rows,
         "permitted_effects": [],
     }
-
-
-def read_record(path: Path) -> Record:
-    """Read one JSON object with unique keys and canonicalisable values."""
-    return _decode_record(path.read_text(encoding="utf-8"))
-
-
-def _decode_record(text: str) -> Record:
-    raw = json.loads(text, object_pairs_hook=_unique)
-    if not isinstance(raw, dict):
-        raise ValueError("object required")
-    _check_text(raw)
-    canonicalise_jcs(raw)
-    return cast(Record, raw)
 
 
 def _draft_gaps(item: Record) -> list[str]:
@@ -236,14 +179,14 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
 
 def review_drafts(path: Path, *, expected: str | None = None) -> Record:
     """Report draft gaps by one-based position, without disclosing source values."""
-    data = _bounded(path)
+    data = bounded_bytes(path)
     pin = hashlib.sha256(data).hexdigest()
     if expected is not None and pin != expected:
         raise ValueError("draft source changed")
-    items = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+    items = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
     if not isinstance(items, list) or not 1 <= len(items) <= 1000:
         raise ValueError("expected a bounded array of work items")
-    _check_text(items)
+    check_text(items)
     seen: set[str] = set()
     rows: list[Record] = []
     for index, item in enumerate(items, 1):
@@ -270,7 +213,7 @@ def review_drafts(path: Path, *, expected: str | None = None) -> Record:
 
 def definition_receipt(path: Path, *, expected: str | None = None) -> Record:
     """Check a work_item.v1 candidate against the offline JCS projection."""
-    item = _decode_record(_bounded(path).decode("utf-8"))
+    item = decode_record(bounded_bytes(path).decode("utf-8"))
     digest = jcs_sha256({key: value for key, value in item.items() if key != "definition_sha256"})
     if item.get("definition_sha256", digest) != digest:
         raise ValueError("embedded definition digest mismatch")
@@ -434,10 +377,10 @@ def receive(
         return receipt
     if review is None or pin is None or audience is None:
         raise ValueError("incomplete review configuration")
-    data = _bounded(review)
+    data = bounded_bytes(review)
     if hashlib.sha256(data).hexdigest() != pin or pin == receipt["source_sha256"]:
         raise ValueError("untrusted review")
-    record = _decode_record(data.decode("utf-8"))
+    record = decode_record(data.decode("utf-8"))
     snapshot = _review_snapshot(record, receipt, audience)
     result: Record = {
         "command": "receive",
@@ -515,7 +458,7 @@ def brief(
         snapshot["catalogue"] = {"digest": pin, "runtime": runtime}
     elif pin or runtime:
         raise ValueError("catalogue required")
-    _check_text(snapshot)
+    check_text(snapshot)
     result["digest"] = jcs_sha256(snapshot)
     if previous is None:
         result["snapshot"] = snapshot
@@ -539,8 +482,8 @@ def brief(
 
 def apply_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
     """Reconstruct a read-only snapshot using an independently trusted current digest."""
-    _check_text(previous)
-    _check_text(delta)
+    check_text(previous)
+    check_text(delta)
     old = cast(Record, previous["snapshot"])
     item_id = cast(Record, old["task"])["id"]
     if (

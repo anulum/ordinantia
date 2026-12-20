@@ -25,14 +25,17 @@ containers =
     ordinantia
 exhaustive = true
 layers =
-    cli | dry_run
-    paired_release
-    conformance
-    admission
-    context
+    cli | dry_run | service | service_store | publication_host
+    publication | completion | writer | blind | submission | verification | paired_release | maintenance
+    plan_admission | receipts | conformance | storage
+    landing | admission | work_graph
+    seats | context
+    delivery
+    board
+    recovery
     generators | validator | importers | crypto
-    obligations
+    journal | records | obligations
     scanner
     standard_packs
     condition_dsl
-    jcs | schema_validation | registries | publication_gate | model_check
+    jcs | schema_validation | registries | publication_gate | model_check | leases | history
