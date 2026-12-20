@@ -451,6 +451,35 @@ revocations or trust root require a new decision. Rolling back the host's
 independent decision store together with the service remains outside
 this protection.
 
+### Recover operator approval after restart
+
+Use a separate slot for each operator and work scope. The independent
+authority stores the canonical bytes returned by
+`operator_checkpoint(slot, generation, decision)`. An explicit withdrawal
+uses `None` and consumes its own generation. Commit the record durably
+before publishing its SHA-256 through the trusted host channel. Retain
+the latest digest independently of the record and work database. If
+the write outcome is uncertain, stop serving until the authority resolves it.
+
+On restart fetch the latest digest from the authority and load the
+corresponding bytes. Never compute the expected digest from the input.
+Use one provider and one follower per slot on the operator event loop.
+
+```python
+from ordinantia.operator_recovery import OperatorAuthority
+
+authority = OperatorAuthority(provider, slot, checkpoint, pin=trusted_digest)
+```
+
+Pass `current=authority.current` to `install_signed`. Deliver each new
+committed decision with `authority.advance(raw, pin=next_digest)`.
+Every update retires existing connections before validation. A new
+approval requires fresh signed enrollment. A gap, replay or invalid
+update closes the follower. On feed loss call `authority.close()`
+immediately, including while idle. Close the old follower before
+replacing it. Recover with a fresh provider and the latest independent
+digest. If the digest is unavailable, keep the service stopped.
+
 ### Bind a Core WebSocket over TLS
 
 Pass an `ordinantia.core_transport.CoreConnector` to `supervise_core`.
