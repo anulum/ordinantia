@@ -325,3 +325,29 @@ They grant no approval and satisfy no acceptance gate. The scanner does
 not follow plan links. Regenerate and compare receipts on the same input
 bytes before adopting a new projection. Retain all prior review decisions
 separately and reconcile changed rows by source coordinates and digests.
+
+## Offline public regeneration receipts
+
+Run `python -m pytest tests/test_regeneration.py` in the locked test environment.
+The test uses a disposable key and exercises the four repository documents,
+localised P12 markdown and a complete profile README. It checks both Git
+object formats, the byte digest of the original README including line endings,
+the signing domain, explicit nulls, selector choice, inventory coverage and
+rejection before signing. The producer accepts UTF-8 paths, including paths
+encoded as lowercase hex in the surface inventory.
+
+Use `ordinantia.regeneration.regeneration_receipt` in a fresh, immutable,
+verified installation. Supply a Snapshot of independently verified regular
+files from the stated source and audited revisions, the original surface
+inventory bytes and one Export per listed ORDINANTIA output. Supply the
+original README at its output path and any previous compliance document and
+REUSE.toml in the source snapshot. P12 takes a verified JSON array of public
+repository names as bytes. Its count comes from that array. Decision dates
+must come from verified records keyed by digest. The callback receives a
+domain-separated signing message. A successful return proves only that the
+given key signed the regenerated content.
+
+The caller and independent verifier remain responsible for repository
+ownership, revision ancestry, inventory provenance, decision dates,
+generator eligibility, freshness, signer enrolment and revocation. This API
+does not provision credentials, publish files or activate a release.
