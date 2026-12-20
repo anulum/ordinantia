@@ -235,3 +235,36 @@ The attempt reader and writer refuse a reservation table without its guard
 or a guard without its table. Simultaneous loss of both objects can resemble
 a pre-upgrade database. Retain independent snapshots and never infer a fresh
 budget from missing storage.
+
+## Reviewing a closed migration batch
+
+Use the same offline registry snapshot that the source review pinned.
+Supply a JSON array of 1 to 1,000 work item definitions and the expected
+SHA-256 of the exact array file. The existing 8 MiB intake limit applies.
+
+```sh
+ordinantia review-drafts --file "$batch" --expect-source-sha256 "$pin" \
+  --closed-migration "$registries"
+```
+
+The equivalent plugin command starts with `synapse work review-drafts`.
+Without `--closed-migration` the command supports partial draft review.
+The closed mode requires embedded definition digests, migration intake,
+nonclaimable items, and a target in the array for each edge and parent.
+It applies the offline work and migration grade validators with the
+supplied registries. A schema failure stops the graph checks until the
+shape is corrected. Findings use one-based positions and omit source text.
+
+A blocking edge, parent relationship or fulfilled obligation can propagate
+a hold. A parent depends on its children. A `blocks` edge holds its target
+when its source is held. The `constrains_only` and `remediates` links still
+need targets but do not propagate a hold. The `cycle_or_dependent` code
+covers cyclic work and items waiting on it. The `blocked_dependency` code
+marks downstream items without a direct finding.
+
+Exit 0 means the supplied batch passed these checks. Exit 2 reports gaps.
+Exit 4 refuses invalid input, including unattributable bundle findings.
+Review the exact proposed subset again after any edits or exclusions.
+The command does not resolve external evidence, verify source spans,
+issue permits, prove completeness against the original backlog or import
+work. All drafts remain offline with no permitted effects.

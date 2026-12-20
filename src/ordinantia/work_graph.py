@@ -21,7 +21,6 @@ import re
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
-from typing import cast
 
 from dulwich.objects import Blob, Commit, ObjectID, Tree
 from dulwich.repo import Repo
@@ -30,9 +29,8 @@ from .crypto import verify_hybrid_dsse
 from .history import valid_oid
 from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import Document
-from .obligations import follow_up
 from .schema_validation import validate_instance
-from .validator import dependency_graph
+from .validator import snapshot_dependencies
 
 REFUSE_PUSH = b"#!/bin/sh\nexit 1\n"
 DOMAIN = "application/vnd.anulum.ordinantia.work-graph.v1+json"
@@ -153,13 +151,7 @@ class Snapshot:
                 _read(repo, name, pin.commit, graph)
         if not graph or jcs_sha256(graph) != self.graph_sha256:
             raise PermissionError("incomplete graph snapshot")
-        items = list(graph.values())
-        deps = dependency_graph(items)
-        for key, row in graph.items():
-            if row.get("parent") is not None:
-                deps.setdefault(str(row["parent"]), set()).add(key)
-        for link in follow_up({"items": items}):
-            deps[str(link["parent"])].update(str(task) for task in cast(list[str], link["fulfils"]))
+        deps = snapshot_dependencies(list(graph.values()))
         if deps.keys() != graph.keys() or any(
             not targets.issubset(graph) for targets in deps.values()
         ):

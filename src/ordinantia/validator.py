@@ -229,6 +229,17 @@ def dependency_graph(items: list[dict[str, object]]) -> dict[str, set[str]]:
     return graph
 
 
+def snapshot_dependencies(items: list[dict[str, object]]) -> dict[str, set[str]]:
+    """Include containment and obligation links in addition to declared blocking edges."""
+    deps = dependency_graph(items)
+    for row in items:
+        if row.get("parent") is not None:
+            deps.setdefault(str(row["parent"]), set()).add(str(row["id"]))
+    for link in follow_up({"items": items}):
+        deps[str(link["parent"])].update(str(task) for task in cast(list[str], link["fulfils"]))
+    return deps
+
+
 def _check_val01_acyclic(items: list[dict[str, object]], out: list[ValidationFinding]) -> None:
     """VAL-01: Detect blocking cycles without consuming the Python stack."""
     try:

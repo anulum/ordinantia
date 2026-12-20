@@ -177,7 +177,9 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     return incomplete
 
 
-def review_drafts(path: Path, *, expected: str | None = None) -> Record:
+def review_drafts(
+    path: Path, *, expected: str | None = None, closed_migration: Path | None = None
+) -> Record:
     """Report draft gaps by one-based position, without disclosing source values."""
     data = bounded_bytes(path)
     pin = hashlib.sha256(data).hexdigest()
@@ -200,7 +202,12 @@ def review_drafts(path: Path, *, expected: str | None = None) -> Record:
         incomplete = _review_acceptance(item, gaps)
         if gaps:
             rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
+    if closed_migration is not None:
+        from ordinantia.migration_review import closed_findings
+
+        rows = closed_findings(items, rows, closed_migration)
     return {
+        **({"closed_migration": True} if closed_migration is not None else {}),
         "command": "review-drafts",
         "mode": "offline",
         "source_sha256": pin,

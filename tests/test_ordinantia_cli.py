@@ -308,3 +308,98 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
         "checkpoint.v1.schema.json": "identity_mismatch",
     }
     assert set(report["schemas"]) == set(expected) - set(report["issues"])
+
+
+def test_closed_migration(tmp_path: Path) -> None:
+    """Expose positional closure findings without disclosing source values or admitting work."""
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    path = tmp_path / "candidates.json"
+    registry = tmp_path / "registry"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+
+    def draft(number: int, *refs: tuple[str, int]) -> dict[str, object]:
+        item = json.loads(
+            (Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes()
+        )
+        del item["definition_sha256"]
+        item.update(
+            id=f"ALPHA-{number}",
+            owner_group="ALPHA",
+            claimable=False,
+            legacy_ids=[],
+            obligations=[],
+            edges=[{"kind": kind, "target": f"ALPHA-{target}"} for kind, target in refs],
+        )
+        item["class"] = "feature"
+        item["intake"]["source"] = "migration"
+        return dict(item, definition_sha256=jcs_sha256(item))
+
+    def run(items: list[dict[str, object]], code: int) -> dict[int, list[str]]:
+        raw = json.dumps(items)
+        path.write_text(raw)
+        out = io.StringIO()
+        args = ["review-drafts", "--file", str(path), "--closed-migration", str(registry)]
+        status = main(args, stdout=out)
+        assert status == code, out.getvalue()
+        assert "ALPHA-" not in out.getvalue() and path.read_text() == raw
+        report = json.loads(out.getvalue())
+        if code == 4:
+            assert report["status"] == "invalid_input"
+            return {}
+        assert report["draft_only"] and report["permitted_effects"] == []
+        assert report["closed_migration"] is True
+        return {row["position"]: row["issues"] for row in report["findings"]}
+
+    first = draft(1, ("blocks", 2))
+    second = draft(2)
+    third = draft(3, ("needs_artifact", 2))
+    assert run([third, second, first], 0) == {}
+    assert run([third], 2) == {1: ["missing_target"]}
+    bad = draft(1, ("blocks", 2), ("depends_on", 99))
+    assert run([third, second, bad], 2) == {
+        1: ["blocked_dependency"],
+        2: ["blocked_dependency"],
+        3: ["missing_target"],
+    }
+    assert run([draft(1, ("constrains_only", 2)), draft(2, ("remediates", 1))], 0) == {}
+    cycle = run([first, draft(2, ("blocks", 1))], 2)
+    assert any("VAL-01" in codes for codes in cycle.values())
+    mixed = run(
+        [
+            first,
+            draft(2, ("blocks", 1)),
+            third,
+            draft(4),
+            draft(5, ("depends_on", 4)),
+            draft(6, ("depends_on", 6)),
+        ],
+        2,
+    )
+    assert set(mixed) == {1, 2, 3, 6}
+    assert all("cycle_or_dependent" in codes for codes in mixed.values())
+    child = {**draft(2), "parent": "ALPHA-1"}
+    assert "blocked_dependency" in run([draft(1), child], 2)[1]
+    assert "cycle_or_dependent" in run([first, child], 2)[1]
+    parent = {**draft(1), "obligations": ["ALPHA-1/ob-01"]}
+    fulfils = {**draft(2), "fulfils": ["ALPHA-1/ob-01"]}
+    for row in (parent, fulfils):
+        del row["definition_sha256"]
+        row["definition_sha256"] = jcs_sha256(row)
+    assert run([parent, fulfils], 0) == {}
+    del fulfils["definition_sha256"]
+    assert "blocked_dependency" in run([parent, fulfils], 2)[1]
+    del second["definition_sha256"]
+    assert run([second], 2) == {1: ["missing_digest"]}
+    second["claimable"] = True
+    assert "claimable" in run([second], 2)[1]
+    second["parent"] = "ALPHA-99"
+    assert "missing_parent" in run([second], 2)[1]
+    second["intake"] = {"source": "request", "evidence_level": "A", "record_ref": "ref"}
+    assert "not_migration" in run([second], 2)[1]
+    del second["requires"]
+    assert "schema" in run([second], 2)[1]
+    run([{**first, "legacy_ids": ["dup"]}, {**draft(2), "legacy_ids": ["dup"]}], 4)
+    (registry / "OWNERS").write_text("{}")
+    run([draft(2)], 4)

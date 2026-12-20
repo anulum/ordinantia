@@ -452,7 +452,9 @@ def _review_definitions(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.jcs import canonicalise_jcs
 
     if args.work_command == "review-drafts":
-        report = review_drafts(args.file, expected=args.expect_source_sha256)
+        report = review_drafts(
+            args.file, expected=args.expect_source_sha256, closed_migration=args.closed_migration
+        )
     else:
         report = definition_receipt(args.file, expected=args.expect_sha256)
     stream.write(canonicalise_jcs(report) + "\n")
@@ -695,6 +697,12 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     review.add_argument("--file", type=Path, required=True)
     review.add_argument("--expect-source-sha256", help="Require this exact source file SHA-256.")
+    review.add_argument(
+        "--closed-migration",
+        type=Path,
+        metavar="REGISTRY_DIR",
+        help="Check migration drafts against registries and require a closed dependency graph.",
+    )
     review.set_defaults(json=True)
 
     digest_cmd = sub.add_parser(
