@@ -83,6 +83,7 @@ class Outcome:
     epoch: int
     data: Document
     response: Document
+    before_commit: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +191,10 @@ def commit(
             "INSERT INTO uwg_idempotency VALUES (?,?,?,?,?)",
             (req.caller, req.key, digest, response, stamp),
         )
+        # Run time-sensitive checks after all writes and before leaving the
+        # transaction. A historical retry above performs no new transition.
+        if result.before_commit is not None:
+            result.before_commit()
         return Receipt(response, False)
 
 

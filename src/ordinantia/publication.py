@@ -154,8 +154,12 @@ def publish(
             raise PermissionError("stale draft")
     plan.snapshot.check_heads()
     anchor = plan.policy.anchor.datetime_utc
-    if not anchor <= clock() < expires:
-        raise PermissionError("outside publication window")
+
+    def check_window() -> None:
+        if not anchor <= clock() < expires:
+            raise PermissionError("outside publication window")
+
+    check_window()
     result: Document = {
         "state": "ready",
         "changeset_id": cs["changeset_id"],
@@ -164,4 +168,4 @@ def publish(
         "graph_sha256": plan.snapshot.graph_sha256,
         "definition_sha256s": changes,
     }
-    return Outcome(1, result, result)
+    return Outcome(1, result, result, before_commit=check_window)

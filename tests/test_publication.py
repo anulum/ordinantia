@@ -340,6 +340,31 @@ def exercise(
             isolated = authority.resolve(binding, approved.approved_sha256)
             assert isolated is not None
             isolated.changeset.clear()
+
+            # Cross the exclusive expiry while the real journal writes the receipt.
+            def expire() -> None:
+                nonlocal now
+                now = policy.anchor.datetime_utc + timedelta(seconds=65)
+
+            db.create_function("expire_plan", 0, expire)
+            db.execute(
+                "CREATE TEMP TRIGGER delayed_receipt AFTER INSERT ON uwg_idempotency "
+                "BEGIN SELECT expire_plan(); END"
+            )
+            try:
+                with pytest.raises(PermissionError, match="window"):
+                    controlled.dispatch(request)
+            finally:
+                db.execute("DROP TRIGGER delayed_receipt")
+                db.create_function("expire_plan", 0, None)
+            assert not db.in_transaction
+            assert not db.execute("SELECT * FROM uwg_publications").fetchall()
+            assert db.execute("SELECT count(*) FROM uwg_idempotency").fetchone() == (1,)
+            assert db.execute("SELECT count(*) FROM uwg_items WHERE state='draft'").fetchone() == (
+                2,
+            )
+            assert len(list(journal.verified_digests(db))) == 1
+            now = policy.anchor.datetime_utc + timedelta(seconds=2)
             result = controlled.dispatch(request)
             registry.withdraw()
             assert controlled.dispatch(request).replayed
