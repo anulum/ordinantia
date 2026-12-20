@@ -1239,3 +1239,52 @@ def test_status_register_owner_and_ambiguous_formats(tmp_path: Path) -> None:
     assert reasons["8"] == "column_count_mismatch"
     assert reasons["10"] == reasons["11"] == "unsupported_register_row"
     assert len(cast(dict[str, str], ledger["row_sha256"])) == 12
+
+
+def test_owning_registers_keep_evidence_separate_from_authority(tmp_path: Path) -> None:
+    """Preserve qualified keys, hold compound labels and keep historical status as evidence."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        "| Owning task IDs | Priority | Source-recorded status | Complete owning plan |"
+        " Original records |\n|---|---|---|---|---|\n"
+        "| LAB:review | P0 | DONE | [Whole contract](guide.md) | patient_id |\n"
+        "| A-1, B-2 | P1 | pending | owner | notes |\n"
+        "| A-1 | P1 | missing delimiter | notes |\n"
+        "| Task | Priority | Current owner status | Plan |\n|---|---|---|---|\n"
+        "| G01 | P1 | ACTIVE | plan |\n"
+        "| ID | Status | Existing ownership | Detailed work package | Dependencies |\n"
+        "|---|---|---|---|---|\n| EX-01 | CLOSED | Owner | document | A-1 |\n"
+        "| Card | Owner and change | Acceptance and release decision |\n|---|---|---|\n"
+        "| QA-1 | Verify | approved |\n"
+        "| Task | Priority | Current owner status | Unknown |\n|---|---|---|---|\n"
+        "| LAB-2 | P0 | DONE | unknown |\n"
+        "| ID | Priority | Status | Finding | Next step |\n|---|---|---|---|---|\n"
+        "| LAB-3 | P2 | DONE | evidence | verify |\n"
+    )
+    cs, report = import_namespace_readonly("LAB", planning_files=[plan])
+    rows = [p["value"] for p in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["legacy_id"] for r in rows] == ["LAB:review", "G01", "EX-01", "QA-1", "LAB-3"]
+    assert [r["title"] for r in rows] == [r["legacy_id"] for r in rows]
+    assert all(r["state"] == "review" for r in rows)
+    assert rows[0]["source_fields"] == {
+        "priority": "P0",
+        "source_recorded_status": "DONE",
+        "complete_owning_plan": "[Whole contract](guide.md)",
+        "original_records": "[REDACTED-PII]",
+    }
+    assert rows[-1]["source_fields"] == {
+        "priority": "P2",
+        "status": "DONE",
+        "finding": "evidence",
+        "next_step": "verify",
+    }
+    assert rows[3]["source_fields"] == {
+        "owner_and_change": "Verify",
+        "acceptance_and_release_decision": "approved",
+    }
+    assert "acceptance" in cast(list[str], rows[3]["missing_fields"])
+    assert "patient_id" not in json.dumps([cs, report])
+    ledger = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])["plan.md"]
+    assert ledger["review_reasons"]["4"] == "unresolved_identifier"
+    assert ledger["review_reasons"]["5"] == "column_count_mismatch"
+    assert ledger["review_reasons"]["17"] == "unsupported_register_row"

@@ -541,6 +541,11 @@ def _register_header_issue(cells: list[str], separator: list[str]) -> str | None
     if names[:3] not in {
         ("item", "status", "priority"),
         ("private finding", "status", "priority"),
+        ("owning task ids", "priority", "source-recorded status"),
+        ("task", "priority", "current owner status"),
+        ("id", "status", "existing ownership"),
+        ("id", "priority", "status"),
+        ("card", "owner and change", "acceptance and release decision"),
     }:
         return None
     if len(cells) != len(separator):
@@ -695,6 +700,38 @@ def _valid_row_key(item_id: str, fields: dict[str, str]) -> bool:
 
 
 _REGISTERS: Final = {
+    ("id", "priority", "status", "finding", "next step"): (
+        "id",
+        "priority",
+        "status",
+        "finding",
+        "next_step",
+    ),
+    (
+        "owning task ids",
+        "priority",
+        "source-recorded status",
+        "complete owning plan",
+        "original records",
+    ): ("id", "priority", "source_recorded_status", "complete_owning_plan", "original_records"),
+    ("task", "priority", "current owner status", "plan"): (
+        "id",
+        "priority",
+        "current_owner_status",
+        "plan",
+    ),
+    ("id", "status", "existing ownership", "detailed work package", "dependencies"): (
+        "id",
+        "status",
+        "existing_ownership",
+        "detailed_work_package",
+        "dependencies",
+    ),
+    ("card", "owner and change", "acceptance and release decision"): (
+        "id",
+        "owner_and_change",
+        "acceptance_and_release_decision",
+    ),
     ("item", "status", "priority", "required outcome"): (
         "id",
         "status",
@@ -784,6 +821,10 @@ def _register_rows(text: str, structure: dict[str, str]) -> dict[int, tuple[list
 
 def _register_key(item_id: str, fields: dict[str, str]) -> str:
     """Preserve compound IDs, separating a title only at an explicit em dash."""
+    if "original_records" in fields and re.fullmatch(
+        r"[A-Z][A-Za-z0-9_-]{0,78}:[A-Za-z0-9_-]{1,80}", item_id
+    ):
+        return item_id
     key, _, title = item_id.partition(" — ")
     if not 2 <= len(key) <= 160 or not re.fullmatch(
         r"[A-Z][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*", key

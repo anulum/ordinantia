@@ -303,3 +303,25 @@ pin outside closed mode, a duplicate JSON key, an indirect registry root,
 a linked lane directory or a linked file causes refusal. The registry
 capture has its own 8 MiB aggregate limit. Ordinary partial review still
 requires no registries.
+
+## Owning task registers
+
+The Markdown scanner recognizes five additional table layouts. The first
+cell supplies the draft identifier and its preview when there is no
+separate title. Review the original row using the source and row digests.
+
+| First column | Remaining columns in order |
+| --- | --- |
+| Owning task IDs | Priority, Source-recorded status, Complete owning plan, Original records |
+| Task | Priority, Current owner status, Plan |
+| ID | Status, Existing ownership, Detailed work package, Dependencies |
+| Card | Owner and change, Acceptance and release decision |
+| ID | Priority, Status, Finding, Next step |
+
+A qualified key such as `LAB:review` stays intact in the first layout.
+Comma-separated groups and unresolved identifiers remain review lines.
+Status, dependencies, plan links and release decisions are source evidence.
+They grant no approval and satisfy no acceptance gate. The scanner does
+not follow plan links. Regenerate and compare receipts on the same input
+bytes before adopting a new projection. Retain all prior review decisions
+separately and reconcile changed rows by source coordinates and digests.
