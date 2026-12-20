@@ -195,7 +195,10 @@ def test_concurrent_dispatch_evidence(tmp_path: Path, available: bool) -> None:
     def run() -> str:
         with closing(sqlite3.connect(path, timeout=30, autocommit=True)) as connection:
             barrier.wait()
-            return witness.rehearse_attempt(connection, first, tick=5, available=available)
+            try:
+                return witness.rehearse_attempt(connection, first, tick=5, available=available)
+            except witness.PendingAttempt:
+                return "PENDING"
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         jobs = [pool.submit(run) for _ in range(6)]
@@ -205,6 +208,16 @@ def test_concurrent_dispatch_evidence(tmp_path: Path, available: bool) -> None:
         if available
         else ["UNAVAILABLE", "UNAVAILABLE", "EXHAUSTED"] + ["HELD"] * 3
     )
+    with closing(sqlite3.connect(path)) as writer:
+        # A racing writer can observe the committed reservation. Only resubmit
+        # after all original workers returned and a complete outcome is visible.
+        assert witness.attempt_trace(writer, "test")
+        results = [
+            witness.rehearse_attempt(writer, first, tick=5, available=available)
+            if result == "PENDING"
+            else result
+            for result in results
+        ]
     assert sorted(results) == sorted(expected)
     with closing(sqlite3.connect(path)) as reader:
         assert witness.attempt_trace(reader, "another") == ()
@@ -250,3 +263,43 @@ def test_elapsed_budget_and_legacy_evidence(tmp_path: Path) -> None:
         ]
         with pytest.raises(ValueError, match="missing dispatch evidence"):
             witness.attempt_trace(log, "test")
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_interrupted_outcome_holds_journal(tmp_path: Path, silent: bool) -> None:
+    """Abort outcome insertion after reservation and reopen without losing the barrier."""
+    path = tmp_path / "interrupted.sqlite"
+    with closing(sqlite3.connect(":memory:")) as db:
+        first, second = pair(db)
+        other = witness.reconstruct(db, witness.genesis("other", 1), 1, PIN)
+    with closing(sqlite3.connect(path, autocommit=True)) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+        assert witness.attempt_trace(log, "test") == ()
+        assert witness.rehearse_attempt(log, first, tick=0, available=False) == "UNAVAILABLE"
+        refusal = "IGNORE" if silent else "ABORT, 'interrupt'"
+        log.execute(
+            "CREATE TEMP TRIGGER interrupt BEFORE INSERT ON witness_attempts "
+            f"BEGIN SELECT RAISE({refusal}); END"
+        )
+        with pytest.raises(witness.PendingAttempt if silent else sqlite3.IntegrityError):
+            witness.rehearse_attempt(log, first, tick=59, available=True)
+        assert not log.in_transaction
+    with closing(sqlite3.connect(path)) as log:
+        assert log.execute(
+            "SELECT journal,epoch,seq,digest,frame,tick,attempt FROM witness_pending"
+        ).fetchall() == [("test", 1, 1, first.boundary.sha256, first.frame, 59, 2)]
+        for candidate in (first, second):
+            with pytest.raises(witness.PendingAttempt):
+                witness.rehearse_attempt(log, candidate, tick=60, available=True)
+        with pytest.raises(sqlite3.IntegrityError, match="pending"):
+            log.execute(
+                "INSERT INTO witness_attempts(journal,epoch,seq,digest,frame,tick,attempt,verdict) "
+                "SELECT journal,epoch,seq,digest,frame,tick,attempt,'RECORDED' FROM witness_pending"
+            )
+        log.rollback()
+        assert witness.rehearse_attempt(log, other, tick=0, available=True) == "RECORDED"
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as reader:
+        with pytest.raises(witness.PendingAttempt):
+            witness.attempt_trace(reader, "test")
+        assert not reader.in_transaction
+        assert witness.attempt_trace(reader, "other")[0]["sent"] is True

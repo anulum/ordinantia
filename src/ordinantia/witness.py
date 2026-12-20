@@ -145,6 +145,33 @@ CREATE INDEX witness_progress ON witness_attempts(journal, id)
 """
 
 
+class PendingAttempt(RuntimeError):
+    """The journal requires reconciliation before another attempt or complete export."""
+
+
+def _check_pending(log: sqlite3.Connection, journal: str) -> None:
+    if log.execute("SELECT 1 FROM witness_pending WHERE journal=?", (journal,)).fetchone():
+        raise PendingAttempt("pending witness reservation")
+
+
+def _prepare(log: sqlite3.Connection, journal: str) -> None:
+    if not _has_dispatch_column(log):
+        # Preserve old counters and leave unknown historical dispatches NULL.
+        log.execute("ALTER TABLE witness_attempts ADD COLUMN sent INTEGER CHECK (sent IN (0, 1))")
+    log.execute(
+        "CREATE TABLE IF NOT EXISTS witness_pending (journal TEXT PRIMARY KEY NOT NULL,"
+        "epoch INTEGER NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,frame BLOB NOT NULL,"
+        "tick INTEGER NOT NULL,attempt INTEGER NOT NULL) WITHOUT ROWID"
+    )
+    # A previous writer knows only witness_attempts. Refuse its write during the gap.
+    log.execute(
+        "CREATE TRIGGER IF NOT EXISTS witness_pending_guard BEFORE INSERT ON witness_attempts "
+        "WHEN EXISTS(SELECT 1 FROM witness_pending WHERE journal=NEW.journal) "
+        "BEGIN SELECT RAISE(ABORT, 'pending witness reservation'); END"
+    )
+    _check_pending(log, journal)
+
+
 def _has_dispatch_column(log: sqlite3.Connection) -> bool:
     return any(row[1] == "sent" for row in log.execute("PRAGMA table_info(witness_attempts)"))
 
@@ -157,6 +184,18 @@ def attempt_trace(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[
     """
     if log.in_transaction:
         raise ValueError("uncommitted attempt log")
+    log.execute("BEGIN")
+    try:
+        return _snapshot(log, journal_instance)
+    finally:
+        log.execute("ROLLBACK")
+
+
+def _snapshot(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[str, object], ...]:
+    if log.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='witness_pending'"
+    ).fetchone():
+        _check_pending(log, journal_instance)
     if not _has_dispatch_column(log):
         raise ValueError("missing dispatch evidence")
     records = []
@@ -195,13 +234,9 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
     ):
         raise ValueError("invalid rehearsal input")
     head = draft.boundary
+    journal = head.journal_instance
     with transaction(log):
-        if not _has_dispatch_column(log):
-            # Preserve old counters and leave unknown historical dispatches NULL.
-            log.execute(
-                "ALTER TABLE witness_attempts ADD COLUMN sent INTEGER CHECK (sent IN (0, 1))"
-            )
-        journal = head.journal_instance
+        _prepare(log, journal)
         last = log.execute(
             "SELECT tick,verdict FROM witness_attempts WHERE journal=? ORDER BY id DESC LIMIT 1",
             (journal,),
@@ -218,7 +253,7 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
             (journal, head.epoch, head.seq),
         ).fetchall()
         count = same[-1][3] if same else 0
-        sent = False
+        verdict = None
         if last and (last[1] in ("SPLIT_VIEW", "EXHAUSTED", "HELD") or tick < last[0]):
             verdict = "HELD"
         elif same and (same[0][0] != head.sha256 or same[0][1] != draft.frame):
@@ -230,26 +265,38 @@ def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, availa
         elif same and tick - same[0][2] >= 60:
             verdict = "EXHAUSTED"
         else:
-            sent = True
             count += 1
-            verdict = "RECORDED" if available else ("EXHAUSTED" if count >= 3 else "UNAVAILABLE")
-        log.execute(
-            "INSERT INTO witness_attempts"
-            "(journal,epoch,seq,digest,frame,tick,attempt,verdict,sent) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (
-                head.journal_instance,
-                head.epoch,
-                head.seq,
-                head.sha256,
-                draft.frame,
-                tick,
-                count,
-                verdict,
-                int(sent),
-            ),
+        row = (journal, head.epoch, head.seq, head.sha256, draft.frame, tick, count)
+        if verdict is not None:
+            _append(log, row, verdict, False)
+            return verdict
+        _write_one(log, "INSERT INTO witness_pending VALUES(?,?,?,?,?,?,?)", row)
+
+    # Only a committed reservation can reach this simulated dispatch.
+    verdict = "RECORDED" if available else ("EXHAUSTED" if count >= 3 else "UNAVAILABLE")
+    with transaction(log):
+        _write_one(
+            log,
+            "DELETE FROM witness_pending WHERE journal=? AND epoch=? AND seq=? "
+            "AND digest=? AND frame=? AND tick=? AND attempt=?",
+            row,
         )
+        _append(log, row, verdict, True)
     return verdict
+
+
+def _append(log: sqlite3.Connection, row: tuple[object, ...], verdict: str, sent: bool) -> None:
+    _write_one(
+        log,
+        "INSERT INTO witness_attempts(journal,epoch,seq,digest,frame,tick,attempt,verdict,sent) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (*row, verdict, int(sent)),
+    )
+
+
+def _write_one(log: sqlite3.Connection, statement: str, row: tuple[object, ...]) -> None:
+    if log.execute(statement, row).rowcount != 1:
+        raise PendingAttempt("witness transition did not affect exactly one row")
 
 
 def _extends(prior: tuple[int, int, str, str] | None, draft: Draft) -> bool:

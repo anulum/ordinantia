@@ -197,3 +197,19 @@ rows retain their counters and have unknown dispatch status. Export rejects
 an affected journal as a whole. Preserve the updated log if rolling back.
 Use a backup only for isolated replay, since resuming from an earlier
 counter could repeat attempts. A trace alone grants no authority to migrate.
+
+### Interrupted attempts
+
+The offline simulator commits the exact frame, identifier, tick and
+counter in `witness_pending` before evaluating an outcome. It then removes
+that reservation and appends the outcome together in a second transaction.
+An interrupted or failed second commit leaves the reservation in place.
+A database trigger prevents a previous client from writing through it.
+Older readers cannot detect pending work. Use the current reader for review.
+
+A competing writer or trace reader may raise `PendingAttempt`. Wait for the
+original writer to finish and check the committed trace before resubmitting
+any request. If the writer disappeared and the journal still has a pending
+reservation, preserve the database for independent reconciliation. Do not
+delete the reservation, infer delivery, reset the budget or advance to the
+next interval. Other journals can proceed. There is no automatic expiry.
