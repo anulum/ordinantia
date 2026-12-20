@@ -18,7 +18,7 @@ import ssl
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from .conformance import release_object
@@ -111,6 +111,41 @@ def _wire(closed: type[Exception]) -> Iterator[None]:
         raise
 
 
+class OperatorLease:
+    """One host-controlled credential lifetime on the operator event loop."""
+
+    def __init__(self) -> None:
+        self._revoked = False
+        self._tasks: set[asyncio.Task[object]] = set()
+
+    def require_current(self) -> None:
+        """Reject reuse after withdrawal, including across reconnects."""
+        if self._revoked:
+            raise PermissionError("operator credentials withdrawn")
+
+    def revoke(self) -> None:
+        """Permanently withdraw this grant and interrupt idle supervisors."""
+        if self._revoked:
+            return
+        self._revoked = True
+        for task in self._tasks:
+            if task is not asyncio.current_task() and not task.cancelling():
+                task.cancel()
+
+    @contextmanager
+    def supervise(self) -> Iterator[None]:
+        """Bind a dedicated host task until its resources have closed."""
+        self.require_current()
+        task = asyncio.current_task()
+        if task is None or task in self._tasks:
+            raise RuntimeError("expected dedicated operator task")
+        self._tasks.add(task)
+        try:
+            yield
+        finally:
+            self._tasks.remove(task)
+
+
 @dataclass(frozen=True)
 class CoreEndpoint:
     """Fixed peer and operator signing configuration across connection attempts."""
@@ -123,6 +158,7 @@ class CoreEndpoint:
     closed: type[Exception]
     registration: Callable[[], Document]
     sign: Callable[[Document, str, str, int], Document]
+    lease: OperatorLease = field(default_factory=OperatorLease, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -133,6 +169,7 @@ class CoreConnector(CoreEndpoint):
 
     async def __call__(self) -> OperatorConnection:
         """Close every failed handshake before propagating the original refusal."""
+        self.lease.require_current()
         deadline = asyncio.get_running_loop().time() + 10
         try:
             async with asyncio.timeout_at(deadline):
@@ -144,13 +181,16 @@ class CoreConnector(CoreEndpoint):
                 _pin(socket, self.certificate_sha256)
                 with _wire(self.closed):
                     await socket.send(self._heartbeat())
+                    self.lease.require_current()
                     nonce = _welcome(await socket.recv(), self.hub)
+                self.lease.require_current()
                 return self._bind(socket, nonce)
             except BaseException:
                 await socket.close()
                 raise
 
     def _heartbeat(self) -> str:
+        self.lease.require_current()
         frame = self.registration()
         if (
             frame.get("type") != "heartbeat"
@@ -159,19 +199,24 @@ class CoreConnector(CoreEndpoint):
         ):
             raise PermissionError("invalid operator registration")
         _signature(frame.get("signature"), self.key_id)
+        self.lease.require_current()
         return json.dumps(frame, allow_nan=False)
 
     def _bind(self, socket: CoreSocket, nonce: str) -> OperatorConnection:
         seq = 0
 
         async def receive() -> str | bytes:
+            self.lease.require_current()
             with _wire(self.closed):
-                return await socket.recv()
+                raw = await socket.recv()
+            self.lease.require_current()
+            return raw
 
         async def send(frame: Document) -> None:
             nonlocal seq
             seq += 1
             message = {**frame, "sender": self.sender, "target": "System"}
+            self.lease.require_current()
             signed = self.sign(deepcopy(message), self.hub, nonce, seq)
             proof = _signature(signed.get("frame_signature"), self.key_id)
             if (
@@ -185,7 +230,9 @@ class CoreConnector(CoreEndpoint):
                 )
             ):
                 raise PermissionError("misbound Core signature")
+            self.lease.require_current()
             with _wire(self.closed):
                 await socket.send(json.dumps(signed, allow_nan=False))
+            self.lease.require_current()
 
         return OperatorConnection(self.hub, nonce, self.build(), receive, send, socket.close)

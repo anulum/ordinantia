@@ -32,7 +32,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from ordinantia.core_transport import CoreConnector, CoreSocket
+from ordinantia.core_transport import CoreConnector, CoreSocket, OperatorLease
 from ordinantia.journal import Document
 from ordinantia.service import ExecutionService, WorkService
 from ordinantia.service_host import ReconnectExhausted, TransportLost, supervise_core
@@ -89,10 +89,14 @@ class Stream:
         self.reader = reader
         self.writer = writer
         self.transport = writer.transport
+        self.sent: list[str] = []
+        self.withdraw_on_read: OperatorLease | None = None
 
     async def recv(self) -> str | bytes:
         """Read a line or surface a typed close condition."""
         data = await self.reader.readline()
+        if self.withdraw_on_read:
+            self.withdraw_on_read.revoke()
         if data == b"reset\n":
             raise Closed(0) from ConnectionResetError()
         if data.startswith(b"close "):
@@ -101,6 +105,7 @@ class Stream:
 
     async def send(self, message: str) -> None:
         """Send one record over the live TLS stream."""
+        self.sent.append(message)
         self.writer.write(message.encode() + b"\n")
         await self.writer.drain()
 
@@ -221,6 +226,42 @@ def test_tls_operator(tmp_path: Path) -> None:
             assert not attempts
             with pytest.raises(PermissionError, match="registration"):
                 await replace(connect, registration=lambda: {})()
+            lease = OperatorLease()
+
+            def withdrawn() -> Document:
+                result = registration()
+                lease.revoke()
+                return result
+
+            with pytest.raises(PermissionError, match="withdrawn"):
+                await replace(connect, lease=lease, registration=withdrawn)()
+            assert sockets[-1].writer.is_closing() and not sockets[-1].sent
+            lease = OperatorLease()
+
+            def rotate(frame: Document, hub: str, nonce: str, seq: int) -> Document:
+                result = sign(frame, hub, nonce, seq)
+                lease.revoke()
+                return result
+
+            rotating = await replace(connect, lease=lease, sign=rotate)()
+            try:
+                with pytest.raises(PermissionError, match="withdrawn"):
+                    await rotating.send_signed({"type": "service.register"})
+                assert len(sockets[-1].sent) == 1
+            finally:
+                await rotating.close()
+
+            lease = OperatorLease()
+            receiving = await replace(connect, lease=lease)()
+            try:
+                await receiving.send_signed({"type": "service.register"})
+                sockets[-1].withdraw_on_read = lease
+                with pytest.raises(PermissionError, match="withdrawn"):
+                    await receiving.receive()
+            finally:
+                await receiving.close()
+            messages.clear()
+
             for invalid in (
                 "binary",
                 json.dumps(dict(welcome, frame_signatures="optional")),
@@ -393,6 +434,46 @@ def test_tls_operator(tmp_path: Path) -> None:
                 with pytest.raises(asyncio.CancelledError):
                     await task
             assert not ready.is_set() and _other_writer(volume.directory) == 0
+            lease = OperatorLease()
+            expiring = replace(host, endpoint=replace(connect, lease=lease, registration=withdrawn))
+            with pytest.raises(PermissionError, match="withdrawn"):
+                await asyncio.wait_for(expiring.serve_uwg(retry_delays_ms=()), 5)
+            assert sockets[-1].writer.is_closing() and not sockets[-1].sent
+
+            refused = asyncio.Event()
+
+            async def unavailable_dial() -> CoreSocket:
+                refused.set()
+                raise ConnectionRefusedError
+
+            offline = replace(connect, lease=OperatorLease(), dial=unavailable_dial)
+            retrying = replace(host, endpoint=offline)
+            task = asyncio.create_task(retrying.serve_uwg(retry_delays_ms=(60000,)))
+            await asyncio.wait_for(refused.wait(), 5)
+            offline.lease.revoke()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert _other_writer(volume.directory) == 0
+
+            task = asyncio.create_task(host.serve_uwg(retry_delays_ms=(5000,)))
+            ready = await asyncio.wait_for(sessions.get(), 5)
+            await asyncio.wait_for(ready.wait(), 5)
+            connect.lease.revoke()
+            connect.lease.revoke()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert not ready.is_set() and sockets[-1].writer.is_closing()
+            assert _other_writer(volume.directory) == 0
+            with pytest.raises(PermissionError, match="withdrawn"):
+                await host.serve_uwg(retry_delays_ms=())
+            with pytest.raises(RuntimeError, match="dedicated"):
+                lease = OperatorLease()
+                with lease.supervise(), lease.supervise():
+                    pytest.fail("nested operator accepted")
+            with lease.supervise():
+                lease.revoke()
+                with pytest.raises(PermissionError, match="withdrawn"):
+                    lease.require_current()
             for conn in stores:
                 with pytest.raises(sqlite3.ProgrammingError):
                     conn.execute("SELECT 1")

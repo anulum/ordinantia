@@ -409,6 +409,20 @@ The host supplies the namespace, service volume, peak write rate, autonomy
 period, critical reserve in bytes and pressure queue. Keep the admission
 policy, seat bindings and signing providers outside incoming frames.
 
+Run each host in a dedicated asyncio task. Bind the trusted credential
+provider's withdrawal or expiry notification to `endpoint.lease.revoke`
+on that event loop. From another thread schedule that call with
+`loop.call_soon_threadsafe`. Withdrawal is permanent for this lease.
+It cancels idle host tasks and retry sleeps. Await shutdown before
+replacing the endpoint and its signing callbacks. A dataclass copy
+shares the old lease unless given a fresh `OperatorLease()`.
+
+The connector checks the lease before and after signing and before
+delivering received frames. Already transmitted bytes and committed
+receipts cannot be recalled. The host must supply revocation signals
+and track expiry. Direct connector users manage idle cancellation
+themselves. No credential store is polled by the transport.
+
 Before each dial the host obtains the restart bytes and independently
 retained digest from `restart()`. The journal must already contain events.
 The service verifies the checkpoint, history and acknowledged positions.

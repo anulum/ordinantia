@@ -57,9 +57,10 @@ class WorkHost:
         """Retain exclusive directory ownership through retries, teardown and cancellation."""
         peer = self.endpoint
         previous: bytes | None = None
-        with self.volume.exclusive(), ExitStack() as resources:
+        with peer.lease.supervise(), self.volume.exclusive(), ExitStack() as resources:
 
             async def connect() -> OperatorConnection:
+                peer.lease.require_current()
                 resources.close()
                 raw, pin = self.restart()
                 db = resources.enter_context(self.volume.restart(raw, expected_sha256=pin))
@@ -84,6 +85,7 @@ class WorkHost:
                     peer.registration,
                     peer.sign,
                     lambda: self._service(monitor),
+                    lease=peer.lease,
                 )
                 try:
                     conn = await connector()
