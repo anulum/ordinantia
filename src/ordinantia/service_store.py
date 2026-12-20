@@ -14,16 +14,93 @@ The host remains responsible for provenance and the independent checkpoint pin.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import sqlite3
 import stat
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import delivery, importers, journal, leases, publication, recovery, seats, storage
+from .jcs import canonicalise_jcs
 
 _SCHEMA = leases.SCHEMA + journal.SCHEMA + seats.SCHEMA + publication.SCHEMA + delivery.SCHEMA
+
+
+def _encode_restart(head: recovery.Checkpoint, positions: tuple[delivery.Position, ...]) -> bytes:
+    return canonicalise_jcs(
+        {
+            "schema": "ordinantia.restart.unsigned_pre_k2_dry_run.v1",
+            "through": str(head.last),
+            "root": head.root,
+            "positions": delivery.position_rows(positions),
+        }
+    ).encode()
+
+
+def capture_restart(db: sqlite3.Connection) -> bytes:
+    """Capture a nonempty journal and its receipts under one writer lock.
+
+    Retain the bytes outside the journal and their SHA-256 independently.
+    This cumulative rehearsal snapshot never replaces signed interval anchors.
+    """
+    with leases.transaction(db):
+        head = recovery._capture_interval(db, 0)
+        positions = delivery._read_positions(db)
+    return _encode_restart(head, positions)
+
+
+def _decode_restart(
+    raw: bytes, pin: str
+) -> tuple[recovery.Checkpoint, tuple[delivery.Position, ...]]:
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("mismatched restart pin")
+    try:
+        value = json.loads(raw)
+        head = recovery.Checkpoint(1, int(value["through"]), value["root"])
+        positions = tuple(
+            delivery.Position(
+                delivery.Destination(hub, receiver),
+                topic,
+                recovery.Watermark(int(seq), digest),
+                namespace,
+            )
+            for hub, receiver, topic, namespace, seq, digest in value["positions"]
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        raise ValueError("invalid restart bundle") from exc
+    if (
+        not 1 <= head.last < 2**53
+        or not isinstance(head.root, str)
+        or not re.fullmatch("[0-9a-f]{64}", head.root)
+    ):
+        raise ValueError("invalid restart checkpoint")
+    routes = []
+    for pos in positions:
+        if (
+            pos.topic not in ("work.event_published", "work.board_summary")
+            or not 1 <= pos.mark.uwgseq <= head.last
+            or not isinstance(pos.mark.event_sha256, str)
+            or not re.fullmatch("[0-9a-f]{64}", pos.mark.event_sha256)
+            or (
+                pos.namespace is not None
+                and (
+                    pos.topic != "work.board_summary"
+                    or not isinstance(pos.namespace, str)
+                    or not re.fullmatch("[A-Z]{2,8}", pos.namespace)
+                )
+            )
+        ):
+            raise ValueError("invalid restart position")
+        routes.append(
+            (pos.destination.hub, pos.destination.receiver, pos.topic, pos.namespace or "")
+        )
+    if routes != sorted(set(routes)) or raw != _encode_restart(head, positions):
+        raise ValueError("invalid restart encoding or schema")
+    return head, positions
 
 
 def _definitions(db: sqlite3.Connection) -> tuple[str, ...]:
@@ -160,6 +237,18 @@ class ServiceVolume:
             expected_positions_sha256=expected_positions_sha256,
         ) as db:
             yield db
+
+    def restart(
+        self, raw: bytes, *, expected_sha256: str
+    ) -> AbstractContextManager[sqlite3.Connection]:
+        """Verify the externally pinned snapshot before opening an existing journal."""
+        head, positions = _decode_restart(raw, expected_sha256)
+        return self.open(
+            checkpoints=(head,),
+            expected_manifest_sha256=recovery.manifest_digest((head,)),
+            positions=positions,
+            expected_positions_sha256=delivery.position_digest(positions),
+        )
 
     def measure(self, db: sqlite3.Connection, *, critical_bytes: int) -> storage.Capacity:
         """Recheck placement for the host's storage monitor on the same journal."""

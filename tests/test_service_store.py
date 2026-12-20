@@ -385,3 +385,80 @@ def test_board_positions_cannot_move_between_namespaces(tmp_path: Path) -> None:
         ),
     ):
         pytest.fail("namespace-specific event accepted")
+
+
+def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One externally pinned snapshot survives a restart and subsequent progress."""
+    import hashlib
+    import json
+
+    from ordinantia.service_store import capture_restart
+
+    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
+    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
+    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
+    with closing(sqlite3.connect(tmp_path / "index.sqlite")) as index:
+        index.execute("CREATE TABLE items(id INTEGER)")
+    dest = delivery.Destination("hub", "reader")
+    with volume.open(provision=True) as db:
+        with pytest.raises(ValueError, match="no new committed events"):
+            capture_restart(db)
+        first = _append(db, "first")
+        empty = capture_restart(db)
+        assert delivery.record_ack(
+            db, "work.event_published", first, destination=dest, authenticated=dest
+        )
+        with closing(sqlite3.connect(tmp_path / "uwg.sqlite", timeout=0)) as other:
+            blocked = []
+
+            def compete(statement: str) -> None:
+                if "SELECT DISTINCT hub" in statement:
+                    try:
+                        other.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as exc:
+                        blocked.append(exc.sqlite_errorcode)
+
+            db.set_trace_callback(compete)
+            raw = capture_restart(db)
+            db.set_trace_callback(None)
+            assert blocked == [sqlite3.SQLITE_BUSY]
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        assert raw == capture_restart(db)
+        pin = hashlib.sha256(raw).hexdigest()
+        path = tmp_path / "offline.json"
+        path.write_bytes(raw)
+        second = _append(db, "second")
+        assert delivery.record_ack(
+            db, "work.event_published", second, destination=dest, authenticated=dest
+        )
+    with volume.restart(path.read_bytes(), expected_sha256=pin) as db:
+        assert delivery.capture_positions(db)[0].mark == second
+        with db:
+            db.execute("DELETE FROM uwg_delivery_v2")
+    with (
+        pytest.raises(ValueError, match="position regressed"),
+        volume.restart(raw, expected_sha256=pin),
+    ):
+        pytest.fail("lost receipt accepted")
+    with pytest.raises(ValueError, match="restart pin"), volume.restart(empty, expected_sha256=pin):
+        pytest.fail("older bundle accepted")
+    with volume.restart(empty, expected_sha256=hashlib.sha256(empty).hexdigest()) as db:
+        assert delivery.capture_positions(db) == ()
+    duplicate = json.loads(raw)
+    duplicate["positions"] *= 2
+    for malformed in (
+        b"{}",
+        raw.replace(b'"through":"1"', b'"through":"0"'),
+        raw.replace(b'null,"1"', b'null,"2"'),
+        raw.replace(b'null,"1"', b'"ABC","1"'),
+        json.dumps(duplicate, separators=(",", ":")).encode(),
+        raw + b" ",
+        raw.replace(b"unsigned_pre_k2_dry_run", b"signed"),
+        b"unexpected",
+    ):
+        with (
+            pytest.raises(ValueError, match="invalid restart"),
+            volume.restart(malformed, expected_sha256=hashlib.sha256(malformed).hexdigest()),
+        ):
+            pytest.fail("invalid restart bytes accepted")

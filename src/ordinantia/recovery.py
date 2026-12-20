@@ -75,6 +75,11 @@ def capture_dry_run(db: sqlite3.Connection, after: int = 0) -> Checkpoint:
     _require_committed(db)
     if type(after) is not int or after < 0:
         raise ValueError("invalid checkpoint boundary")
+    return _capture_interval(db, after)
+
+
+def _capture_interval(db: sqlite3.Connection, after: int) -> Checkpoint:
+    """Read a verified interval within the caller's snapshot."""
     tree = _Tree()
     last = 0
     for last, (_, digest) in enumerate(verified_digests(db), 1):

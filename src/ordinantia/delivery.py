@@ -135,16 +135,36 @@ def capture_positions(db: sqlite3.Connection) -> tuple[Position, ...]:
     checkpoints separately. These unsigned positions never authorise delivery.
     """
     with transaction(db):
-        audit_positions(db)
-        rows = db.execute(
-            "SELECT hub,receiver,topic,NULL AS namespace,uwgseq,event_sha256 FROM uwg_delivery_v2 "
-            "UNION ALL SELECT hub,receiver,'work.board_summary',namespace,uwgseq,event_sha256 "
-            "FROM uwg_board_delivery ORDER BY hub,receiver,topic,namespace"
-        )
-        return tuple(
-            Position(Destination(hub, receiver), topic, Watermark(seq, digest), namespace)
-            for hub, receiver, topic, namespace, seq, digest in rows
-        )
+        return _read_positions(db)
+
+
+def _read_positions(db: sqlite3.Connection) -> tuple[Position, ...]:
+    """Read and audit all routes in the caller's transaction."""
+    audit_positions(db)
+    rows = db.execute(
+        "SELECT hub,receiver,topic,NULL AS namespace,uwgseq,event_sha256 FROM uwg_delivery_v2 "
+        "UNION ALL SELECT hub,receiver,'work.board_summary',namespace,uwgseq,event_sha256 "
+        "FROM uwg_board_delivery ORDER BY hub,receiver,topic,namespace"
+    )
+    return tuple(
+        Position(Destination(hub, receiver), topic, Watermark(seq, digest), namespace)
+        for hub, receiver, topic, namespace, seq, digest in rows
+    )
+
+
+def position_rows(positions: tuple[Position, ...]) -> list[list[str | None]]:
+    """Encode ordered routes with lossless decimal sequence numbers."""
+    return [
+        [
+            p.destination.hub,
+            p.destination.receiver,
+            p.topic,
+            p.namespace,
+            str(p.mark.uwgseq),
+            p.mark.event_sha256,
+        ]
+        for p in positions
+    ]
 
 
 def position_digest(positions: tuple[Position, ...]) -> str:
@@ -152,17 +172,7 @@ def position_digest(positions: tuple[Position, ...]) -> str:
     return jcs_sha256(
         {
             "schema": "ordinantia.delivery.positions.v1",
-            "positions": [
-                [
-                    p.destination.hub,
-                    p.destination.receiver,
-                    p.topic,
-                    p.namespace,
-                    str(p.mark.uwgseq),
-                    p.mark.event_sha256,
-                ]
-                for p in positions
-            ],
+            "positions": position_rows(positions),
         }
     )
 
