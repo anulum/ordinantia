@@ -9,11 +9,10 @@
 
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path
 from typing import cast
 
 from ordinantia.records import Record
-from ordinantia.registries import validate_registries
+from ordinantia.registries import RegistrySnapshot, validate_registries
 from ordinantia.validator import (
     migration_grade_findings,
     snapshot_dependencies,
@@ -66,7 +65,9 @@ def _cycle_holds(graph: dict[str, set[str]], ids: set[str]) -> set[str]:
     return set()
 
 
-def closed_findings(items: list[Record], rows: list[Record], registry: Path) -> list[Record]:
+def closed_findings(
+    items: list[Record], rows: list[Record], registry: RegistrySnapshot
+) -> list[Record]:
     """Extend positional draft diagnostics only when every projected shape is valid."""
     if validate_registries(registry):
         raise ValueError("invalid migration registries")

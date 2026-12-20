@@ -268,3 +268,30 @@ Review the exact proposed subset again after any edits or exclusions.
 The command does not resolve external evidence, verify source spans,
 issue permits, prove completeness against the original backlog or import
 work. All drafts remain offline with no permitted effects.
+
+### Replaying registry inputs
+
+The closed review returns `registry_sha256` alongside `source_sha256`.
+For reproducible review, obtain both expected digests independently and
+use them together. A digest computed only from an untrusted submission
+cannot establish approval.
+
+```sh
+ordinantia review-drafts --file "$batch" --expect-source-sha256 "$pin" \
+  --closed-migration "$registries" --expect-registry-sha256 "$registry_pin"
+```
+
+Compute the registry digest as SHA-256 of the UTF-8 JCS encoding of an
+object mapping relative paths to lowercase SHA-256 hex digests of the
+exact file bytes. Include `OWNERS`, `namespaces.json`, `repositories.json`,
+`labels.json`, `classes.json`, `priority_policy.json`, `resource_policy.json`
+and `lanes/<code>.json` for each declared namespace. Exclude unrelated
+files and license sidecars. Even whitespace changes affect this digest.
+
+Use a stable extracted registry tree. The closed command captures each
+selected file once and reuses the captured bytes across its checks.
+This is not an atomic filesystem snapshot. A mismatched pin, a registry
+pin outside closed mode, a duplicate JSON key, an indirect registry root,
+a linked lane directory or a linked file causes refusal. The registry
+capture has its own 8 MiB aggregate limit. Ordinary partial review still
+requires no registries.

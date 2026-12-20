@@ -9,14 +9,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from pathlib import Path, PurePosixPath
-from typing import cast
+from types import MappingProxyType
 
 from jsonschema import Draft202012Validator
 
+from .jcs import jcs_sha256
+from .records import INTAKE_LIMIT, bounded_bytes, decode_record
 from .schema_documents import read_document
 
 #: Packaged purely synthetic example registry for tests and documentation only.
@@ -100,38 +103,95 @@ def validate_namespace_hook_safety(code: str) -> tuple[str, ...]:
     return tuple(errors)
 
 
-def _read_json_object(path: Path) -> dict[str, object]:
-    """Read one UTF-8 JSON file and require a top-level mapping."""
-    loaded = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise ValueError(f"{path.name} must contain a JSON object")
-    return cast(dict[str, object], loaded)
+_POLICIES = ("labels", "classes", "priority_policy", "resource_policy")
 
 
-def load_namespaces(registry_dir: Path) -> dict[str, object]:
-    """Load ``namespaces.json`` from ``registry_dir``."""
-    return _read_json_object(registry_dir / "namespaces.json")
+def _lane_name(namespace: str) -> str:
+    if not _NAMESPACE_CODE_RE.fullmatch(namespace):
+        raise ValueError("invalid lane namespace")
+    return f"lanes/{namespace}.json"
 
 
-def load_lanes(namespace: str, registry_dir: Path) -> dict[str, object]:
-    """Load ``lanes/<NS>.json`` for one namespace."""
-    return _read_json_object(registry_dir / "lanes" / f"{namespace}.json")
+def _read_bytes(root: Path, name: str) -> bytes:
+    path = root / name
+    if root.is_symlink() or path.parent.is_symlink():
+        raise ValueError("indirect registry path")
+    if not path.exists():
+        raise FileNotFoundError("missing registry input")
+    return bounded_bytes(path)
 
 
-def load_repositories(registry_dir: Path) -> dict[str, object]:
-    """Load ``repositories.json`` from ``registry_dir``."""
-    return _read_json_object(registry_dir / "repositories.json")
+def _document(raw: bytes) -> dict[str, object]:
+    try:
+        return decode_record(raw.decode("utf-8"))
+    except (ValueError, RecursionError, OverflowError) as exc:
+        raise ValueError("invalid registry JSON object") from exc
 
 
-def load_policy_registries(registry_dir: Path) -> dict[str, dict[str, object]]:
+class RegistrySnapshot:
+    """Capture one bounded set of registry bytes and hash its relative-name manifest."""
+
+    def __init__(self, root: Path) -> None:
+        raw = _read_bytes(root, "namespaces.json")
+        files = {"namespaces.json": raw}
+        entries = _document(raw).get("namespaces")
+        if not isinstance(entries, list):
+            raise ValueError("invalid namespace list")
+        names = ["OWNERS", "repositories.json", *(f"{policy}.json" for policy in _POLICIES)]
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("code"), str):
+                raise ValueError("invalid namespace entry")
+            names.append(_lane_name(entry["code"]))
+        size = len(raw)
+        for name in dict.fromkeys(names):
+            data = _read_bytes(root, name)
+            size += len(data)
+            if size > INTAKE_LIMIT:
+                raise ValueError("registry intake limit exceeded")
+            files[name] = data
+        self.files = MappingProxyType(files)
+        self.sha256 = jcs_sha256(
+            {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        )
+
+
+type RegistrySource = Path | RegistrySnapshot
+
+
+def _read_json_object(source: RegistrySource, name: str) -> dict[str, object]:
+    if isinstance(source, RegistrySnapshot):
+        return _document(source.files[name])
+    return _document(_read_bytes(source, name))
+
+
+def load_namespaces(registry_dir: RegistrySource) -> dict[str, object]:
+    """Load namespaces.json."""
+    return _read_json_object(registry_dir, "namespaces.json")
+
+
+def load_lanes(namespace: str, registry_dir: RegistrySource) -> dict[str, object]:
+    """Load one namespace lane document."""
+    return _read_json_object(registry_dir, _lane_name(namespace))
+
+
+def load_repositories(registry_dir: RegistrySource) -> dict[str, object]:
+    """Load repositories.json."""
+    return _read_json_object(registry_dir, "repositories.json")
+
+
+def load_classes(registry_dir: RegistrySource) -> dict[str, object]:
+    """Load the class vocabulary used by migration grading."""
+    return _read_json_object(registry_dir, "classes.json")
+
+
+def load_policy_registries(registry_dir: RegistrySource) -> dict[str, dict[str, object]]:
     """Load labels, classes, priority_policy and resource_policy registries."""
-    names = ("labels", "classes", "priority_policy", "resource_policy")
-    return {name: _read_json_object(registry_dir / f"{name}.json") for name in names}
+    return {name: _read_json_object(registry_dir, f"{name}.json") for name in _POLICIES}
 
 
-def load_owners(registry_dir: Path) -> dict[str, object]:
-    """Load role-based ``OWNERS`` mapping from ``registry_dir``."""
-    return _read_json_object(registry_dir / "OWNERS")
+def load_owners(registry_dir: RegistrySource) -> dict[str, object]:
+    """Load the role-based OWNERS mapping."""
+    return _read_json_object(registry_dir, "OWNERS")
 
 
 def _repository_row_validator() -> Draft202012Validator:
@@ -141,7 +201,7 @@ def _repository_row_validator() -> Draft202012Validator:
 
 
 def _validate_namespace_entries(
-    ns_doc: dict[str, object], registry_dir: Path
+    ns_doc: dict[str, object], registry_dir: RegistrySource
 ) -> tuple[set[str], list[str]]:
     """Validate namespaces.json entries, VAL-02 safety, lanes files and role neutrality."""
     raw_namespaces = ns_doc.get("namespaces")
@@ -163,10 +223,14 @@ def _validate_namespace_entries(
         known_ns.add(code)
         if not isinstance(entry.get("accountable_role"), str) or not entry["accountable_role"]:
             errors.append(f"R1: namespace {code!r} must define role-based accountable_role")
-        lane_path = registry_dir / "lanes" / f"{code}.json"
-        if not lane_path.is_file():
+        if not _NAMESPACE_CODE_RE.fullmatch(code):
+            continue
+        try:
+            lane = load_lanes(code, registry_dir)
+        except FileNotFoundError:
             errors.append(f"VAL-02: missing lanes file for namespace {code!r}")
-        elif load_lanes(code, registry_dir).get("namespace") != code:
+            continue
+        if lane.get("namespace") != code:
             errors.append(f"VAL-02: lanes/{code}.json namespace mismatch")
     return known_ns, errors
 
@@ -246,14 +310,19 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
     return errors
 
 
-def validate_registries(registry_dir: Path) -> tuple[str, ...]:
+def validate_registries(registry_dir: RegistrySource) -> tuple[str, ...]:
     """Validate cross-registry invariants (VAL-02, VAL-13, VAL-22, R1, R8)."""
     ns_doc = load_namespaces(registry_dir)
     known_ns, errors = _validate_namespace_entries(ns_doc, registry_dir)
     if not known_ns:
         return tuple(errors)
 
-    errors.extend(_validate_repository_entries(load_repositories(registry_dir), known_ns))
+    try:
+        repositories = load_repositories(registry_dir)
+    except ValueError:
+        errors.append("VAL-13: invalid repository registry input")
+    else:
+        errors.extend(_validate_repository_entries(repositories, known_ns))
 
     for name, doc in load_policy_registries(registry_dir).items():
         serialised = json.dumps(doc, sort_keys=True).lower()
@@ -261,7 +330,13 @@ def validate_registries(registry_dir: Path) -> tuple[str, ...]:
             if forbidden in serialised:
                 errors.append(f"R8: {name}.json contains forbidden host/path token {forbidden!r}")
 
-    owners = load_owners(registry_dir)
+    errors.extend(_owner_errors(load_owners(registry_dir), known_ns))
+    return tuple(errors)
+
+
+def _owner_errors(owners: dict[str, object], known_ns: set[str]) -> tuple[str, ...]:
+    """Check independent role naming and namespace coverage."""
+    errors: list[str] = []
     if _VENDOR_SEAT_RE.search(json.dumps(owners)):
         errors.append("R1: OWNERS must use role identifiers, never vendor-prefixed seat IDs")
     raw_owners = owners.get("namespaces")

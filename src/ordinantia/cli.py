@@ -453,7 +453,10 @@ def _review_definitions(args: argparse.Namespace, stream: TextIO) -> int:
 
     if args.work_command == "review-drafts":
         report = review_drafts(
-            args.file, expected=args.expect_source_sha256, closed_migration=args.closed_migration
+            args.file,
+            expected=args.expect_source_sha256,
+            closed_migration=args.closed_migration,
+            expected_registry=args.expect_registry_sha256,
         )
     else:
         report = definition_receipt(args.file, expected=args.expect_sha256)
@@ -702,6 +705,9 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         type=Path,
         metavar="REGISTRY_DIR",
         help="Check migration drafts against registries and require a closed dependency graph.",
+    )
+    review.add_argument(
+        "--expect-registry-sha256", help="Require this exact closed migration registry snapshot."
     )
     review.set_defaults(json=True)
 

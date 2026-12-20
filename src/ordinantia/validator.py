@@ -14,7 +14,6 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path
 from typing import Final, cast
 
 from ordinantia.condition_dsl import ConditionExpression
@@ -23,6 +22,8 @@ from ordinantia.jcs import jcs_sha256
 from ordinantia.journal import check_envelope
 from ordinantia.obligations import _TOKEN, follow_up
 from ordinantia.registries import (
+    RegistrySource,
+    load_classes,
     load_namespaces,
     load_owners,
     load_repositories,
@@ -716,7 +717,7 @@ def _approval_sets(
 def validate_work_bundle(
     bundle: dict[str, object],
     *,
-    registry_dir: Path | None = None,
+    registry_dir: RegistrySource | None = None,
     history: dict[str, dict[str, HistoryPin]] | None = None,
 ) -> tuple[ValidationFinding, ...]:
     """Run all 33 blocking UWG v0.4 validation rules offline.
@@ -898,13 +899,12 @@ def validate_work_bundle(
 
 
 def migration_grade_findings(
-    bundle: dict[str, object], registry_dir: Path
+    bundle: dict[str, object], registry_dir: RegistrySource
 ) -> tuple[ValidationFinding, ...]:
     """Check migration vocabulary without translating source grades or priority bands."""
-    from ordinantia.records import read_record
     from ordinantia.schema_validation import load_schema
 
-    rows = read_record(registry_dir / "classes.json").get("classes")
+    rows = load_classes(registry_dir).get("classes")
     items = bundle.get("items")
     if not isinstance(rows, list) or not rows or not isinstance(items, list) or not items:
         raise ValueError("migration requires class rows and work items")

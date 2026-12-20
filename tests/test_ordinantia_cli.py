@@ -403,3 +403,27 @@ def test_closed_migration(tmp_path: Path) -> None:
     run([{**first, "legacy_ids": ["dup"]}, {**draft(2), "legacy_ids": ["dup"]}], 4)
     (registry / "OWNERS").write_text("{}")
     run([draft(2)], 4)
+
+
+def test_closed_registry_pin(tmp_path: Path) -> None:
+    """Bind even partial findings to the exact captured policy bytes."""
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    root = tmp_path / "registries"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, root)
+    path = tmp_path / "drafts.json"
+    path.write_text('[{"id":"ALPHA-1","acceptance":[]}]')
+    common = ["review-drafts", "--file", str(path)]
+    closed = [*common, "--closed-migration", str(root)]
+    output = io.StringIO()
+    assert main(closed, stdout=output) == 2
+    report = json.loads(output.getvalue())
+    pin = ["--expect-registry-sha256", report["registry_sha256"]]
+    assert main([*closed, *pin], stdout=io.StringIO()) == 2
+    assert main([*common, *pin], stdout=io.StringIO()) == 4
+    policy = root / "priority_policy.json"
+    policy.write_bytes(policy.read_bytes() + b" ")
+    output = io.StringIO()
+    assert main([*closed, *pin], stdout=output) == 4
+    assert json.loads(output.getvalue())["status"] == "invalid_input"
+    assert report["registry_sha256"] not in output.getvalue()

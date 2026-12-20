@@ -178,7 +178,11 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
 
 
 def review_drafts(
-    path: Path, *, expected: str | None = None, closed_migration: Path | None = None
+    path: Path,
+    *,
+    expected: str | None = None,
+    closed_migration: Path | None = None,
+    expected_registry: str | None = None,
 ) -> Record:
     """Report draft gaps by one-based position, without disclosing source values."""
     data = bounded_bytes(path)
@@ -202,12 +206,20 @@ def review_drafts(
         incomplete = _review_acceptance(item, gaps)
         if gaps:
             rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
+    metadata: Record = {}
     if closed_migration is not None:
         from ordinantia.migration_review import closed_findings
+        from ordinantia.registries import RegistrySnapshot
 
-        rows = closed_findings(items, rows, closed_migration)
+        snapshot = RegistrySnapshot(closed_migration)
+        if expected_registry is not None and expected_registry != snapshot.sha256:
+            raise ValueError("registry snapshot changed")
+        rows = closed_findings(items, rows, snapshot)
+        metadata = {"closed_migration": True, "registry_sha256": snapshot.sha256}
+    elif expected_registry is not None:
+        raise ValueError("registry pin requires closed migration")
     return {
-        **({"closed_migration": True} if closed_migration is not None else {}),
+        **metadata,
         "command": "review-drafts",
         "mode": "offline",
         "source_sha256": pin,
