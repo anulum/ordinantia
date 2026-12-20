@@ -12,12 +12,67 @@ from graphlib import CycleError, TopologicalSorter
 from typing import cast
 
 from ordinantia.records import Record
-from ordinantia.registries import RegistrySnapshot, validate_registries
+from ordinantia.registries import (
+    RegistrySnapshot,
+    load_lanes,
+    load_namespaces,
+    load_repositories,
+    validate_registries,
+)
 from ordinantia.validator import (
     migration_grade_findings,
     snapshot_dependencies,
     validate_work_bundle,
 )
+
+
+def _lane_policies(registry: RegistrySnapshot) -> dict[tuple[str, str], str]:
+    """Require a single unambiguous policy per declared namespace lane."""
+    policies: dict[tuple[str, str], str] = {}
+    for entry in cast(list[Record], load_namespaces(registry)["namespaces"]):
+        owner = str(entry["code"])
+        rows = load_lanes(owner, registry).get("lanes")
+        declared = entry.get("lanes")
+        if not isinstance(rows, list) or not isinstance(declared, list):
+            raise ValueError("invalid lane roster")
+        codes: set[str] = set()
+        for row in rows:
+            code, policy = _lane_entry(row)
+            codes.add(code)
+            policies[owner, code] = policy
+        if (
+            len(codes) != len(rows)
+            or len(codes) != len(declared)
+            or codes != {key for key in declared if isinstance(key, str)}
+        ):
+            raise ValueError("inconsistent lane roster")
+    return policies
+
+
+def _lane_entry(row: object) -> tuple[str, str]:
+    if not isinstance(row, dict):
+        raise ValueError("invalid lane entry")
+    code, policy = row.get("code"), row.get("lane_policy")
+    if not isinstance(code, str) or policy not in ("standard", "security_non_openai"):
+        raise ValueError("invalid lane policy")
+    return code, policy
+
+
+def _target_checks(
+    items: list[Record], registry: RegistrySnapshot, issues: dict[str, set[str]]
+) -> None:
+    repos = cast(list[Record], load_repositories(registry)["repositories"])
+    keys = {str(repo["repo_key"]) for repo in repos}
+    policies = _lane_policies(registry)
+    for item in items:
+        local = issues[str(item["id"])]
+        if not keys.issuperset(cast(list[str], item["repositories"])):
+            local.add("unknown_repository")
+        policy = policies.get((str(item["owner_group"]), str(item["lane"])))
+        if policy is None:
+            local.add("unknown_lane")
+        elif policy != item["lane_policy"]:
+            local.add("lane_policy_mismatch")
 
 
 def _local_checks(item: Record, ids: set[str], issues: set[str]) -> None:
@@ -76,6 +131,7 @@ def closed_findings(
         return rows
     ids = {str(item["id"]) for item in items}
     issues: dict[str, set[str]] = defaultdict(set)
+    _target_checks(items, registry, issues)
     for position, item in enumerate(items, 1):
         local = issues[str(item["id"])]
         _local_checks(item, ids, local)

@@ -255,6 +255,14 @@ It applies the offline work and migration grade validators with the
 supplied registries. A schema failure stops the graph checks until the
 shape is corrected. Findings use one-based positions and omit source text.
 
+Each listed repository must resolve to a registry key. A task can span
+registered repositories in multiple groups. The owner namespace must
+declare the lane and the draft must match its registered policy.
+The respective findings are `unknown_repository`, `unknown_lane` and
+`lane_policy_mismatch`. Duplicate or inconsistent lane rosters invalidate
+the registry for this check. These checks establish target identity only.
+They grant no permission to access a repository or claim a task.
+
 A blocking edge, parent relationship or fulfilled obligation can propagate
 a hold. A parent depends on its children. A `blocks` edge holds its target
 when its source is held. The `constrains_only` and `remediates` links still

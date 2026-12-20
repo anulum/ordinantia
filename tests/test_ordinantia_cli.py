@@ -326,6 +326,8 @@ def test_closed_migration(tmp_path: Path) -> None:
         del item["definition_sha256"]
         item.update(
             id=f"ALPHA-{number}",
+            repositories=["alpha-core", "beta-engine"],
+            lane="CORE",
             owner_group="ALPHA",
             claimable=False,
             legacy_ids=[],
@@ -356,6 +358,15 @@ def test_closed_migration(tmp_path: Path) -> None:
     second = draft(2)
     third = draft(3, ("needs_artifact", 2))
     assert run([third, second, first], 0) == {}
+    for changes, issue in (
+        ({"repositories": ["alpha-core", "unknown-repo"]}, "unknown_repository"),
+        ({"lane": "ENGINE"}, "unknown_lane"),
+        ({"lane": "SEC"}, "lane_policy_mismatch"),
+    ):
+        altered = {**first, **changes}
+        del altered["definition_sha256"]
+        altered["definition_sha256"] = jcs_sha256(altered)
+        assert run([second, altered], 2) == {1: ["blocked_dependency"], 2: [issue]}
     assert run([third], 2) == {1: ["missing_target"]}
     bad = draft(1, ("blocks", 2), ("depends_on", 99))
     assert run([third, second, bad], 2) == {
@@ -401,6 +412,14 @@ def test_closed_migration(tmp_path: Path) -> None:
     del second["requires"]
     assert "schema" in run([second], 2)[1]
     run([{**first, "legacy_ids": ["dup"]}, {**draft(2), "legacy_ids": ["dup"]}], 4)
+    lane_file = registry / "lanes/ALPHA.json"
+    original = lane_file.read_bytes()
+    lanes = json.loads(original)
+    core, sec = lanes["lanes"]
+    for invalid in (None, [None], [core], [core, sec, sec], [core, {"code": "SEC"}]):
+        lane_file.write_text(json.dumps({**lanes, "lanes": invalid}))
+        run([draft(2)], 4)
+    lane_file.write_bytes(original)
     (registry / "OWNERS").write_text("{}")
     run([draft(2)], 4)
 
