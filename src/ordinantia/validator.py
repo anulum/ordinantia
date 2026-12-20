@@ -595,9 +595,11 @@ def explain_priorities(
     if len(by_id) != len(items):
         raise ValueError("duplicate work item")
     consumers: dict[str, set[str]] = {k: set() for k in by_id}
+    # Intersecting a set with a dict iterates the full mapping even for a leaf.
+    known = frozenset(by_id)
     for child, parents in dependency_graph(items).items():
         if child in by_id:
-            for parent in parents.intersection(by_id):
+            for parent in parents.intersection(known):
                 consumers[parent].add(child)
 
     scores: dict[str, tuple[float, int, float, float]] = {}

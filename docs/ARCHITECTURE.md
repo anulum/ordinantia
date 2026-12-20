@@ -79,3 +79,31 @@ and the acknowledgement body. No database writer lock spans that callback.
 If a response is lost, retry with a fresh attempt. The receiver must tolerate
 duplicate snapshots. A successful receipt advances only the board position.
 This offline interface neither starts a listener nor grants a work lease.
+
+## Page through ranked tasks offline
+
+The board shows up to 25 candidates. For a longer list use
+`ordinantia.listing.rebuild_index` in a context manager. Supply an
+independently pinned restart bundle, validated definitions for the complete
+ranking graph and a trusted callback bound to one reader and connection.
+The callback must return the same unexpired `ReadGrant` instance until
+withdrawal. The reader cannot select its own grant or source pins.
+
+The service volume must contain a dedicated, operator-controlled
+`index.sqlite`. Start with an empty file. Rebuilding replaces only a
+recognised listing schema. It checks the journal head and all supplied
+definition digests, including dependencies outside the visible set.
+Only visible rows enter the index. A hidden consumer can raise a visible
+prerequisite's priority. The host must authorise that derived score.
+
+Call `reader.list_items(namespace, state=state, cursor=cursor, limit=100)`.
+Start with a null cursor and stop when the returned cursor is null. Each
+page is ordered by inherited band, descending score and ascending ID.
+The two keys per row support filtered and unfiltered reads without offsets.
+Each cursor belongs to one generation and filter. It conveys no authority.
+
+The companion database is a disposable projection, never a second journal.
+Use one active generation per volume. Rebuild on startup, after revocation
+or after any external write to either database, including a new receipt.
+A failed grant lookup retires the reader. No persistent cursor survives a
+rebuild. This interface provides no live RPC, execution lease or migration.

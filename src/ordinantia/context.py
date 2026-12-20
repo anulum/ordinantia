@@ -432,11 +432,12 @@ def _write_graph(directory: Path, bundle: Record, snapshot: Record, digest: str)
         if "digest" in dep
     )
     graph = dependency_graph(cast(list[Record], bundle["items"]))
+    known = frozenset(index)
     entities = [{"id": key, "type": "work_item", "revision": index[key]} for key in sorted(index)]
     relations = [
         {"source": child, "target": parent, "weight": 1}
         for child in sorted(index)
-        for parent in sorted(graph[child].intersection(index))
+        for parent in sorted(graph[child].intersection(known))
     ]
     with tempfile.TemporaryDirectory(dir=directory.parent) as staging:
         stage = Path(staging)

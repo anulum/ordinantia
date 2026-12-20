@@ -750,3 +750,164 @@ def test_board_recovery_after_disconnect(service_path: Path) -> None:
             delivery.Position(peer.destination, "work.board_summary", second, "DEF"),
             delivery.Position(peer.destination, "work.event_published", second),
         )
+
+
+def test_ranked_listing(service_path: Path) -> None:
+    """Walk tied ranks in both filters and fence readers on change or replacement."""
+    import hashlib
+    from time import monotonic_ns
+
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.listing import ListedItem, ReadGrant, rebuild_index
+    from ordinantia.service_store import capture_restart
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    items: list[dict[str, object]] = [
+        {"id": f"ABC-{n}", "severity": "P2", "estimate_hours": n % 3 + 1} for n in range(1, 311)
+    ]
+    items.append(
+        {"id": "DEF-1", "severity": "P0", "edges": [{"kind": "depends_on", "target": "ABC-301"}]}
+    )
+    pins = {str(row["id"]): jcs_sha256(row) for row in items}
+    states = {uid: "draft" if n % 4 == 0 else "ready" for n, uid in enumerate(pins)}
+    with volume.open(provision=True) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) VALUES (?,?,?,?)",
+                [(uid, uid[:3], states[uid], digest) for uid, digest in pins.items()]
+                + [("XYZ-2", "XYZ", "draft", "f" * 64)],
+            )
+        mark = _append(db, "one")
+        raw = capture_restart(db)
+    pin = hashlib.sha256(raw).hexdigest()
+    visible = frozenset(f"ABC-{i}" for i in range(1, 304))
+    grant = ReadGrant("ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000)
+    with rebuild_index(
+        volume, raw, expected_sha256=pin, items=items, current=lambda: grant
+    ) as reader:
+        page = reader.list_items("ABC")
+        assert page.mark == mark and len(page.items) == 100 and page.cursor
+        assert page.items[0].item_id == "ABC-301" and page.items[0].inherited_band == "P0"
+        token = page.cursor
+        for state in (None, "ready", "draft", "absent"):
+            cursor = None
+            seen: list[ListedItem] = []
+            while True:
+                result = reader.list_items("ABC", state=state, cursor=cursor, limit=17)
+                assert len(result.items) <= 17
+                seen.extend(result.items)
+                cursor = result.cursor
+                if cursor is None:
+                    break
+            expected = {uid for uid in visible if state is None or states[uid] == state}
+            assert {row.item_id for row in seen} == expected and len(seen) == len(expected)
+            assert seen == sorted(
+                seen, key=lambda row: (row.inherited_band, -row.wsjf_score, row.item_id)
+            )
+            assert all(row.state == states[row.item_id] for row in seen)
+        for limit in (0, 101, True):
+            with pytest.raises(ValueError, match="limit"):
+                reader.list_items("ABC", limit=limit)
+        with pytest.raises(ValueError, match="scope"):
+            reader.list_items("DEF")
+        with pytest.raises(ValueError, match="scope"):
+            reader.list_items("ABC", state="")
+        with pytest.raises(ValueError, match="malformed"):
+            reader.list_items("ABC", cursor="bad")
+        with pytest.raises(ValueError, match="unknown"):
+            reader.list_items("ABC", cursor=token, state="ready")
+        with rebuild_index(
+            volume, raw, expected_sha256=pin, items=items, current=lambda: grant
+        ) as newer:
+            with pytest.raises(ValueError, match="unknown"):
+                newer.list_items("ABC", cursor=token)
+            with pytest.raises(ValueError, match="snapshot changed"):
+                reader.list_items("ABC")
+            with volume.open() as writer:
+                _append(writer, "two")
+            with pytest.raises(ValueError, match="snapshot changed"):
+                newer.list_items("ABC")
+    with (
+        pytest.raises(ValueError, match="stale"),
+        rebuild_index(volume, raw, expected_sha256=pin, items=items, current=lambda: grant),
+    ):
+        pytest.fail("stale watermark accepted")
+
+
+def test_listing_refusal_and_rollback(service_path: Path) -> None:
+    """A failed rebuild cannot erase an older generation or authorise a partial view."""
+    import hashlib
+    from time import monotonic_ns
+
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.listing import ReadGrant, rebuild_index
+    from ordinantia.service_store import capture_restart
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    items: list[dict[str, object]] = [{"id": "ABC-1"}]
+    digest = jcs_sha256(items[0])
+    with volume.open(provision=True) as db:
+        with db:
+            db.execute(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES ('ABC-1','ABC','ready',?)",
+                (digest,),
+            )
+        mark = _append(db, "one")
+        raw = capture_restart(db)
+    pin = hashlib.sha256(raw).hexdigest()
+    grant = ReadGrant(
+        "ABC", mark, {"ABC-1": digest}, frozenset({"ABC-1"}), monotonic_ns() + 60_000_000_000
+    )
+    with pytest.raises(ValueError, match="invalid listing grant"):
+        replace(grant, visible=frozenset({"DEF-2"}))
+
+    def refuse(reason: str, decision: ReadGrant | None, data: list[dict[str, object]]) -> None:
+        with (
+            pytest.raises(ValueError, match=reason),
+            rebuild_index(volume, raw, expected_sha256=pin, items=data, current=lambda: decision),
+        ):
+            pytest.fail("unexpected listing")
+
+    refuse("missing listing grant", None, items)
+    refuse("inactive", replace(grant, expires_ns=0), items)
+    refuse("incomplete", grant, items + items)
+    refuse("changed listing", grant, [dict(items[0], definition_sha256="a" * 64)])
+    dep: dict[str, object] = dict(items[0], edges=[{"kind": "depends_on", "target": "DEF-2"}])
+    refuse("unresolved", replace(grant, definition_pins={"ABC-1": jcs_sha256(dep)}), [dep])
+    with rebuild_index(
+        volume, raw, expected_sha256=pin, items=items, current=lambda: grant
+    ) as reader:
+        assert reader.list_items("ABC", limit=1).cursor is None
+    decisions = iter([grant, replace(grant)])
+
+    def withdraw() -> ReadGrant:
+        return next(decisions, grant) if started else grant
+
+    started = False
+    with rebuild_index(volume, raw, expected_sha256=pin, items=items, current=withdraw) as scoped:
+        started = True
+        with pytest.raises(ValueError, match="inactive"):
+            scoped.list_items("ABC")
+        with pytest.raises(ValueError, match="retired"):
+            scoped.list_items("ABC")
+    missing: dict[str, object] = {"id": "ABC-2"}
+    refuse(
+        "missing listing item",
+        replace(grant, definition_pins={"ABC-1": digest, "ABC-2": jcs_sha256(missing)}),
+        items + [missing],
+    )
+    with closing(sqlite3.connect(index)) as check:
+        assert check.execute("SELECT count(*) FROM uwg_items_index").fetchone() == (2,)
+    changed: dict[str, object] = dict(items[0], severity="P1")
+    refuse("disagrees", replace(grant, definition_pins={"ABC-1": jcs_sha256(changed)}), [changed])
+    with volume.open() as db, db:
+        db.execute("UPDATE uwg_items SET state=''")
+    refuse("invalid listing row", grant, items)
+    with closing(sqlite3.connect(index)) as check:
+        check.execute("CREATE TABLE unexpected(x)")
+    refuse("incompatible", grant, items)

@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — scoped offline task listing
+"""Rebuild a disposable read projection from a verified service snapshot.
+
+Keep one dedicated companion database per rehearsal. No persisted row or
+cursor is trusted on startup. The trusted host binds current to one verified
+reader and connection and supplies complete, validated work definitions.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from time import monotonic_ns
+from types import MappingProxyType
+from typing import cast
+
+from .jcs import jcs_sha256
+from .leases import transaction
+from .recovery import Watermark
+from .service_store import ServiceVolume
+from .validator import dependency_graph, explain_priorities
+
+# Store one key for each applicable filter. Negating the score makes the
+# complete continuation tuple ascending, even for a long run of ties.
+_SCHEMA = """CREATE TABLE uwg_items_index (
+ namespace TEXT NOT NULL, filter_state TEXT NOT NULL,
+ inherited_band TEXT NOT NULL, inverse_score REAL NOT NULL,
+ item_id TEXT NOT NULL, state TEXT NOT NULL, cursor TEXT NOT NULL UNIQUE,
+ PRIMARY KEY(namespace,filter_state,inherited_band,inverse_score,item_id)
+) STRICT, WITHOUT ROWID"""
+_PAGE = """SELECT inherited_band,inverse_score,item_id,state,cursor
+ FROM uwg_items_index WHERE namespace=? AND filter_state=?
+ AND (inherited_band,inverse_score,item_id) > (?,?,?)
+ ORDER BY inherited_band,inverse_score,item_id LIMIT ?"""
+_STATE = re.compile("[a-z][a-z0-9_]{0,63}")
+
+
+@dataclass(frozen=True, eq=False)
+class ReadGrant:
+    """Expiring reader decision. Replace the instance on any policy change."""
+
+    namespace: str
+    mark: Watermark
+    definition_pins: Mapping[str, str]
+    visible: frozenset[str]
+    expires_ns: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "definition_pins", MappingProxyType(dict(self.definition_pins)))
+        object.__setattr__(self, "visible", frozenset(self.visible))
+        if (
+            not re.fullmatch("[A-Z]{2,8}", self.namespace)
+            or type(self.expires_ns) is not int
+            or type(self.mark.uwgseq) is not int
+            or any(
+                not re.fullmatch(rf"{self.namespace}-[1-9][0-9]{{0,63}}", uid)
+                for uid in self.visible
+            )
+        ):
+            raise ValueError("invalid listing grant")
+
+
+@dataclass(frozen=True)
+class ListedItem:
+    """Minimal read result with no execution authority."""
+
+    item_id: str
+    state: str
+    inherited_band: str
+    wsjf_score: float
+
+
+@dataclass(frozen=True)
+class Page:
+    """Continue with the same reader, snapshot, namespace and state filter."""
+
+    mark: Watermark
+    items: tuple[ListedItem, ...]
+    cursor: str | None
+
+
+def _rows(
+    db: sqlite3.Connection, grant: ReadGrant, items: list[dict[str, object]]
+) -> Iterator[ListedItem]:
+    pins = grant.definition_pins
+    definitions = {str(i["id"]): i for i in items}
+    if (
+        len(definitions) != len(items)
+        or definitions.keys() != pins.keys()
+        or not grant.visible <= pins.keys()
+    ):
+        raise ValueError("incomplete listing definitions")
+    for uid, row in definitions.items():
+        digest = jcs_sha256({k: v for k, v in row.items() if k != "definition_sha256"})
+        if pins[uid] != digest or row.get("definition_sha256", digest) != digest:
+            raise ValueError("changed listing definition")
+    graph = dependency_graph(items)
+    if graph.keys() != pins.keys() or any(not deps <= pins.keys() for deps in graph.values()):
+        raise ValueError("unresolved listing dependency")
+    scores = explain_priorities(grant.visible, items)
+    for uid, status in _states(db, grant):
+        score = cast(float, scores[uid]["wsjf_score"])
+        if not _STATE.fullmatch(status) or not math.isfinite(score) or score < 0:
+            raise ValueError("invalid listing row")
+        yield ListedItem(uid, status, str(scores[uid]["inherited_band"]), score)
+
+
+def _states(db: sqlite3.Connection, grant: ReadGrant) -> Iterator[tuple[str, str]]:
+    """Check hidden prerequisites too, without issuing a query per item."""
+    remaining = set(grant.definition_pins)
+    for uid, scope, status, digest in db.execute(
+        "SELECT item_id,namespace,state,definition_sha256 FROM uwg_items"
+    ):
+        if uid not in remaining:
+            continue
+        if digest != grant.definition_pins[uid] or uid.partition("-")[0] != scope:
+            raise ValueError("listing disagrees with journal")
+        remaining.remove(uid)
+        if uid in grant.visible:
+            yield uid, status
+    if remaining:
+        raise ValueError("missing listing item")
+
+
+def _version(db: sqlite3.Connection) -> int:
+    return int(db.execute("PRAGMA data_version").fetchone()[0])
+
+
+class _Listing:
+    """One scoped reader over an offline, rebuildable service index."""
+
+    def __init__(
+        self,
+        journal: sqlite3.Connection,
+        index: sqlite3.Connection,
+        grant: ReadGrant,
+        current: Callable[[], ReadGrant | None],
+    ) -> None:
+        self._journal = journal
+        self._index = index
+        self._grant = grant
+        self._current = current
+        self._active = True
+        self._versions = (_version(journal), _version(index))
+
+    def _check(self) -> None:
+        # A failed or interrupted lookup permanently retires this reader.
+        if not self._active:
+            raise ValueError("retired listing")
+        self._active = False
+        if self._current() is not self._grant or monotonic_ns() >= self._grant.expires_ns:
+            raise ValueError("inactive listing grant")
+        if (_version(self._journal), _version(self._index)) != self._versions:
+            raise ValueError("listing snapshot changed")
+        self._active = True
+
+    def list_items(
+        self,
+        namespace: str,
+        *,
+        state: str | None = None,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> Page:
+        """Read at most 100 results, rejecting stale or cross-filter cursors."""
+        self._check()
+        if namespace != self._grant.namespace or (
+            state is not None and not _STATE.fullmatch(state)
+        ):
+            raise ValueError("invalid listing scope")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("invalid listing limit")
+        scope = (namespace, state or "")
+        start = ("", 0.0, "")
+        if cursor is not None:
+            if not isinstance(cursor, str) or not re.fullmatch("[0-9a-f]{64}", cursor):
+                raise ValueError("malformed listing cursor")
+            point = self._index.execute(
+                "SELECT inherited_band,inverse_score,item_id FROM uwg_items_index "
+                "WHERE cursor=? AND namespace=? AND filter_state=?",
+                (cursor, *scope),
+            ).fetchone()
+            if point is None:
+                raise ValueError("unknown listing cursor")
+            start = point
+        rows = self._index.execute(_PAGE, (*scope, *start, limit + 1)).fetchall()
+        result = tuple(
+            ListedItem(uid, status, band, -inverse)
+            for band, inverse, uid, status, _ in rows[:limit]
+        )
+        self._check()
+        return Page(self._grant.mark, result, rows[limit - 1][-1] if len(rows) > limit else None)
+
+
+@contextmanager
+def rebuild_index(
+    volume: ServiceVolume,
+    raw: bytes,
+    *,
+    expected_sha256: str,
+    items: list[dict[str, object]],
+    current: Callable[[], ReadGrant | None],
+) -> Iterator[_Listing]:
+    """Replace only an empty or recognised offline index. Rebuild after any drift."""
+    grant = current()
+    if grant is None:
+        raise ValueError("missing listing grant")
+    with (
+        volume.restart(raw, expected_sha256=expected_sha256) as db,
+        closing(
+            sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
+        ) as index,
+    ):
+        listing = _Listing(db, index, grant, current)
+        listing._check()
+        head = db.execute(
+            "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+        ).fetchone()
+        if head != (grant.mark.uwgseq, grant.mark.event_sha256):
+            raise ValueError("stale listing watermark")
+        with transaction(index):
+            schema = index.execute("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL").fetchall()
+            if schema and schema != [(_SCHEMA,)]:
+                raise ValueError("incompatible listing index")
+            if schema:
+                index.execute("DELETE FROM uwg_items_index")
+            else:
+                index.execute(_SCHEMA)
+            index.executemany(
+                "INSERT INTO uwg_items_index VALUES (?,?,?,?,?,?,lower(hex(randomblob(32))))",
+                (
+                    (
+                        grant.namespace,
+                        scope,
+                        row.inherited_band,
+                        -row.wsjf_score,
+                        row.item_id,
+                        row.state,
+                    )
+                    for row in _rows(db, grant, deepcopy(items))
+                    for scope in ("", row.state)
+                ),
+            )
+            listing._check()
+        listing._check()
+        yield listing
