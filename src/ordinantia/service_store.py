@@ -34,6 +34,11 @@ def _definitions(db: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(row[0] for row in rows)
 
 
+def _require_empty(db: sqlite3.Connection) -> None:
+    if _definitions(db):
+        raise ValueError("journal already initialised")
+
+
 @contextmanager
 def open_journal(
     path: Path,
@@ -45,7 +50,8 @@ def open_journal(
     """Configure a writer and check all service tables, indexes and fencing triggers.
 
     Only explicit provisioning may create a file or initialise an empty store.
-    Verify the event chain, foreign keys and notification positions under
+    Provision in WAL mode. Refuse a mode change on restart without converting
+    the existing journal. Verify the event chain, foreign keys and delivery positions under
     the same writer lock as the schema check. Supply independently pinned
     rehearsal checkpoints to detect a valid-looking older copy of the journal.
     Unsigned checkpoints never grant production permissions.
@@ -58,10 +64,16 @@ def open_journal(
         expected = _definitions(reference)
     with closing(sqlite3.connect(uri, uri=True)) as db:
         leases.configure(db)
+        if provision:
+            # Changing journal mode requires autocommit. Check emptiness before
+            # changing the file and again under the writer lock before any DDL.
+            _require_empty(db)
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
         with leases.transaction(db):
+            if db.execute("PRAGMA journal_mode").fetchone() != ("wal",):
+                raise ValueError("service journal requires WAL mode")
             if provision:
-                if _definitions(db):
-                    raise ValueError("journal already initialised")
+                _require_empty(db)
                 # SQLite supplies individual statements, including whole trigger bodies.
                 # executescript would commit the writer transaction before running DDL.
                 for statement in expected:

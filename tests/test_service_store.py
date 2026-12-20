@@ -214,3 +214,43 @@ def test_service_volume_files_and_monitor(tmp_path: Path, monkeypatch: pytest.Mo
         replace(volume, root=Path("/"), directory=Path("/proc")).open(),
     ):
         pytest.fail("nested foreign mount accepted")
+
+
+def test_receipt_commits_while_reader_holds_snapshot(tmp_path: Path) -> None:
+    """A reader must neither delay a receipt commit nor see a partial position."""
+    path = tmp_path / "snapshot.sqlite"
+    dest = delivery.Destination("hub", "reader")
+    query = "SELECT uwgseq,event_sha256 FROM uwg_delivery_v2"
+    with open_journal(path, provision=True) as writer:
+        mark = _append(writer, "first")
+        writer.execute("PRAGMA busy_timeout=0")
+        with closing(sqlite3.connect(path)) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute(query).fetchall() == []
+            assert delivery.record_ack(
+                writer, "work.event_published", mark, destination=dest, authenticated=dest
+            )
+            assert reader.execute(query).fetchall() == []
+            reader.rollback()
+            assert reader.execute(query).fetchall() == [(mark.uwgseq, mark.event_sha256)]
+    with open_journal(path) as reopened:
+        assert reopened.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert reopened.execute(query).fetchall() == [(mark.uwgseq, mark.event_sha256)]
+
+
+def test_restart_rejects_rollback_journal_without_conversion(tmp_path: Path) -> None:
+    """A mode change requires operator action even when the event chain is intact."""
+    path = tmp_path / "legacy.sqlite"
+    with open_journal(path, provision=True) as db:
+        first = _append(db, "first")
+    with closing(sqlite3.connect(path)) as legacy:
+        assert legacy.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="WAL"), open_journal(path):
+        pytest.fail("rollback journal accepted")
+    with pytest.raises(ValueError, match="already initialised"), open_journal(path, provision=True):
+        pytest.fail("existing store converted during provisioning")
+    assert path.read_bytes() == before
+    with closing(sqlite3.connect(path)) as check:
+        assert check.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+        assert journal.audit(check) == {"ABC": first.event_sha256}
