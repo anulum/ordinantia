@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 
 class SchemaIdentityError(ValueError):
@@ -35,8 +36,11 @@ def read_document(path: Path, name: str) -> tuple[bytes, dict[str, object]]:
 
 def parse_document(raw: bytes, name: str) -> dict[str, object]:
     """Validate the exact bytes supplied by a file reader or a cache key."""
-    schema = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_members)
-    Draft202012Validator.check_schema(schema)
+    try:
+        schema = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_members)
+        Draft202012Validator.check_schema(schema)
+    except (SchemaError, RecursionError):
+        raise ValueError(f"{name}.schema.json: invalid") from None
     if (
         not isinstance(schema, dict)
         or schema.get("$id") != f"https://anulum.li/schemas/ordinantia/{name}.schema.json"

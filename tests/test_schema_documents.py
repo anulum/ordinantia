@@ -45,3 +45,26 @@ def test_wrong_identity_or_ambiguous_document(tmp_path: Path, change: str) -> No
     path.write_text(json.dumps(True if change == "boolean" else doc), encoding="utf-8")
     with pytest.raises(SchemaIdentityError, match="identity_mismatch"):
         read_document(path, NAME)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b'{"type":"private-fixture-marker"}', b"[" * 4096 + b"]" * 4096],
+)
+def test_invalid_repository_schema_refuses_without_echoing_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raw: bytes
+) -> None:
+    """Keep schema diagnostics bounded and machine-readable on malformed installations."""
+    from ordinantia import registries
+    from ordinantia.cli import main
+
+    path = tmp_path / "registry_repository.v1.schema.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr(registries, "_REPO_ROW_SCHEMA_PATH", path)
+    assert main(["validate-registries", "--synthetic", "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "private-fixture-marker" not in captured.out
+    result = json.loads(captured.out)
+    assert result["status"] == "refused"
+    assert result["issues"] == ["registry_repository.v1.schema.json: invalid"]
