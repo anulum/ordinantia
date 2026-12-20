@@ -616,6 +616,26 @@ def test_anchored_time_scope_delegation_chain_and_scoped_revocations() -> None:
         "not_before_utc": "2026-12-08T00:00:00Z",
         "not_after_utc": "2027-01-08T00:00:00Z",
     }
+    witness = _make_identity("uwg_witness")
+    for candidate in (witness, inter):
+        roles = ["uwg_witness"] if candidate is witness else ["group_intermediate", "uwg_witness"]
+        cert = {
+            **inter_cert,
+            "allowed_roles": roles,
+            "subject_stem": candidate.stem,
+            "subject_key_bundle": candidate.bundle,
+        }
+        envelope = _signed_json(root, DELEGATION_PAYLOAD_TYPE, cert, dry_run=True)
+        with pytest.raises(CryptoVerificationError, match="public bundle rehearsal"):
+            verify_delegation_chain(
+                root_trust,
+                (envelope,),
+                leaf_role=str(candidate.bundle["role"]),
+                target_scope="AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS/seat-01",
+                anchored_time=t_mid,
+                allow_dry_run=True,
+            )
+
     inter_env = _signed_json(root, DELEGATION_PAYLOAD_TYPE, inter_cert)
     leaf_env = _signed_json(inter, DELEGATION_PAYLOAD_TYPE, leaf_cert)
 
@@ -1123,8 +1143,8 @@ def test_rfc9162_merkle_root_inclusion_and_consistency_proofs() -> None:
         verify_consistency_proof(roots[3], forked_root, cp_3_7)
 
 
-def test_operational_bundle_profile(request: pytest.FixtureRequest) -> None:
-    """Keep the operational role registry, wire shape and identifier epoch aligned."""
+def test_public_bundle_profile(request: pytest.FixtureRequest) -> None:
+    """Keep the public role registry, wire shape and identifier epoch aligned."""
     bundle_schema: dict[str, Any] = load_schema("gotm_key_bundle.v1")
     delegation: dict[str, Any] = load_schema("delegation_certificate.v1")
     assert (
@@ -1179,3 +1199,23 @@ def test_operational_bundle_profile(request: pytest.FixtureRequest) -> None:
             parse_dsse_keyid(stem + ":ed25519")
         with pytest.raises(CryptoVerificationError, match="epoch"):
             verify_distinct_author_reviewer_stems(service.stem, stem)
+
+
+def test_witness_bundle_has_no_signing_authority() -> None:
+    """Recognize both witness identifiers without enabling signatures or review."""
+    witness = _make_identity("uwg_witness")
+    service = _make_identity("uwg_service")
+    assert witness.stem.startswith("gotm:key:uwg_witness:e1:")
+    for alg in ("ed25519", "ml-dsa-65"):
+        assert parse_dsse_keyid(f"{witness.stem}:{alg}").role == "uwg_witness"
+    for dry in (False, True):
+        with pytest.raises(CryptoVerificationError, match="public bundle rehearsal"):
+            _signed_json(witness, "application/json", {}, dry_run=dry)
+        envelope = _signed_json(service, "application/json", {}, dry_run=dry)
+        with pytest.raises(CryptoVerificationError, match="public bundle rehearsal"):
+            verify_hybrid_dsse(
+                envelope, witness.bundle, expected_role="uwg_witness", allow_dry_run=dry
+            )
+    for pair in ((service.stem, witness.stem), (witness.stem, service.stem)):
+        with pytest.raises(CryptoVerificationError, match="public bundle rehearsal"):
+            verify_distinct_author_reviewer_stems(*pair)

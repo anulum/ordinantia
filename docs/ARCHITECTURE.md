@@ -928,3 +928,19 @@ Use `decode_key_bundle_pubkeys` to check the profile, encoding and
 lengths before verification. Quarantine a mismatched bundle for issuer
 review. Reordering the array or removing a component would change its
 identity. Never silently rewrite an enrolled bundle.
+
+### Compare a witness public bundle offline
+
+The public role registry and the two role enumerations in the bundle
+and delegation schemas recognize `uwg_witness` for rehearsal. Its public
+algorithm pair is `["ed25519", "ml-dsa-65"]`. Compare the canonical bundle
+digest, full stem and both component identifiers with the Core rehearsal
+output. Older readers that lack this role reject it. Never relabel it
+as a service key to obtain compatibility.
+
+The registry describes the public format. A schema match grants no
+authority. The signing and verification APIs refuse the witness role
+even when dry runs are requested. Delegation verification rejects an
+allowed-role list containing the witness, including a mixed list with an
+existing operational role. Author and reviewer checks also refuse witness
+stems. Existing handoff receipts do not change these restrictions.

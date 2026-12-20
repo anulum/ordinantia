@@ -13,6 +13,7 @@
           "rigor_gate",
           "hub_sequencer",
           "uwg_service",
+          "uwg_witness",
           "revocation_delegate"
         ]
       },

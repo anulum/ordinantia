@@ -53,7 +53,7 @@ CUSTODY_SCOPE_NOTICE: Final[str] = (
     "procedural through signed review records and native transcripts."
 )
 
-VALID_ROLES: Final[frozenset[str]] = frozenset(
+_OPERATIONAL_ROLES: Final[frozenset[str]] = frozenset(
     {
         "root",
         "group_intermediate",
@@ -66,6 +66,8 @@ VALID_ROLES: Final[frozenset[str]] = frozenset(
         "revocation_delegate",
     }
 )
+# Public bundle recognition alone must never authorize a new signer.
+VALID_ROLES: Final[frozenset[str]] = _OPERATIONAL_ROLES | {"uwg_witness"}
 ROLE_REQUIRED_PQC_ALG: Final[dict[str, str]] = {
     "root": "ml-dsa-87",
     "group_intermediate": "ml-dsa-65",
@@ -75,6 +77,7 @@ ROLE_REQUIRED_PQC_ALG: Final[dict[str, str]] = {
     "rigor_gate": "ml-dsa-65",
     "hub_sequencer": "ml-dsa-65",
     "uwg_service": "ml-dsa-65",
+    "uwg_witness": "ml-dsa-65",
     "revocation_delegate": "ml-dsa-65",
 }
 RAW_PUBKEY_LENGTHS: Final[dict[str, int]] = {
@@ -443,6 +446,11 @@ def hybrid_dsse_preimage(
     return prefix + b"\x00" + stem.encode("utf-8") + b"\x00" + dsse_pae(payload_type, payload)
 
 
+def _require_operational_roles(*roles: str) -> None:
+    if not _OPERATIONAL_ROLES.issuperset(roles):
+        raise CryptoVerificationError("role restricted to public bundle rehearsal")
+
+
 def sign_hybrid_dsse(
     payload_type: str,
     payload: bytes,
@@ -457,6 +465,7 @@ def sign_hybrid_dsse(
     pubkeys = decode_key_bundle_pubkeys(key_bundle)
     stem = compute_key_stem(key_bundle)
     role = cast(str, key_bundle["role"])
+    _require_operational_roles(role)
     pqc_alg = ROLE_REQUIRED_PQC_ALG[role]
     if ed25519_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw) != pubkeys["ed25519"]:
         raise CryptoError("Ed25519 private key does not match key_bundle")
@@ -535,6 +544,7 @@ def verify_hybrid_dsse(
     pubkeys = decode_key_bundle_pubkeys(key_bundle)
     expected_stem = compute_key_stem(key_bundle)
     role = cast(str, key_bundle["role"])
+    _require_operational_roles(role)
     epoch = cast(int, key_bundle["epoch"])
     pqc_alg = ROLE_REQUIRED_PQC_ALG[role]
     if expected_role is not None and role != expected_role:
@@ -598,6 +608,7 @@ def verify_distinct_author_reviewer_stems(author_stem: str, reviewer_stem: str) 
         match = _STEM_RE.fullmatch(value)
         if match is None or match.group(1) not in VALID_ROLES:
             raise CryptoVerificationError(f"invalid logical key stem for {label}: {value!r}")
+        _require_operational_roles(match.group(1))
         _parse_epoch(match.group(2))
     if author_stem == reviewer_stem:
         raise CryptoVerificationError("author_stem and reviewer_stem must be distinct")
@@ -700,6 +711,7 @@ def _verify_chain_from_root(
             )
 
         allowed_roles = cast(list[str], cert["allowed_roles"])
+        _require_operational_roles(*allowed_roles)
         subject_role = cast(str, subject_bundle["role"])
         if subject_role not in allowed_roles:
             raise CryptoVerificationError(
