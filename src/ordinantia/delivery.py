@@ -403,7 +403,7 @@ class BoardChannel:
         """Retire a withdrawn attempt even if the database transaction rolls back."""
         try:
             self._check(grant)
-        except ValueError:
+        except (ValueError, PermissionError):
             self._active = None
             raise
 

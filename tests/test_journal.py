@@ -1115,6 +1115,112 @@ def test_deferred_board_delivery(tmp_path: Path) -> None:
         assert len(sent) == 1
 
 
+def test_signed_withdrawal_between_board_destinations(tmp_path: Path) -> None:
+    """A signed withdrawal stops a delayed handoff and retires an outstanding receipt."""
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+    from ordinantia.crypto import CryptoVerificationError, verify_delegation_chain
+    from tests.test_admission import Pilot, Signer
+
+    pilot = Pilot(tmp_path)
+    first = Signer("committer_seat")
+    alice = delivery.SessionIdentity(replace(DEST, receiver="TEST/alice"), first.stem, "operator")
+    bob = delivery.SessionIdentity(replace(DEST, receiver=pilot.name), pilot.seat.stem, "operator")
+    certificates = {
+        alice: pilot.certificate(first, scope=alice.destination.receiver),
+        bob: pilot.certificate(pilot.seat),
+    }
+    original = pilot.proof.revocations
+    listing = original
+    withdrawn = pilot.revocations(
+        issued=-6,
+        entries=(
+            dict(
+                revoked_stem=pilot.seat.stem,
+                revoked_scope=pilot.name,
+                reason="withdrawn",
+                effective_at_utc=pilot.at(-6),
+            ),
+        ),
+    )
+    path = tmp_path / "delivery.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        mark = Watermark(1, audit(db)["ABC"])
+        cp = capture_dry_run(db)
+        grants = {
+            peer: BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+            for peer in certificates
+        }
+
+        def current(peer: delivery.SessionIdentity, namespace: str) -> BoardAdmission:
+            assert namespace == "ABC"
+            try:
+                verify_delegation_chain(
+                    pilot.proof.root,
+                    [certificates[peer]],
+                    leaf_role="committer_seat",
+                    target_scope=peer.destination.receiver,
+                    anchored_time=pilot.decision.anchor,
+                    revocation_lists=[(listing, ())],
+                )
+            except CryptoVerificationError as exc:
+                raise PermissionError("board access denied") from exc
+            return grants[peer]
+
+        sent: list[delivery.DeliveryAttempt] = []
+
+        def write(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+            assert jcs_sha256(json.loads(wire)) == attempt.payload_sha256
+            sent.append(attempt)
+            return True
+
+        for peer in grants:
+            assert delivery.record_ack(
+                db,
+                "work.event_published",
+                mark,
+                destination=peer.destination,
+                authenticated=peer.destination,
+            )
+        a = delivery.BoardChannel(alice, "a", "ABC", current=current)
+        b = delivery.BoardChannel(bob, "b", "ABC", current=current)
+        queued = b.reserve()
+        a.dispatch(db, [], enqueue=write)
+        assert a.acknowledge(
+            db, verified_session=alice, verified_nonce="a", body=sent[0].acknowledgement()
+        )
+        listing = withdrawn
+        with pytest.raises(PermissionError, match="denied") as denied:
+            b.release(queued, db, [], write=write)
+        assert "was revoked" in str(denied.value.__cause__)
+        assert len(sent) == 1
+        # Reproduce a stale host snapshot for a separate in-flight acknowledgement.
+        listing = original
+        b.dispatch(db, [], enqueue=write)
+        reply = sent[-1].acknowledgement()
+        listing = withdrawn
+        with pytest.raises(PermissionError, match="denied"):
+            b.acknowledge(db, verified_session=bob, verified_nonce="b", body=reply)
+        listing = original
+        with pytest.raises(ValueError, match="no matching"):
+            b.acknowledge(db, verified_session=bob, verified_nonce="b", body=reply)
+
+    with closing(sqlite3.connect(path)) as db:
+        for peer, expected in ((alice, None), (bob, mark)):
+            plan = delivery.pending(
+                db,
+                [cp],
+                destination=peer.destination,
+                expected_manifest_sha256=manifest_digest([cp]),
+                namespace="ABC",
+            )
+            assert not plan.events and plan.board_refresh == expected
+
+
 def test_guarded_storage_admission(tmp_path: Path) -> None:
     """Preserve release and retry while blocking new writes at either hard limit."""
     from ordinantia.storage import Capacity, StoragePolicy, guarded_commit, measure
