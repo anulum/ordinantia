@@ -154,9 +154,54 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          slug: anulum/ordinantia
+          override_commit: ${{ github.sha }}
           files: ./coverage.xml
           disable_search: true
           fail_ci_if_error: true
+
+      - name: Verify public coverage destination
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'anulum/ordinantia' &&
+          github.event.repository.visibility == 'public' &&
+          github.ref == 'refs/heads/main' &&
+          matrix.python-version == '3.12'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          url="https://api.codecov.io/api/v2/gh/anulum/repos/ordinantia/commits/$GITHUB_SHA/"
+          report=$(mktemp "$RUNNER_TEMP/coverage-result.XXXXXXXX")
+          trap 'rm -f "$report"' EXIT
+          for attempt in {1..12}; do
+            if status=$(curl -q --silent --show-error --max-time 10 --max-filesize 4194304 \
+              --output "$report" --write-out '%{http_code}' "$url") && [[ "$status" == 200 ]]; then
+              if python -I - "$report" "$GITHUB_SHA" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          record = json.loads(Path(sys.argv[1]).read_bytes())
+          totals = record.get("totals") or {}
+          value = totals.get("coverage")
+          lines = totals.get("lines")
+          valid = (
+              record.get("commitid") == sys.argv[2]
+              and record.get("state") == "complete"
+              and record.get("branch") == "main"
+              and type(lines) is int and lines > 0
+              and type(value) in (int, float) and 0 <= value <= 100
+          )
+          sys.exit(0 if valid else 1)
+          PY
+              then
+                exit 0
+              fi
+            fi
+            if (( attempt < 12 )); then sleep 10; fi
+          done
+          echo "::error::No completed Codecov report for anulum/ordinantia main at $GITHUB_SHA"
+          exit 1
 
   compatibility:
     name: ${{ matrix.lane }} (Python ${{ matrix.python }})

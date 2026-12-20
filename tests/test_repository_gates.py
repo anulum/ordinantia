@@ -1037,7 +1037,7 @@ def test_public_coverage_delivery_scope() -> None:
     """Only a successful public main push can export the full Python coverage report."""
     ci = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
     steps = ci["jobs"]["validation"]["steps"]
-    validation, export, publish = steps[-3:]
+    validation, export, publish, verify = steps[-4:]
     assert "--cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100" in validation["run"]
     assert (
         export["run"]
@@ -1046,6 +1046,7 @@ def test_public_coverage_delivery_scope() -> None:
     assert (
         export["if"]
         == publish["if"]
+        == verify["if"]
         == (
             "github.event_name == 'push' && github.repository == 'anulum/ordinantia' && "
             "github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && "
@@ -1053,6 +1054,13 @@ def test_public_coverage_delivery_scope() -> None:
         )
     )
     assert publish["uses"].startswith("codecov/codecov-action@")
+    assert publish["with"]["slug"] == "anulum/ordinantia"
+    assert publish["with"]["override_commit"] == "${{ github.sha }}"
+    assert (
+        "https://api.codecov.io/api/v2/gh/anulum/repos/ordinantia/commits/$GITHUB_SHA/"
+        in verify["run"]
+    )
+    assert "secrets." not in verify["run"]
     assert publish["with"]["files"] == "./coverage.xml"
     assert publish["with"]["disable_search"] is True
     assert publish["with"]["fail_ci_if_error"] is True
@@ -1062,13 +1070,40 @@ def test_public_coverage_delivery_scope() -> None:
     )
 
 
+def test_public_coverage_receipt(tmp_path: Path) -> None:
+    """Exercise the exact workflow parser against valid, misplaced and incomplete reports."""
+    ci = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    script = ci["jobs"]["validation"]["steps"][-1]["run"]
+    parser = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    sha = "a" * 40
+    report = tmp_path / "report.json"
+    valid = dict(
+        commitid=sha, branch="main", state="complete", totals=dict(lines=23, coverage=97.5)
+    )
+    for change in (
+        {},
+        dict(commitid="b" * 40),
+        dict(state="pending"),
+        dict(branch="other"),
+        dict(totals=None),
+        dict(totals=dict(lines=0, coverage=100)),
+        dict(totals=dict(lines=1, coverage=True)),
+        dict(totals=dict(lines=23, coverage=101)),
+    ):
+        report.write_text(json.dumps({**valid, **change}), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-I", "-", str(report), sha], input=parser, text=True, check=False
+        )
+        assert result.returncode == int(bool(change))
+
+
 def test_locked_release_build_and_dependency_review() -> None:
     """Check the release pipeline against the reviewed action and toolchain."""
     workflows = REPO_ROOT / ".github/workflows"
     review = (workflows / "dependency-review.yml").read_text()
     assert "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec" in review
     ci = yaml.safe_load((workflows / "ci.yml").read_text())
-    build = ci["jobs"]["validation"]["steps"][-3]["run"]
+    build = ci["jobs"]["validation"]["steps"][-4]["run"]
     assert build.index("umask 0022") < build.index("git archive") < build.index("uv build")
     assert 'uv build --no-build-isolation --python "$tools/bin/python"' in build
     assert "python tools/normalize_wheel.py" in build
