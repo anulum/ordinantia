@@ -332,6 +332,7 @@ def test_contract_changes_in_disposable_installation(tmp_path: Path) -> None:
     """Exercise real packaged paths without changing the installed contracts."""
     import ordinantia
 
+    tmp_path = tmp_path / "schema-probe"
     shutil.copytree(Path(ordinantia.__file__).parent, tmp_path / "ordinantia")
     shutil.copyfile(__file__, tmp_path / "probe.py")
     shutil.copytree(FIXTURES / "positive", tmp_path / "fixtures/positive")

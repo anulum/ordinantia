@@ -10,6 +10,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -52,19 +56,33 @@ def test_wrong_identity_or_ambiguous_document(tmp_path: Path, change: str) -> No
     [b'{"type":"private-fixture-marker"}', b"[" * 4096 + b"]" * 4096],
 )
 def test_invalid_repository_schema_refuses_without_echoing_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raw: bytes
+    tmp_path: Path, raw: bytes
 ) -> None:
     """Keep schema diagnostics bounded and machine-readable on malformed installations."""
-    from ordinantia import registries
-    from ordinantia.cli import main
-
-    path = tmp_path / "registry_repository.v1.schema.json"
+    package = shutil.copytree(SOURCE.parents[1], tmp_path / "schema-probe" / "ordinantia")
+    path = package / "schemas" / "registry_repository.v1.schema.json"
     path.write_bytes(raw)
-    monkeypatch.setattr(registries, "_REPO_ROW_SCHEMA_PATH", path)
-    assert main(["validate-registries", "--synthetic", "--json"]) == 2
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    assert "private-fixture-marker" not in captured.out
-    result = json.loads(captured.out)
+    with pytest.raises(ValueError, match=r"^registry_repository\.v1\.schema\.json: invalid$"):
+        read_document(path, "registry_repository.v1")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "ordinantia.cli",
+            "validate-registries",
+            "--synthetic",
+            "--json",
+        ],
+        cwd=package.parent,
+        env={**os.environ, "PYTHONPATH": str(package.parent)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 2
+    assert proc.stderr == ""
+    assert "private-fixture-marker" not in proc.stdout
+    result = json.loads(proc.stdout)
     assert result["status"] == "refused"
     assert result["issues"] == ["registry_repository.v1.schema.json: invalid"]

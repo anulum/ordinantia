@@ -119,6 +119,7 @@ filterwarnings = ["error"]
 addopts = "--strict-config --strict-markers --doctest-modules"
 
 [tool.coverage.run]
+patch = ["subprocess"]
 branch = true
 source = ["ordinantia", "tools"]
 data_file = ".tool-cache/coverage/data"
@@ -127,3 +128,6 @@ data_file = ".tool-cache/coverage/data"
 fail_under = 100
 show_missing = true
 precision = 2
+
+[tool.coverage.paths]
+ordinantia = ["src/ordinantia", "*/schema-probe/ordinantia"]

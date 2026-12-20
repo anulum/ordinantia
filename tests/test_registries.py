@@ -277,6 +277,7 @@ def test_registry_refuses_a_different_schema_in_the_repository_slot(tmp_path: Pa
     """A different valid schema must not authorise repository rows."""
     import ordinantia
 
+    tmp_path = tmp_path / "schema-probe"
     package = tmp_path / "ordinantia"
     shutil.copytree(Path(ordinantia.__file__).parent, package)
     schemas = package / "schemas"

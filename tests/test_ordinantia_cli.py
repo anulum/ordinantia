@@ -254,7 +254,7 @@ def test_draft_approval_conditions(tmp_path: Path) -> None:
 
 
 def test_schema_catalog_matches_package_and_reports_partial_installs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Check actual schema bytes and diagnose broken copies without exposing file contents."""
     from ordinantia import schema_validation
@@ -273,8 +273,8 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
     assert report["issues"] == {}
     assert report["mode"] == "offline"
 
-    folder = shutil.copytree(source, tmp_path / "schemas")
-    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", folder)
+    package = shutil.copytree(source.parent, tmp_path / "schema-probe" / "ordinantia")
+    folder = package / "schemas"
     (folder / "work_item.v1.schema.json").unlink()
     (folder / "event.v1.schema.json").write_text('{"type": "sensitive"}')
     (folder / "request.v1.schema.json").write_text("not json")
@@ -282,10 +282,18 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
         (folder / "checkpoint.v1.schema.json").read_bytes()
     )
     (folder / "proposals.v1.schema.json").write_text("true")
-    out = io.StringIO()
-    assert main(command, stdout=out) == 2
-    assert "sensitive" not in out.getvalue()
-    report = json.loads(out.getvalue())
+    proc = subprocess.run(
+        [sys.executable, "-B", "-m", "ordinantia.cli", *command],
+        cwd=package.parent,
+        env={**os.environ, "PYTHONPATH": str(package.parent)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 2
+    assert proc.stderr == ""
+    assert "sensitive" not in proc.stdout
+    report = json.loads(proc.stdout)
     assert report["status"] == "invalid"
     assert report["issues"] == {
         "work_item.v1.schema.json": "missing",
