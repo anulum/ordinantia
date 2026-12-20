@@ -137,9 +137,28 @@ def _standard_reasons(standards: list[object], statuses: object) -> list[str]:
     return reasons
 
 
+def profile_flag_issues(profile: Mapping[str, object]) -> list[str]:
+    """Require literal booleans for supplied release, visibility and regulatory flags."""
+    return [
+        f"{key} must be a boolean"
+        for key in ("production_k2_release_attested", "is_public", "deployable_and_sellable")
+        if key in profile and type(profile[key]) is not bool
+    ]
+
+
+def _public_issues(profile: Mapping[str, object]) -> list[str]:
+    issues = profile_flag_issues(profile)
+    if (
+        profile.get("is_public") is False
+        or str(profile.get("access", "public")).strip().lower() != "public"
+    ):
+        issues.append("non-public repository profile")
+    return issues
+
+
 def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, ...]:
     """Return refusal reasons preventing public emission; empty tuple means complete."""
-    reasons: list[str] = []
+    reasons = _public_issues(profile)
 
     raw_rows = profile.get("checker_row_statuses")
     if not isinstance(raw_rows, Mapping) or not raw_rows:
@@ -178,7 +197,7 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
     if profile.get("owner_cells_settled") is not True or bool(profile.get("unsettled_owner_cells")):
         reasons.append("unsettled owner-only cells remain (owner_cells_settled must be true)")
 
-    if bool(profile.get("deployable_and_sellable", False)):
+    if profile.get("deployable_and_sellable") is True:
         reg_text = str(profile.get("regulatory_determination_text") or "").strip()
         reg_sha = str(profile.get("regulatory_determination_sha256") or "")
         if not reg_text or _HEX64_RE.fullmatch(reg_sha) is None:

@@ -265,6 +265,19 @@ def _offline_scan_evidence(repo_root: Path) -> tuple[int, dict[str, object]]:
     return (0 if not blocking else 2), payload
 
 
+class _ProfileInputError(ValueError):
+    """Malformed source profile or aggregate manifest."""
+
+
+def _profile_object(path: Path) -> dict[str, object]:
+    from ordinantia.conformance import release_object
+
+    try:
+        return release_object(path.read_bytes())
+    except (ValueError, RecursionError, OverflowError) as exc:
+        raise _ProfileInputError from exc
+
+
 def _offline_generate_surfaces(
     profile_path: Path,
     output_dir: Path,
@@ -281,7 +294,7 @@ def _offline_generate_surfaces(
         generate_public_agents_md,
     )
 
-    profile = cast(dict[str, object], json.loads(profile_path.read_text(encoding="utf-8")))
+    profile = _profile_object(profile_path)
     try:
         compliance_md = generate_compliance_md(profile, internal_preview=internal_preview)
         practices_md = generate_practices_md(profile, internal_preview=internal_preview)
@@ -337,11 +350,9 @@ def _offline_generate_profile_aggregate(
     manifest_total: int | None = None
     manifest_public_repos: list[str] | None = None
     if manifest_path:
-        raw_manifest = cast(
-            dict[str, object], json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-        )
+        raw_manifest = _profile_object(Path(manifest_path))
         raw_list = raw_manifest.get("profiles", [])
-        if not isinstance(raw_list, list):
+        if not isinstance(raw_list, list) or not all(isinstance(row, dict) for row in raw_list):
             return 2, {
                 "command": "generate-profile-aggregate",
                 "mode": "offline",
@@ -367,9 +378,7 @@ def _offline_generate_profile_aggregate(
             manifest_public_repos = [str(item) for item in raw_pub]
 
     for p_str in profile_paths:
-        profiles.append(
-            cast(dict[str, object], json.loads(Path(p_str).read_text(encoding="utf-8")))
-        )
+        profiles.append(_profile_object(Path(p_str)))
 
     eff_total = (
         total_public_repositories if total_public_repositories is not None else manifest_total
@@ -543,21 +552,31 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
 
 def _generate(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
     """Route the two offline document generators."""
-    if args.work_command == "generate-surfaces":
-        return _offline_generate_surfaces(
-            Path(args.profile),
-            Path(args.output_dir),
+    try:
+        if args.work_command == "generate-surfaces":
+            return _offline_generate_surfaces(
+                Path(args.profile),
+                Path(args.output_dir),
+                internal_preview=bool(args.internal_preview),
+            )
+        return _offline_generate_profile_aggregate(
+            profile_paths=list(args.profile or ()),
+            manifest_path=args.manifest,
+            total_public_repositories=args.total_public_repositories,
+            ecosystem_standards_url=str(args.ecosystem_standards_url),
+            locale=str(args.locale),
+            output_dir=Path(args.output_dir),
             internal_preview=bool(args.internal_preview),
         )
-    return _offline_generate_profile_aggregate(
-        profile_paths=list(args.profile or ()),
-        manifest_path=args.manifest,
-        total_public_repositories=args.total_public_repositories,
-        ecosystem_standards_url=str(args.ecosystem_standards_url),
-        locale=str(args.locale),
-        output_dir=Path(args.output_dir),
-        internal_preview=bool(args.internal_preview),
-    )
+    except _ProfileInputError:
+        return 2, {
+            "command": args.work_command,
+            "mode": "offline",
+            "package": "ordinantia",
+            "version": __version__,
+            "status": "refused",
+            "error": "expected an unambiguous JSON object",
+        }
 
 
 def _validate_args(args: argparse.Namespace) -> tuple[int, dict[str, object]]:

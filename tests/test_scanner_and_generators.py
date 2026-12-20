@@ -2016,3 +2016,60 @@ def test_nonadjacent_evidence_reuse() -> None:
             generate_practices_md(invalid)
         with pytest.raises(ValueError, match="E1"):
             generate_compliance_md(invalid, internal_preview=True)
+
+
+def test_profile_authority_flags(tmp_path: Path) -> None:
+    """Refuse non-boolean release assertions, ambiguous JSON and hidden repositories."""
+    profile = _complete_profile()
+    rows = cast(list[dict[str, object]], profile["standards"])
+    rows.append(
+        dict(
+            standard_id="slsa-v1.0",
+            title="SLSA",
+            edition_or_version="1.0",
+            status="implements",
+            checker_rows=["F01"],
+            evidence_artifacts=[dict(path="build.json", sha256="b" * 64)],
+            evidence_sha256="b" * 64,
+        )
+    )
+    flag = "production_k2_release_attested"
+    phrase = "cryptographically signed release attestations"
+    assert phrase not in generate_public_agents_md(profile)
+    assert phrase in generate_public_agents_md({**profile, flag: True})
+    value: object
+    for key in (flag, "deployable_and_sellable", "is_public"):
+        for value in ("false", "true", 0, 1, None, [], {}):
+            invalid = {**profile, key: value}
+            assert any(key in reason for reason in check_publication_completeness(invalid))
+            with pytest.raises(PublicationGateError, match=key):
+                generate_public_agents_md(invalid)
+            with pytest.raises(PublicationGateError, match=key):
+                generate_compliance_md(invalid, internal_preview=True)
+            with pytest.raises(PublicationGateError, match=key):
+                generate_p12_profile_aggregate([invalid], total_public_repositories=1)
+            with pytest.raises(PublicationGateError, match=key):
+                generate_ecosystem_profile_aggregate([profile, invalid], internal_preview=True)
+    for restricted in (dict(is_public=False), dict(access="private")):
+        with pytest.raises(PublicationGateError, match="non-public"):
+            generate_ecosystem_profile_aggregate([{**profile, **restricted}])
+
+    path = tmp_path / "profile.json"
+    target = tmp_path / "output"
+    valid = json.dumps(profile)
+    duplicate = '{"production_k2_release_attested":true,' + valid[1:]
+    for cmd, option, raw in (
+        ("generate-surfaces", "--profile", duplicate),
+        ("generate-surfaces", "--profile", json.dumps({**profile, flag: "false"})),
+        ("generate-profile-aggregate", "--profile", duplicate),
+        ("generate-profile-aggregate", "--manifest", '{"profiles":[' + duplicate + "]}"),
+        ("generate-profile-aggregate", "--manifest", '{"profiles":[null]}'),
+        ("generate-profile-aggregate", "--manifest", '{"profiles":[],"extra":NaN}'),
+    ):
+        path.write_text(raw, encoding="utf-8")
+        out = io.StringIO()
+        assert (
+            main([cmd, option, str(path), "--output-dir", str(target), "--json"], stdout=out) == 2
+        )
+        assert json.loads(out.getvalue())["status"] == "refused"
+        assert not target.exists()

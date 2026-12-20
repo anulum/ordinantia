@@ -31,7 +31,7 @@ from ordinantia.publication_gate import (
 from ordinantia.publication_gate import (
     INTERNAL_PREVIEW_NOTICE as INTERNAL_PREVIEW_NOTICE,
 )
-from ordinantia.publication_gate import EvidenceIndex
+from ordinantia.publication_gate import EvidenceIndex, profile_flag_issues
 from ordinantia.publication_gate import (
     PublicationGateError as PublicationGateError,
 )
@@ -496,6 +496,11 @@ _REUSE_SPDX_RE: Final = re.compile(r'SPDX-License-Identifier\s*=\s*"([^"]+)"')
 DSSE_PAYLOAD_TYPE_IN_TOTO: Final = "application/vnd.in-toto+json"
 
 
+def _require_flags(profile: Mapping[str, object]) -> None:
+    if issues := profile_flag_issues(profile):
+        raise PublicationGateError(tuple(issues))
+
+
 def compute_effective_profile_lock(profile: dict[str, object]) -> str:
     """Compute the deterministic RFC 8785 JCS SHA-256 ``EffectiveProfileLock`` digest."""
     return jcs_sha256(profile)
@@ -741,7 +746,7 @@ def build_inhouse_ai_statement(
         controls.append(clause_texts[0])
     if verified_ids & _REUSE_IDS:
         controls.append(clause_texts[1])
-    if production_k2_release_attested and (verified_ids & _ATTESTATION_IDS):
+    if production_k2_release_attested is True and (verified_ids & _ATTESTATION_IDS):
         controls.append(clause_texts[2])
     if not controls:
         return core
@@ -819,6 +824,7 @@ def generate_compliance_md(
     repo_name = str(profile["repository"])
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
 
@@ -829,7 +835,7 @@ def generate_compliance_md(
         sealed_decision_dates=sealed_decision_dates,
     )
 
-    deployable = bool(profile.get("deployable_and_sellable", False))
+    deployable = profile.get("deployable_and_sellable") is True
     r21_determination = cast(str | None, profile.get("regulatory_determination_text"))
     r21_digest = cast(str | None, profile.get("regulatory_determination_sha256"))
     if not deployable:
@@ -889,7 +895,7 @@ def generate_compliance_md(
     ai_statement = build_inhouse_ai_statement(
         standards,
         plural=False,
-        production_k2_release_attested=bool(profile.get("production_k2_release_attested", False)),
+        production_k2_release_attested=profile.get("production_k2_release_attested") is True,
     )
     lines.extend(
         [
@@ -920,6 +926,7 @@ def generate_practices_md(
     internal_preview: bool = False,
 ) -> str:
     """Generate deterministic ``PRACTICES.md`` mapped to OpenSSF Best Practices and NIST SSDF."""
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
     repo_name = str(profile["repository"])
@@ -972,6 +979,7 @@ def render_readme_standards_section(
     internal_preview: bool = False,
 ) -> str:
     """Render ``<!-- standards:start -->...<!-- standards:end -->`` obeying Checker r8 P10."""
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
     l0_hits = _find_comment_markers(readme_text, "logo-block:start")
@@ -1060,13 +1068,14 @@ def generate_public_agents_md(
     repo_name = str(profile["repository"])
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
     lock_sha = compute_effective_profile_lock(profile)
     ai_statement = build_inhouse_ai_statement(
         standards,
         plural=False,
-        production_k2_release_attested=bool(profile.get("production_k2_release_attested", False)),
+        production_k2_release_attested=profile.get("production_k2_release_attested") is True,
     )
     lines = [_format_lock_comment(lock_sha)]
     if internal_preview:
@@ -1102,6 +1111,7 @@ def generate_conformance_attestation(
     """Generate a schema-valid in-toto Statement v1 + DSSE conformance attestation."""
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
     lock_sha = compute_effective_profile_lock(profile)
@@ -1164,6 +1174,7 @@ def generate_discoverability_metadata(
     internal_preview: bool = False,
 ) -> dict[str, object]:
     """Generate deterministic repository topics, keywords and schema.org JSON-LD (R37)."""
+    _require_flags(profile)
     if not internal_preview:
         enforce_publication_gate(profile)
     repo_name = str(profile["repository"])
@@ -1208,10 +1219,11 @@ def generate_ecosystem_profile_aggregate(
     for prof in sorted(profiles, key=lambda p: str(p["repository"])):
         standards = cast(list[dict[str, object]], prof["standards"])
         _validate_standards_rows(standards)
+        _require_flags(prof)
         if not internal_preview:
             enforce_publication_gate(prof)
         all_standards.extend(standards)
-        all_attested = all_attested and bool(prof.get("production_k2_release_attested", False))
+        all_attested = all_attested and prof.get("production_k2_release_attested") is True
         summary_lic, _lic_lines = _format_licensing_lines(
             prof,
             coord_root=coord_root,
@@ -1697,6 +1709,7 @@ def generate_p12_profile_aggregate(
 
     for raw_prof in sorted(profiles, key=lambda p: str(p.get("repository", "")).lower()):
         prof = dict(raw_prof)
+        _require_flags(prof)
         repo_name = str(prof.get("repository", "")).strip()
         if not repo_name or _has_forbidden_public_token(repo_name):
             raise ValueError(f"VAL-30/P12: invalid repository name {repo_name!r}")
@@ -1772,7 +1785,7 @@ def generate_p12_profile_aggregate(
                 == "y"
                 for r in req_rows
             )
-            and (not requires_k2 or bool(prof.get("production_k2_release_attested", False)))
+            and (not requires_k2 or prof.get("production_k2_release_attested") is True)
         ]
         if matched:
             practice_counts.append(
@@ -1788,7 +1801,7 @@ def generate_p12_profile_aggregate(
     domain_index = _standards_domain_index()
     eco_stds, dom_stds = _aggregate_p12_standards(adopted_profiles, domain_index)
     all_attested = bool(adopted_profiles) and all(
-        bool(p.get("production_k2_release_attested", False)) for p in adopted_profiles
+        p.get("production_k2_release_attested") is True for p in adopted_profiles
     )
     dev_statements = {
         loc: build_inhouse_ai_statement(

@@ -458,3 +458,25 @@ The final check samples the host's current decision. Coordinate external
 authority changes with the writer when they must be serialized through
 the actual SQLite commit. Revoke future access separately from handling
 already committed effects.
+
+### Supply a repository profile to the generators
+
+Use a UTF-8 JSON object with unique member names at every depth. Both
+generator commands reject duplicate keys and non-finite numbers before
+writing output. For `generate-profile-aggregate`, each manifest entry
+in `profiles` must itself be an object.
+
+When present, `production_k2_release_attested`, `deployable_and_sellable`
+and `is_public` must be JSON booleans. Quoted strings and numbers are
+refused even in a preview. A private profile cannot contribute to public
+output. An invalid flag invalidates the input even if another profile
+already prevented an aggregate attestation claim.
+
+Treat the profile as reviewed input. A literal true is a statement by
+its supplier. The generator cannot verify a ceremony or authorize a
+release. For pre-K2 regeneration supply an explicit false for
+`production_k2_release_attested`. The effective profile digest covers
+the complete original parsed profile in JCS form. Preserve repository
+name case and every optional member when computing it. Case folding
+for repository lookup happens separately. A raw file digest and a
+RIGOR standards lock identify different objects.
