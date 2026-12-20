@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import cast
@@ -271,14 +273,23 @@ def test_distinct_keys_cannot_claim_the_same_checkout(tmp_path: Path) -> None:
     assert validate_registries(registry) == ("VAL-02: duplicate repository path at row[2]",)
 
 
-def test_registry_refuses_a_different_schema_in_the_repository_slot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_registry_refuses_a_different_schema_in_the_repository_slot(tmp_path: Path) -> None:
     """A different valid schema must not authorise repository rows."""
-    from ordinantia import registries
+    import ordinantia
 
-    path = tmp_path / "registry_repository.v1.schema.json"
-    path.write_text('{"$id":"https://example.invalid/other","type":"object"}', encoding="utf-8")
-    monkeypatch.setattr(registries, "_REPO_ROW_SCHEMA_PATH", path)
-    with pytest.raises(ValueError, match="identity_mismatch"):
-        validate_registries(SYNTHETIC_REGISTRY_DIR)
+    package = tmp_path / "ordinantia"
+    shutil.copytree(Path(ordinantia.__file__).parent, package)
+    schemas = package / "schemas"
+    shutil.copyfile(
+        schemas / "work_item.v1.schema.json", schemas / "registry_repository.v1.schema.json"
+    )
+    code = """
+from pathlib import Path
+import pytest
+from ordinantia.registries import SYNTHETIC_REGISTRY_DIR, validate_registries
+
+assert SYNTHETIC_REGISTRY_DIR.is_relative_to(Path.cwd() / "ordinantia")
+with pytest.raises(ValueError, match="identity_mismatch"):
+    validate_registries(SYNTHETIC_REGISTRY_DIR)
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=tmp_path, check=True)

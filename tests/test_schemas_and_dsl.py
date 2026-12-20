@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -325,38 +328,64 @@ def test_completion_receipt_owner_provenance_contract() -> None:
     assert validate_instance("completion_receipt.v1", with_delivery) == ()
 
 
-def test_swapped_schema_cannot_admit_an_unrelated_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A repository row must never pass work item checks after a packaging mix-up."""
+def test_contract_changes_in_disposable_installation(tmp_path: Path) -> None:
+    """Exercise real packaged paths without changing the installed contracts."""
+    import ordinantia
+
+    shutil.copytree(Path(ordinantia.__file__).parent, tmp_path / "ordinantia")
+    shutil.copyfile(__file__, tmp_path / "probe.py")
+    shutil.copytree(FIXTURES / "positive", tmp_path / "fixtures/positive")
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "from probe import check_contract_changes; check_contract_changes()",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+
+def check_contract_changes() -> None:
+    """Run all replacements in one interpreter against the disposable package."""
+    from ordinantia import schema_validation
+
+    package = Path.cwd() / "ordinantia"
+    if (
+        Path(__file__).resolve() != Path.cwd() / "probe.py"
+        or Path(schema_validation.__file__).resolve().parent != package
+    ):
+        raise RuntimeError("expected the copied package")
+    schemas = package / "schemas"
+    _check_work_item_changes(schemas)
+    _check_event_changes(schemas)
+    _check_swapped_schema(schemas)
+
+
+def _check_swapped_schema(schemas: Path) -> None:
+    """Reject a repository row after a packaging mix-up."""
     from ordinantia import schema_validation
 
     name = "work_item.v1"
     filename = f"{name}.schema.json"
-    source = Path(schema_validation.__file__).parent / "schemas"
     row = json.loads((FIXTURES / "positive/registry_repository.v1.json").read_bytes())
     assert validate_instance(name, row)
-    (tmp_path / filename).write_bytes((source / "registry_repository.v1.schema.json").read_bytes())
-    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", tmp_path)
+    (schemas / filename).write_bytes((schemas / "registry_repository.v1.schema.json").read_bytes())
     assert schema_validation.schema_catalog()[1][filename] == "identity_mismatch"
     with pytest.raises(ValueError, match="identity_mismatch"):
         validate_instance(name, row)
 
 
-def test_event_schema_replacement_after_cache_warmup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _check_event_changes(schemas: Path) -> None:
     """Observe replacement, removal and recovery in one journal reader process."""
     from ordinantia import schema_validation
 
-    source = Path(schema_validation.__file__).parent / "schemas"
-    target = tmp_path / "event.v1.schema.json"
-    original = (source / target.name).read_bytes()
-    target.write_bytes(original)
-    monkeypatch.setattr(schema_validation, "_SCHEMA_DIR", tmp_path)
+    target = schemas / "event.v1.schema.json"
+    original = target.read_bytes()
     event = json.loads((FIXTURES / "positive/event.v1.json").read_bytes())
     assert schema_validation.valid_event(event)
-    target.write_bytes((source / "checkpoint.v1.schema.json").read_bytes())
+    target.write_bytes((schemas / "checkpoint.v1.schema.json").read_bytes())
     with pytest.raises(ValueError, match="identity_mismatch"):
         schema_validation.valid_event(event)
     target.unlink()
@@ -364,3 +393,28 @@ def test_event_schema_replacement_after_cache_warmup(
         schema_validation.valid_event(event)
     target.write_bytes(original)
     assert schema_validation.valid_event(event)
+
+
+def _check_work_item_changes(schemas: Path) -> None:
+    """Observe same-size edits and recovery while callers mutate independent documents."""
+    name = "work_item.v1"
+    target = schemas / f"{name}.schema.json"
+    original = target.read_bytes()
+    row = json.loads((FIXTURES / "positive/work_item.v1.json").read_bytes())
+    assert validate_instance(name, row) == ()
+    document = load_schema(name)
+    cast(dict[str, object], document["properties"]).clear()
+    assert validate_instance(name, row) == ()
+    assert load_schema(name)["properties"]
+    target.write_bytes(original.replace(b'"work_item.v1"', b'"work_item.v2"'))
+    assert any("work_item.v2" in error for error in validate_instance(name, row))
+    target.write_bytes(b"{")
+    with pytest.raises(ValueError):
+        validate_instance(name, row)
+    target.unlink()
+    with pytest.raises(FileNotFoundError):
+        validate_instance(name, row)
+    target.write_bytes(original)
+    assert validate_instance(name, row) == ()
+    with pytest.raises(ValueError, match="unknown schema name"):
+        validate_instance("unknown.v1", row)

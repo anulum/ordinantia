@@ -79,17 +79,27 @@ def schema_catalog() -> tuple[dict[str, str], dict[str, str]]:
     return schemas, issues
 
 
-def load_schema(name: str) -> dict[str, object]:
-    """Load one named UWG JSON Schema 2020-12 document and verify meta-schema validity."""
+def _schema_bytes(name: str) -> bytes:
+    """Read the current contract even when a previous version is cached."""
     if name not in SCHEMA_NAMES:
         raise ValueError(f"unknown schema name: {name}")
-    path = _SCHEMA_DIR / f"{name}.schema.json"
-    return read_document(path, name)[1]
+    return (_SCHEMA_DIR / f"{name}.schema.json").read_bytes()
+
+
+def load_schema(name: str) -> dict[str, object]:
+    """Return an independently mutable copy of a checked contract."""
+    return parse_document(_schema_bytes(name), name)
+
+
+@lru_cache(maxsize=len(SCHEMA_NAMES))
+def _validator(name: str, raw: bytes) -> Draft202012Validator:
+    """Keep checked contracts private and bind the bytes to the requested identity."""
+    return Draft202012Validator(parse_document(raw, name), format_checker=_UTC_FORMAT_CHECKER)
 
 
 def validate_instance(name: str, instance: object) -> tuple[str, ...]:
     """Return every Draft 2020-12 validation error for ``instance`` against schema ``name``."""
-    validator = Draft202012Validator(load_schema(name), format_checker=_UTC_FORMAT_CHECKER)
+    validator = _validator(name, _schema_bytes(name))
     if instance is not None and not isinstance(instance, str | int | float | list | dict):
         return ("$: expected a JSON value",)
     errors = sorted(
@@ -100,13 +110,7 @@ def validate_instance(name: str, instance: object) -> tuple[str, ...]:
     )
 
 
-@lru_cache(maxsize=1)
-def _event_validator(raw: bytes) -> Draft202012Validator:
-    """Reuse a compiled validator only for identical contract bytes."""
-    return Draft202012Validator(parse_document(raw, "event.v1"), format_checker=_UTC_FORMAT_CHECKER)
-
-
 def valid_event(event: object) -> bool:
     """Check journal envelopes against the current packaged event contract."""
-    raw = (_SCHEMA_DIR / "event.v1.schema.json").read_bytes()
-    return bool(_event_validator(raw).is_valid(event))
+    name = "event.v1"
+    return bool(_validator(name, _schema_bytes(name)).is_valid(event))
