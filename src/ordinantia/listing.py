@@ -18,7 +18,7 @@ import math
 import re
 import secrets
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -152,6 +152,7 @@ class _Listing:
     def __init__(
         self,
         journal: sqlite3.Connection,
+        generation: int,
         index: sqlite3.Connection,
         grant: ReadGrant,
         current: Callable[[], ReadGrant | None],
@@ -162,7 +163,7 @@ class _Listing:
         self._grant = grant
         self._current = current
         self._active = True
-        self._versions = (_version(journal), _version(index))
+        self._versions = (generation, _version(index))
 
     def _check(self) -> None:
         # A failed or interrupted lookup permanently retires this reader.
@@ -258,12 +259,12 @@ def rebuild_index(
     if grant is None:
         raise ValueError("missing listing grant")
     with (
-        volume.restart(raw, expected_sha256=expected_sha256) as db,
+        volume.reader_snapshot(raw, expected_sha256=expected_sha256) as (db, generation),
         closing(
             sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
         ) as index,
     ):
-        listing = _Listing(db, index, grant, current)
+        listing = _Listing(db, generation, index, grant, current)
         listing._check()
         _head(db, grant.mark)
         with transaction(index):
@@ -289,12 +290,16 @@ class ReaderPool:
         mark: Watermark,
         pins: Mapping[str, str],
         items: list[dict[str, object]],
+        *,
+        generation: int | None = None,
     ) -> None:
         self._db = db
+        if generation is None:
+            generation = _version(db)
         self._index = index
         self._mark = mark
         self._pins = dict(pins)
-        self._versions = (_version(db), _version(index))
+        self._versions = (generation, _version(index))
         self._readers: dict[int, _Listing] = {}
         _head(db, mark)
         self._ranked = {
@@ -324,7 +329,7 @@ class ReaderPool:
         key = id(binding)
         if key in self._readers:
             raise ValueError("reader already attached")
-        reader = _Listing(self._db, self._index, grant, lambda: current(binding))
+        reader = _Listing(self._db, self._versions[0], self._index, grant, lambda: current(binding))
         prefix = secrets.token_hex(16) + ":"
         reader._prefix = prefix
         with transaction(self._index):
@@ -387,12 +392,12 @@ def rebuild_pool(
 ) -> Iterator[ReaderPool]:
     """Verify one shared snapshot and score it once before attaching readers."""
     with (
-        volume.restart(raw, expected_sha256=expected_sha256) as db,
+        volume.reader_snapshot(raw, expected_sha256=expected_sha256) as (db, generation),
         closing(
             sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
         ) as index,
     ):
-        yield ReaderPool(db, index, mark, definition_pins, items)
+        yield ReaderPool(db, index, mark, definition_pins, items, generation=generation)
 
 
 class ReaderHost:
@@ -443,3 +448,55 @@ class ReaderHost:
                 reader._check()
             self._active = pending.pop_all()
             self._pool = pool
+
+
+@dataclass(frozen=True)
+class ReaderUpdate:
+    """Trusted host notification. Transfer ownership of definitions to the consumer."""
+
+    raw: bytes
+    expected_sha256: str
+    mark: Watermark
+    definition_pins: Mapping[str, str]
+    items: list[dict[str, object]]
+    bindings: tuple[SeatBinding, ...]
+
+
+class ReaderFeed:
+    """Follow one trusted host stream on the service loop. Never consume RPC bodies."""
+
+    def __init__(self, volume: ServiceVolume) -> None:
+        self._host = ReaderHost(volume)
+        self._running = False
+
+    def __call__(self) -> ReaderPool | None:
+        """Return the active pool for the registered service."""
+        return self._host()
+
+    async def follow(
+        self,
+        updates: AsyncIterator[ReaderUpdate | None],
+        *,
+        current: Callable[[SeatBinding], ReadGrant | None],
+    ) -> None:
+        """Withdraw on a gap, failed verification, cancellation or end of stream."""
+        if self._running:
+            raise RuntimeError("reader feed already running")
+        self._running = True
+        try:
+            with closing(self._host):
+                async for update in updates:
+                    if update is None:
+                        self._host.close()
+                        continue
+                    self._host.refresh(
+                        update.raw,
+                        expected_sha256=update.expected_sha256,
+                        mark=update.mark,
+                        definition_pins=update.definition_pins,
+                        items=update.items,
+                        bindings=update.bindings,
+                        current=current,
+                    )
+        finally:
+            self._running = False

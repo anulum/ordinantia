@@ -1182,7 +1182,7 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
                     current=decision,
                 )
 
-            with pytest.raises(ValueError, match="stale listing watermark"):
+            with pytest.raises(ValueError, match="stale listing checkpoint"):
                 refresh()
             assert managed() is None
             raw = capture_restart(db)
@@ -1259,3 +1259,103 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
                 pins.items(),
             )
         asyncio.run(run())
+
+
+def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
+    """Refuse mixing recent authority with older receipts or event history."""
+    import asyncio
+    import hashlib
+    from collections.abc import AsyncIterator
+    from time import monotonic_ns
+
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.listing import ReaderFeed, ReaderPool, ReaderUpdate, ReadGrant
+    from ordinantia.seats import SeatBinding
+    from ordinantia.service_store import capture_restart
+
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    (service_path / "index.sqlite").touch()
+    item: dict[str, object] = {"id": "ABC-1"}
+    pins = {"ABC-1": jcs_sha256(item)}
+    dest = delivery.Destination("hub", "observer")
+    binding = SeatBinding(
+        delivery.SessionIdentity(dest, "kid", "operator"),
+        "conn",
+        "project",
+        "vendor",
+        "model",
+        "host",
+        "a" * 64,
+        b"k" * 32,
+    )
+    feed = ReaderFeed(volume)
+
+    def update(mark: recovery.Watermark) -> ReaderUpdate:
+        raw = capture_restart(db)
+        return ReaderUpdate(raw, hashlib.sha256(raw).hexdigest(), mark, pins, [item], (binding,))
+
+    async def exercise() -> None:
+        first = _append(db, "first")
+        old = update(first)
+        with closing(sqlite3.connect(service_path / "index.sqlite")) as index:
+            ReaderPool(db, index, first, pins, [item])
+        grant = ReadGrant("ABC", first, pins, frozenset(pins), monotonic_ns() + 60_000_000_000)
+
+        def current(seat: SeatBinding) -> ReadGrant | None:
+            return grant if seat is binding else None
+
+        async def once(value: ReaderUpdate) -> AsyncIterator[ReaderUpdate]:
+            yield value
+
+        async def stream() -> AsyncIterator[ReaderUpdate | None]:
+            yield old
+            assert feed() is not None
+            with pytest.raises(RuntimeError, match="already running"):
+                await feed.follow(once(old), current=current)
+            assert feed() is not None
+            yield None
+            assert feed() is None
+            yield old
+            assert feed() is not None
+            assert delivery.record_ack(
+                db, "work.event_published", first, destination=dest, authenticated=dest
+            )
+            yield old
+
+        with pytest.raises(ValueError, match="stale listing checkpoint receipts"):
+            await feed.follow(stream(), current=current)
+        assert feed() is None
+        acknowledged = update(first)
+        second = _append(db, "second")
+        grant = replace(grant, mark=second)
+        with pytest.raises(ValueError, match="stale listing checkpoint"):
+            await feed.follow(once(replace(acknowledged, mark=second)), current=current)
+        assert feed() is None
+        latest = update(second)
+        with pytest.raises(ValueError, match="stale listing watermark"):
+            await feed.follow(once(replace(latest, mark=first)), current=current)
+        await feed.follow(once(latest), current=current)
+        assert feed() is None
+        started = asyncio.Event()
+
+        async def idle() -> AsyncIterator[ReaderUpdate]:
+            yield latest
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(feed.follow(idle(), current=current))
+        await asyncio.wait_for(started.wait(), 5)
+        assert feed() is not None
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert feed() is None
+
+    with volume.open(provision=True) as db:
+        with db:
+            db.execute(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES ('ABC-1','ABC','ready',?)",
+                (pins["ABC-1"],),
+            )
+        asyncio.run(exercise())

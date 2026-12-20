@@ -163,3 +163,29 @@ A grant covering only part of the graph now requires the host decision
 order, inherited band and score, including effects of hidden consumers.
 Without that permission, decline the partial view. Dropping hidden edges
 would change the actual prioritisation. The request has no such switch.
+
+### Following a trusted checkpoint stream
+
+Create one `ReaderFeed(volume)` per service volume and pass the feed
+as the service's `readers` resolver. Run `feed.follow(updates,
+current=resolve_grant)` in a separate task on the service event loop.
+Only the host supplies this ordered asynchronous stream. The producer
+transfers ownership of each `ReaderUpdate`, including the definitions,
+exact bindings and externally retained digest. Resolve current grants
+from trusted host state. Never derive the trusted digest from incoming
+bytes or treat a client message as a checkpoint.
+
+Emit `None` on a known gap or trust loss. Cancel and await the task
+when disconnecting a stalled producer. A gap withdraws the view until
+the next valid update. A failed update, end of stream or cancellation
+withdraws the view and ends the subscription. Supervise the task and
+restart only with verified inputs. Only one subscription can run per feed.
+
+Writer restart accepts a valid pinned prefix followed by consistent
+local progress. A reader requires the exact cumulative event root and
+receipt set, including advances without new events. The journal connection
+records its SQLite data version inside that same startup transaction.
+A later external commit invalidates the view even during index creation.
+These checks still require independent host approval of definitions,
+permissions and the event watermark. The offline bundle grants no live
+authority. Refresh remains synchronous on the service loop.

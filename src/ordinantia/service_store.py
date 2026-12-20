@@ -158,6 +158,8 @@ def _checked_connection[T](
     verify_history: Callable[[sqlite3.Connection], T],
     positions: tuple[delivery.Position, ...],
     expected_positions_sha256: str | None,
+    *,
+    exact_positions: bool = False,
 ) -> Iterator[tuple[sqlite3.Connection, T]]:
     """Release the startup lock only after history and receipts agree on one snapshot."""
     uri = path.absolute().as_uri() + ("?mode=rwc" if provision else "?mode=rw")
@@ -191,7 +193,12 @@ def _checked_connection[T](
             ).fetchall()
             if sequence != ([(head,)] if head else []):
                 raise ValueError("event sequence disagrees with journal head")
-            delivery.verify_positions(db, positions, expected_positions_sha256)
+            if exact_positions:
+                # The reader bundle was pinned as a whole before opening the volume.
+                if delivery._read_positions(db) != positions:
+                    raise ValueError("stale listing checkpoint receipts")
+            else:
+                delivery.verify_positions(db, positions, expected_positions_sha256)
         yield db, result
 
 
@@ -270,6 +277,24 @@ class ServiceVolume:
             positions=positions,
             expected_positions_sha256=delivery.position_digest(positions),
         )
+
+    @contextmanager
+    def reader_snapshot(
+        self, raw: bytes, *, expected_sha256: str
+    ) -> Iterator[tuple[sqlite3.Connection, int]]:
+        """Pin the exact history, receipts and connection generation for a task view."""
+        head, positions = _decode_restart(raw, expected_sha256)
+        self._check()
+
+        def verify(db: sqlite3.Connection) -> int:
+            if recovery._capture_interval(db, 0) != head:
+                raise ValueError("stale listing checkpoint")
+            return int(db.execute("PRAGMA data_version").fetchone()[0])
+
+        with _checked_connection(
+            self.directory / "uwg.sqlite", False, verify, positions, None, exact_positions=True
+        ) as pair:
+            yield pair
 
     def _replay(
         self,
