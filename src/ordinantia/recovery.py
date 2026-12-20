@@ -122,7 +122,9 @@ def rehearse_recovery(
     db: sqlite3.Connection, checkpoints: Iterable[Checkpoint], *, expected_manifest_sha256: str
 ) -> Rehearsal:
     """Verify every pinned interval plus the unanchored tail in one read snapshot."""
-    return _verify(db, checkpoints, expected_manifest_sha256, None)
+    intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
+    _require_committed(db)
+    return _scan(db, intervals, None)
 
 
 def rehearse_tree_heads(
@@ -147,17 +149,6 @@ def rehearse_tree_heads(
 
     _scan(db, intervals, collect)
     return tuple(heads)
-
-
-def _verify(
-    db: sqlite3.Connection,
-    checkpoints: Iterable[Checkpoint],
-    expected_manifest_sha256: str,
-    observe: Callable[[int, str], None] | None,
-) -> Rehearsal:
-    intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
-    _require_committed(db)
-    return _scan(db, intervals, observe)
 
 
 def verify_restart(
@@ -248,6 +239,23 @@ def rehearse_notifications(
     a snapshot request at the journal head, deferred until the final batch
     and ordered after its event acknowledgements. Never execute a transition.
     """
+    # Iterating a lazy source may itself start a transaction on this connection.
+    checkpoints = tuple(checkpoints)
+    _require_committed(db)
+    return _notification_plan(
+        db, checkpoints, expected_manifest_sha256, events_ack, board_ack, limit
+    )
+
+
+def _notification_plan(
+    db: sqlite3.Connection,
+    checkpoints: Iterable[Checkpoint],
+    expected_manifest_sha256: str,
+    events_ack: Watermark | None,
+    board_ack: Watermark | None,
+    limit: int,
+) -> NotificationPlan:
+    """Verify history and collect references in the caller's committed snapshot."""
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("invalid notification limit")
     start = _position(events_ack)
@@ -263,7 +271,7 @@ def rehearse_notifications(
         if start < seq <= start + limit:
             batch.append(head)
 
-    history = _verify(db, checkpoints, expected_manifest_sha256, collect)
+    history = _scan(db, _checked_intervals(checkpoints, expected_manifest_sha256), collect)
     end = history.observed_through
     if max(start, board) > end:
         raise ValueError("notification watermark beyond journal")

@@ -139,6 +139,26 @@ def open_journal(
     The caller owns transaction boundaries after startup. Closing the
     connection rolls back unfinished work.
     """
+
+    def verify(db: sqlite3.Connection) -> None:
+        recovery.verify_restart(db, checkpoints, expected_manifest_sha256)
+
+    with _checked_connection(path, provision, verify, positions, expected_positions_sha256) as (
+        db,
+        _,
+    ):
+        yield db
+
+
+@contextmanager
+def _checked_connection[T](
+    path: Path,
+    provision: bool,
+    verify_history: Callable[[sqlite3.Connection], T],
+    positions: tuple[delivery.Position, ...],
+    expected_positions_sha256: str | None,
+) -> Iterator[tuple[sqlite3.Connection, T]]:
+    """Release the startup lock only after history and receipts agree on one snapshot."""
     uri = path.absolute().as_uri() + ("?mode=rwc" if provision else "?mode=rw")
     with closing(sqlite3.connect(":memory:")) as reference:
         reference.executescript(_SCHEMA)
@@ -163,7 +183,7 @@ def open_journal(
                 raise ValueError("incompatible service journal schema")
             if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise ValueError("orphaned journal reference")
-            recovery.verify_restart(db, checkpoints, expected_manifest_sha256)
+            result = verify_history(db)
             head = db.execute("SELECT coalesce(max(uwgseq),0) FROM uwg_events").fetchone()[0]
             sequence = db.execute(
                 "SELECT seq FROM sqlite_sequence WHERE name='uwg_events'"
@@ -171,7 +191,7 @@ def open_journal(
             if sequence != ([(head,)] if head else []):
                 raise ValueError("event sequence disagrees with journal head")
             delivery.verify_positions(db, positions, expected_positions_sha256)
-        yield db
+        yield db, result
 
 
 @dataclass(frozen=True)
@@ -243,11 +263,6 @@ class ServiceVolume:
     ) -> AbstractContextManager[sqlite3.Connection]:
         """Verify the externally pinned snapshot before opening an existing journal."""
         head, positions = _decode_restart(raw, expected_sha256)
-        return self._resume(head, positions)
-
-    def _resume(
-        self, head: recovery.Checkpoint, positions: tuple[delivery.Position, ...]
-    ) -> AbstractContextManager[sqlite3.Connection]:
         return self.open(
             checkpoints=(head,),
             expected_manifest_sha256=recovery.manifest_digest((head,)),
@@ -278,15 +293,26 @@ class ServiceVolume:
         The returned board target still requires separate BoardChannel admission.
         """
         head, positions = _decode_restart(raw, expected_sha256)
-        with self._resume(head, positions) as db:
-            plan = delivery.pending(
+        self._check()
+
+        def plan_replay(db: sqlite3.Connection) -> recovery.NotificationPlan:
+            event, board = delivery._positions(db, peer.destination, namespace)
+            return recovery._notification_plan(
                 db,
                 (head,),
-                destination=peer.destination,
-                namespace=namespace,
-                expected_manifest_sha256=recovery.manifest_digest((head,)),
-                limit=limit,
+                recovery.manifest_digest((head,)),
+                event,
+                board,
+                limit,
             )
+
+        with _checked_connection(
+            self.directory / "uwg.sqlite",
+            False,
+            plan_replay,
+            positions,
+            delivery.position_digest(positions),
+        ) as (db, plan):
             session = delivery.DeliverySession(peer, session_nonce)
             topic: delivery.Topic = "work.event_published"
             try:

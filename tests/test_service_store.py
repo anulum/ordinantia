@@ -548,3 +548,34 @@ def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert delivery.capture_positions(db) == (
             delivery.Position(peer.destination, "work.event_published", third),
         )
+    # A bad reference outside the requested page must prevent any transport call.
+    with closing(sqlite3.connect(tmp_path / "uwg.sqlite")) as writer, writer:
+        writer.execute("DELETE FROM uwg_delivery_v2")
+        writer.execute(
+            "INSERT INTO uwg_events SELECT 4,'other',specversion,type,source,subject,"
+            "time_utc,namespace,payload_jcs,prevsha256,'other' FROM uwg_events WHERE uwgseq=1"
+        )
+    with pytest.raises(ValueError, match="integrity failure"):
+        replay(1)
+    assert len(seen) == 6
+
+
+def test_pending_rechecks_transaction_after_lazy_checkpoints(tmp_path: Path) -> None:
+    """Materialising the checkpoint source must not admit an uncommitted journal."""
+    from collections.abc import Iterator
+
+    with open_journal(tmp_path / "lazy.db", provision=True) as db:
+        _append(db, "original")
+        checkpoint = recovery.capture_dry_run(db)
+
+        def intervals() -> Iterator[recovery.Checkpoint]:
+            db.execute("BEGIN")
+            yield checkpoint
+
+        with pytest.raises(ValueError, match="fresh committed snapshot"):
+            delivery.pending(
+                db,
+                intervals(),
+                destination=delivery.Destination("hub", "reader"),
+                expected_manifest_sha256=recovery.manifest_digest((checkpoint,)),
+            )
