@@ -223,3 +223,34 @@ Leaving the group revokes only its members. Other attachments to the same
 open pool retain their rows and cursors. The last departure can clear the
 whole unchanged index. Closing the pool ends every remaining attachment
 before closing SQLite. A delayed context exit cannot affect a new pool.
+
+### Recover readers from signed work repositories
+
+Use `ReaderFeed.follow_signed(updates, publication=active_update,
+current=resolve_grant)` when the host owns the publication roster.
+Supply a `SignedReaderUpdate` with the independently retained restart
+bytes and digest, journal watermark, exact bindings, approved
+`work_graph.Snapshot`, signature envelope and delegated service public
+key. Keep all nested inputs immutable during use. Take the repository
+paths, key and accepted revisions from host policy. Never accept them
+from the reader or allow a failed signature to select the unsigned path.
+
+The feed withdraws all readers before loading Git objects on a worker.
+Every binding must belong to the signed hub. The worker verifies the
+signature, heads, graph closure and definitions, then derives the pins.
+Each grant must agree on all pins, including hidden dependencies. The
+journal and receipt checks still apply independently.
+
+The host must return the exact approved update from `active_update()`.
+Clear that decision on the service loop **before** moving a head,
+withdrawing a key or changing publication policy. Keep it cleared until
+the new publication is approved. Never reuse a revoked object. No file
+watcher or delegation authority is implied. Every page checks this
+decision together with its live grant, even during a stream gap.
+
+For a lost index, stop all users of the volume. Preserve any old index
+and its SQLite sidecars together outside the service directory. Provision
+a private empty `index.sqlite` on the same approved volume. Restart with
+the external checkpoint and replay the approved publication. Resume
+reading only after the feed publishes the new pool. This rehearsal does
+not regenerate lost journal events or authorise production startup.

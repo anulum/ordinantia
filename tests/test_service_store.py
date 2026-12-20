@@ -1528,3 +1528,130 @@ def test_reader_generation_handoff(service_path: Path, route: str) -> None:
                 pytest.fail("index accepted superseded delivery state")
         assert len(delivery.capture_positions(writer)) == 1
         assert len(list(journal.verified_digests(writer))) == 1
+
+
+def test_signed_reader_recovery(service_path: Path) -> None:
+    """Rebuild from signed namespace commits and withdraw on independent authority loss."""
+    import asyncio
+    import hashlib
+    import json
+    from collections.abc import AsyncIterator
+    from threading import Event
+    from time import monotonic_ns
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    from ordinantia.crypto import build_key_bundle, sign_hybrid_dsse
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.listing import ReaderFeed, ReadGrant, SignedReaderUpdate
+    from ordinantia.seats import SeatBinding
+    from ordinantia.service_store import capture_restart
+    from ordinantia.work_graph import DOMAIN, Snapshot
+    from tests.test_work_graph import definition, publish
+
+    ed = Ed25519PrivateKey.generate()
+    pq = MLDSA65PrivateKey.generate()
+    key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
+    graph = {"ABC-1": definition("ABC-1"), "DEF-1": definition("DEF-1", parent="ABC-1")}
+    heads = {
+        uid[:3]: publish(service_path / uid[:3], json.dumps(row).encode(), uid)
+        for uid, row in graph.items()
+    }
+    pins = {uid: str(row["definition_sha256"]) for uid, row in graph.items()}
+    source = Snapshot("local", heads, jcs_sha256(graph))
+    proof = sign_hybrid_dsse(DOMAIN, source.statement(), key, ed, pq)
+    peer = delivery.SessionIdentity(delivery.Destination("local", "reader"), "kid", "operator")
+    seat = SeatBinding(peer, "tag", "project", "vendor", "model", "host", "a" * 64, b"k" * 32)
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    with volume.open(provision=True) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,?,'ready',?)",
+                [(uid, uid[:3], digest) for uid, digest in pins.items()],
+            )
+        mark = _append(db, "signed")
+        raw = capture_restart(db)
+    pin = hashlib.sha256(raw).hexdigest()
+    update = SignedReaderUpdate(raw, pin, mark, (seat,), source, proof, key)
+    grant = ReadGrant(
+        "ABC", mark, pins, frozenset({"ABC-1"}), monotonic_ns() + 60_000_000_000, True
+    )
+    feed = ReaderFeed(volume)
+
+    async def exercise() -> None:
+        active: SignedReaderUpdate | None = update
+
+        def publication() -> SignedReaderUpdate | None:
+            return active
+
+        def current(binding: SeatBinding) -> ReadGrant:
+            assert binding is seat
+            return grant
+
+        async def stream() -> AsyncIterator[SignedReaderUpdate | None]:
+            nonlocal active
+            yield update
+            pool = feed()
+            assert pool is not None
+            page = pool.page(writer, seat, "ABC", {}, lambda: None)
+            assert [row.item_id for row in page.items] == ["ABC-1"]
+            active = replace(update)
+            with pytest.raises(ValueError, match="inactive listing grant"):
+                pool.page(writer, seat, "ABC", {}, lambda: None)
+            yield None
+            assert feed() is None
+
+        async def once(value: SignedReaderUpdate) -> AsyncIterator[SignedReaderUpdate]:
+            yield value
+
+        await feed.follow_signed(stream(), publication=publication, current=current)
+        with pytest.raises(PermissionError, match="withdrawn reader publication"):
+            await feed.follow_signed(once(update), publication=publication, current=current)
+        for bad, reason in (
+            (replace(update, source=replace(source, hub="other")), "hub mismatch"),
+            (replace(update, source=replace(source, graph_sha256="0" * 64)), "signature scope"),
+        ):
+            active = bad
+            with pytest.raises(PermissionError, match=reason):
+                await feed.follow_signed(once(bad), publication=publication, current=current)
+            assert feed() is None
+
+        entered, resume = Event(), Event()
+
+        class PausedSnapshot(Snapshot):
+            def check_heads(self) -> None:
+                super().check_heads()
+                entered.set()
+                assert resume.wait(10)
+
+        paused = replace(update, source=PausedSnapshot(source.hub, heads, source.graph_sha256))
+        active = paused
+        task = asyncio.create_task(
+            feed.follow_signed(once(paused), publication=publication, current=current)
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not entered.is_set():
+                    await asyncio.sleep(0.01)
+            active = None
+            assert feed() is None
+        finally:
+            resume.set()
+        with pytest.raises(PermissionError, match="incompatible reader grant"):
+            await task
+        assert feed() is None
+        active = update
+        publish(service_path / "DEF", b"{}", "DEF-1")
+        with pytest.raises(PermissionError, match="namespace head"):
+            await feed.follow_signed(once(update), publication=publication, current=current)
+        assert feed() is None
+
+    index.unlink()
+    index.touch(mode=0o600)
+    with volume.restart(raw, expected_sha256=pin) as writer:
+        asyncio.run(exercise())
+        assert capture_restart(writer) == raw

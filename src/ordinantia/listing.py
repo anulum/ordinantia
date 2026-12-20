@@ -28,11 +28,13 @@ from types import MappingProxyType
 from typing import cast
 
 from .jcs import jcs_sha256
+from .journal import Document
 from .leases import transaction
 from .recovery import Watermark
 from .seats import SeatBinding
 from .service_store import ServiceVolume
 from .validator import dependency_graph, explain_priorities
+from .work_graph import Snapshot
 
 # Store one key for each applicable filter. Negating the score makes the
 # complete continuation tuple ascending, even for a long run of ties.
@@ -513,7 +515,29 @@ class ReaderUpdate:
     bindings: tuple[SeatBinding, ...]
 
 
-async def _offload(operation: Callable[[], None]) -> None:
+@dataclass(frozen=True, eq=False)
+class SignedReaderUpdate:
+    """Host-owned publication and independent checkpoint for a single reader generation."""
+
+    raw: bytes
+    expected_sha256: str
+    mark: Watermark
+    bindings: tuple[SeatBinding, ...]
+    source: Snapshot
+    envelope: Document
+    service_key: Document
+
+    def _verify(self) -> ReaderUpdate:
+        if any(b.peer.destination.hub != self.source.hub for b in self.bindings):
+            raise PermissionError("reader publication hub mismatch")
+        graph = self.source.read(self.envelope, self.service_key)
+        pins = {uid: str(row["definition_sha256"]) for uid, row in graph.items()}
+        return ReaderUpdate(
+            self.raw, self.expected_sha256, self.mark, pins, list(graph.values()), self.bindings
+        )
+
+
+async def _offload[T](operation: Callable[[], T]) -> T:
     """Drain the owner before cancellation can release or reuse its connections."""
     future = asyncio.get_running_loop().run_in_executor(None, operation)
     cancelled = False
@@ -522,9 +546,10 @@ async def _offload(operation: Callable[[], None]) -> None:
             await asyncio.shield(future)
         except asyncio.CancelledError:
             cancelled = True
-    future.result()
+    result = future.result()
     if cancelled:
         raise asyncio.CancelledError
+    return result
 
 
 class ReaderFeed:
@@ -596,3 +621,30 @@ class ReaderFeed:
                 await self._withdraw()
             finally:
                 self._running = False
+
+    async def follow_signed(
+        self,
+        updates: AsyncIterator[SignedReaderUpdate | None],
+        *,
+        publication: Callable[[], SignedReaderUpdate | None],
+        current: Callable[[SeatBinding], ReadGrant | None],
+    ) -> None:
+        """Require a live host decision and signed Git definitions before serving each view."""
+        active: SignedReaderUpdate | None = None
+
+        def resolve(binding: SeatBinding) -> ReadGrant | None:
+            return current(binding) if publication() is active else None
+
+        async def verified() -> AsyncIterator[ReaderUpdate | None]:
+            nonlocal active
+            async for update in updates:
+                # Retire even when the next publication is invalid or slow to read.
+                yield None
+                if update is None:
+                    continue
+                if publication() is not update:
+                    raise PermissionError("withdrawn reader publication")
+                active = update
+                yield await _offload(update._verify)
+
+        await self.follow(verified(), current=resolve)
