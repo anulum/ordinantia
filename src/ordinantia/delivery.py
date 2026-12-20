@@ -107,15 +107,35 @@ def _check_reference(db: sqlite3.Connection, mark: Watermark) -> None:
 
 def audit_positions(db: sqlite3.Connection) -> None:
     """Reconcile every saved event and board position against the startup snapshot."""
-    routes = db.execute(
-        "SELECT DISTINCT hub,receiver,NULL FROM uwg_delivery_v2 "
-        "UNION ALL SELECT hub,receiver,namespace FROM uwg_board_delivery"
+    # Keep unmatched rows visible. A missing journal entry or event receipt
+    # must fail even when auditing a backup opened without foreign keys.
+    rows = db.execute(
+        """WITH routes AS (
+            SELECT hub,receiver,topic,NULL AS namespace,uwgseq,event_sha256
+            FROM uwg_delivery_v2
+            UNION ALL
+            SELECT hub,receiver,'work.board_summary',namespace,uwgseq,event_sha256
+            FROM uwg_board_delivery
+        )
+        SELECT r.hub,r.receiver,r.topic,r.namespace,r.uwgseq,r.event_sha256,
+               j.event_sha256,e.uwgseq
+        FROM routes r
+        LEFT JOIN uwg_events j ON j.uwgseq=r.uwgseq
+        LEFT JOIN uwg_delivery_v2 e ON e.hub=r.hub AND e.receiver=r.receiver
+                                  AND e.topic='work.event_published'"""
     )
-    for hub, receiver, namespace in routes:
-        event, board = _positions(db, Destination(hub, receiver), namespace)
-        for mark in (event, board):
-            if mark is not None:
-                _check_reference(db, mark)
+    for hub, receiver, topic, namespace, seq, digest, expected, through in rows:
+        Destination(hub, receiver)
+        if topic not in ("work.event_published", "work.board_summary"):
+            raise ValueError("unknown delivery topic")
+        if namespace is not None and not re.fullmatch("[A-Z]{2,8}", namespace):
+            raise ValueError("invalid board namespace")
+        if type(seq) is not int or not 1 <= seq < 2**63:
+            raise ValueError("invalid acknowledgement sequence")
+        if expected is None or digest != expected:
+            raise ValueError("acknowledgement does not match journal")
+        if topic == "work.board_summary" and (through is None or seq > through):
+            raise ValueError("board ahead of acknowledged events")
 
 
 @dataclass(frozen=True)

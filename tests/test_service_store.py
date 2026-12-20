@@ -420,7 +420,7 @@ def test_restart_bundle(service_path: Path) -> None:
             blocked = []
 
             def compete(statement: str) -> None:
-                if "SELECT DISTINCT hub" in statement:
+                if "FROM uwg_delivery_v2" in statement:
                     try:
                         other.execute("BEGIN IMMEDIATE")
                     except sqlite3.OperationalError as exc:
@@ -429,7 +429,7 @@ def test_restart_bundle(service_path: Path) -> None:
             db.set_trace_callback(compete)
             raw = capture_restart(db)
             db.set_trace_callback(None)
-            assert blocked == [sqlite3.SQLITE_BUSY]
+            assert blocked == [sqlite3.SQLITE_BUSY] * 2
             other.execute("BEGIN IMMEDIATE")
             other.rollback()
         assert raw == capture_restart(db)
@@ -583,3 +583,41 @@ def test_pending_rechecks_transaction_after_lazy_checkpoints(tmp_path: Path) -> 
                 destination=delivery.Destination("hub", "reader"),
                 expected_manifest_sha256=recovery.manifest_digest((checkpoint,)),
             )
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            "INSERT INTO uwg_delivery_v2 SELECT hub,receiver,'other',uwgseq,event_sha256 "
+            "FROM uwg_delivery_v2",
+            "unknown delivery topic",
+        ),
+        ("UPDATE uwg_board_delivery SET namespace='*'", "invalid board namespace"),
+        ("UPDATE uwg_delivery_v2 SET uwgseq=0", "invalid acknowledgement sequence"),
+        ("UPDATE uwg_delivery_v2 SET hub=' hub'", "invalid delivery identity"),
+        ("UPDATE uwg_delivery_v2 SET uwgseq=2", "does not match journal"),
+        ("UPDATE uwg_board_delivery SET hub='other'", "board ahead"),
+        ("UPDATE uwg_board_delivery SET receiver='other'", "board ahead"),
+    ],
+)
+def test_receipt_snapshot_rejects_damaged_routes(tmp_path: Path, change: str, reason: str) -> None:
+    """A corrupt route cannot disappear from a snapshot or survive a restart."""
+    path = tmp_path / "routes.db"
+    with open_journal(path, provision=True) as db:
+        mark = _append(db, "one")
+        dest = delivery.Destination("hub", "seat")
+        delivery.record_ack(db, "work.event_published", mark, destination=dest, authenticated=dest)
+        with db:
+            db.execute(
+                "INSERT INTO uwg_board_delivery VALUES ('hub','seat','ABC',1,?)",
+                (mark.event_sha256,),
+            )
+    with closing(sqlite3.connect(path)) as db:
+        with db:
+            db.execute("PRAGMA ignore_check_constraints=ON")
+            db.execute(change)
+        with pytest.raises(ValueError, match=reason):
+            delivery.capture_positions(db)
+    with pytest.raises(ValueError, match=f"{reason}|orphaned journal"), open_journal(path):
+        pytest.fail("damaged delivery route accepted")
