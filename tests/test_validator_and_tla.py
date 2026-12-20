@@ -574,6 +574,14 @@ def test_model_command_and_specification() -> None:
     # 1:1 structural parity between Python mirror and formal TLA+ spec & TLC config
     tla_text = (repo_root / "specs" / "tla" / "UWGExecution.tla").read_text(encoding="utf-8")
     tlc_text = (repo_root / "specs" / "tla" / "UWGExecution.tlc").read_text(encoding="utf-8")
+    assert (
+        tuple(
+            line.removeprefix("INVARIANT ")
+            for line in tlc_text.splitlines()
+            if line.startswith("INVARIANT ")
+        )
+        == INVARIANT_NAMES
+    )
     for inv in INVARIANT_NAMES:
         assert f"{inv} ==" in tla_text
         assert f"INVARIANT {inv}" in tlc_text

@@ -27,7 +27,7 @@ from ordinantia.model_check import (
 
 
 def test_python_mirror_and_source_level_guard_removal_mutants() -> None:
-    """Healthy 2-item mirror passes 8 invariants; all 8 pure guard removals are caught."""
+    """Check nine invariants and distinguish a disabled WAL apply from a corrupt result."""
     clean = run_model_check("none")
     assert clean.violated_invariant is None
     assert clean.counterexample == ()
@@ -35,7 +35,7 @@ def test_python_mirror_and_source_level_guard_removal_mutants() -> None:
     assert clean.tlc_status == TLC_STATUS
     assert clean.states_explored >= 1000
     assert clean.transitions_explored >= 2000
-    assert len(clean.invariants_checked) == 8
+    assert len(clean.invariants_checked) == 9
 
     # Direct state-only Cardinality(execLease[i]) > 1 check (prev=None)
     st0 = _initial_state()
@@ -48,7 +48,7 @@ def test_python_mirror_and_source_level_guard_removal_mutants() -> None:
         ("G3_stale_fencing_submit", "FencingTokenMonotonicity"),
         ("G4_done_without_receipt", "NoDoneWithoutCompleteReceipt"),
         ("G5_crash_without_wal_replay", "NoLostOrDuplicateTransitionAcrossCrash"),
-        ("G5_wal_apply_disabled", "NoLostOrDuplicateTransitionAcrossCrash"),
+        ("G5_wal_apply_disabled", "PendingWalOnlineApplyEnabled"),
         ("G6_cross_partition_cycle", "AcyclicBlockingGraphAndTerminatingPriorityInheritance"),
         ("G7_same_vendor_review", "AllSegmentCrossVendorSeparation"),
         ("G8_non_lander_land", "LeaseCapabilitySeparation"),
@@ -94,7 +94,13 @@ def test_python_mirror_and_source_level_guard_removal_mutants() -> None:
                 'and disabled_guard != "G5_wal_apply_disabled":'
             ),
             "    if False:",
-            "NoLostOrDuplicateTransitionAcrossCrash",
+            "PendingWalOnlineApplyEnabled",
+        ),
+        (
+            "G5a_unrelated_action_reaches_same_state",
+            '                "WalApplyStep",\n                replace(\n',
+            '                "UnrelatedAction",\n                replace(\n',
+            "PendingWalOnlineApplyEnabled",
         ),
         (
             "G5b_recover_discards_without_replay",

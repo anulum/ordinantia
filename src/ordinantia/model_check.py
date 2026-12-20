@@ -33,6 +33,7 @@ INVARIANT_NAMES: Final[tuple[str, ...]] = (
     "AtMostOneExecLease",
     "NoDoneWithoutCompleteReceipt",
     "NoLostOrDuplicateTransitionAcrossCrash",
+    "PendingWalOnlineApplyEnabled",
     "OfflineNeverGrantsLease",
     "AcyclicBlockingGraphAndTerminatingPriorityInheritance",
     "FencingTokenMonotonicity",
@@ -381,25 +382,6 @@ def run_model_check(disabled_guard: DisabledGuard = "none") -> ModelCheckResult:
         current, trace = queue.popleft()
         states_explored += 1
         transitions = _next_transitions(current, disabled_guard)
-        # Mirrors TLA+ PendingWalOnlineApplyEnabled: (hubOnline /\ walPending) => ENABLED WalApply
-        if (
-            current.hub_online
-            and current.wal_pending
-            and not any(
-                nxt.hub_online and not nxt.wal_pending and nxt.applied_log == current.durable_log
-                for _lbl, nxt in transitions
-            )
-        ):
-            return ModelCheckResult(
-                disabled_guard=disabled_guard,
-                verification_engine=VERIFICATION_ENGINE,
-                tlc_status=TLC_STATUS,
-                states_explored=states_explored,
-                transitions_explored=transitions_explored,
-                invariants_checked=INVARIANT_NAMES,
-                violated_invariant="NoLostOrDuplicateTransitionAcrossCrash",
-                counterexample=trace,
-            )
         for label, nxt in transitions:
             transitions_explored += 1
             violated = check_invariants(nxt, prev=current)
@@ -417,6 +399,27 @@ def run_model_check(disabled_guard: DisabledGuard = "none") -> ModelCheckResult:
             if nxt not in visited:
                 visited.add(nxt)
                 queue.append((nxt, (*trace, label)))
+
+        # Check the enabled action after diagnosing any corrupt successor.
+        if (
+            current.hub_online
+            and current.wal_pending
+            and (
+                "WalApplyStep",
+                replace(current, wal_pending=False, applied_log=current.durable_log),
+            )
+            not in transitions
+        ):
+            return ModelCheckResult(
+                disabled_guard=disabled_guard,
+                verification_engine=VERIFICATION_ENGINE,
+                tlc_status=TLC_STATUS,
+                states_explored=states_explored,
+                transitions_explored=transitions_explored,
+                invariants_checked=INVARIANT_NAMES,
+                violated_invariant="PendingWalOnlineApplyEnabled",
+                counterexample=trace,
+            )
 
     return ModelCheckResult(
         disabled_guard=disabled_guard,
