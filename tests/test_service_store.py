@@ -462,3 +462,89 @@ def test_restart_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
             volume.restart(malformed, expected_sha256=hashlib.sha256(malformed).hexdigest()),
         ):
             pytest.fail("invalid restart bytes accepted")
+
+
+def test_replay_after_disconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Persist only confirmed progress across retries and recheck the session on every reply."""
+    import hashlib
+
+    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.service_store import capture_restart
+
+    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
+    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
+    volume = ServiceVolume(tmp_path, tmp_path, "non_root_persistent", True, True)
+    with closing(sqlite3.connect(tmp_path / "index.sqlite")) as index:
+        index.execute("CREATE TABLE items(id INTEGER)")
+    with volume.open(provision=True) as db:
+        first = _append(db, "first")
+        raw = capture_restart(db)
+        pin = hashlib.sha256(raw).hexdigest()
+        second = _append(db, "second")
+        third = _append(db, "third")
+    peer = delivery.SessionIdentity(delivery.Destination("hub", "reader"), "key", "operator")
+    seen: list[delivery.DeliveryAttempt] = []
+    mode = "disconnect"
+
+    def exchange(
+        attempt: delivery.DeliveryAttempt, wire: bytes
+    ) -> tuple[delivery.SessionIdentity, str, dict[str, object]]:
+        with closing(sqlite3.connect(tmp_path / "uwg.sqlite", timeout=0)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.rollback()
+        assert (
+            wire
+            == canonicalise_jcs(
+                {
+                    "type": "work.event_published",
+                    "uwgseq": attempt.mark.uwgseq,
+                    "event_sha256": attempt.mark.event_sha256,
+                }
+            ).encode()
+        )
+        assert hashlib.sha256(wire).hexdigest() == attempt.payload_sha256
+        seen.append(attempt)
+        if mode == "disconnect" and attempt.mark == second:
+            raise ConnectionError("lost reply")
+        if mode == "stale":
+            return peer, "new", seen[1].acknowledgement()
+        return peer, ("old" if mode == "wrong" else "new"), attempt.acknowledgement()
+
+    def replay(limit: int = 100, digest: str = pin) -> recovery.NotificationPlan:
+        return volume.replay_events(
+            raw,
+            expected_sha256=digest,
+            peer=peer,
+            session_nonce="new",
+            exchange=exchange,
+            timeout_ns=10**10,
+            limit=limit,
+            namespace="ABC",
+        )
+
+    with pytest.raises(ValueError, match="restart pin"):
+        replay(digest="0" * 64)
+    with pytest.raises(ValueError, match="notification limit"):
+        replay(101)
+    assert seen == []
+    with pytest.raises(ConnectionError, match="lost reply"):
+        replay()
+    assert [a.mark for a in seen] == [first, second]
+    mode = "stale"
+    with pytest.raises(ValueError, match="body"):
+        replay()
+    mode = "wrong"
+    with pytest.raises(ValueError, match="inactive"):
+        replay()
+    mode = "ok"
+    batch = replay(1)
+    assert batch.events == (second,) and batch.board_refresh is None
+    assert batch.history.pinned_through == 1 and batch.history.observed_through == 3
+    assert len({a.attempt_id for a in seen}) == len(seen) == 5
+    last = replay()
+    assert last.events == (third,) and last.board_refresh == third
+    assert replay().events == () and len(seen) == 6
+    with volume.restart(raw, expected_sha256=pin) as db:
+        assert delivery.capture_positions(db) == (
+            delivery.Position(peer.destination, "work.event_published", third),
+        )

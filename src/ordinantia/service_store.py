@@ -19,7 +19,7 @@ import json
 import re
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -243,12 +243,67 @@ class ServiceVolume:
     ) -> AbstractContextManager[sqlite3.Connection]:
         """Verify the externally pinned snapshot before opening an existing journal."""
         head, positions = _decode_restart(raw, expected_sha256)
+        return self._resume(head, positions)
+
+    def _resume(
+        self, head: recovery.Checkpoint, positions: tuple[delivery.Position, ...]
+    ) -> AbstractContextManager[sqlite3.Connection]:
         return self.open(
             checkpoints=(head,),
             expected_manifest_sha256=recovery.manifest_digest((head,)),
             positions=positions,
             expected_positions_sha256=delivery.position_digest(positions),
         )
+
+    def replay_events(
+        self,
+        raw: bytes,
+        *,
+        expected_sha256: str,
+        peer: delivery.SessionIdentity,
+        session_nonce: str,
+        exchange: Callable[
+            [delivery.DeliveryAttempt, bytes],
+            tuple[delivery.SessionIdentity, str, dict[str, object]],
+        ],
+        timeout_ns: int,
+        namespace: str,
+        limit: int = 100,
+    ) -> recovery.NotificationPlan:
+        """Rehearse one bounded catch-up batch on a trusted transport connection.
+
+        The host must enforce an I/O timeout and return independently verified
+        connection identity, nonce and acknowledgement body. Only references go
+        on the wire. A failure preserves earlier commits and ends this batch.
+        The returned board target still requires separate BoardChannel admission.
+        """
+        head, positions = _decode_restart(raw, expected_sha256)
+        with self._resume(head, positions) as db:
+            plan = delivery.pending(
+                db,
+                (head,),
+                destination=peer.destination,
+                namespace=namespace,
+                expected_manifest_sha256=recovery.manifest_digest((head,)),
+                limit=limit,
+            )
+            session = delivery.DeliverySession(peer, session_nonce)
+            topic: delivery.Topic = "work.event_published"
+            try:
+                for mark in plan.events:
+                    payload: dict[str, object] = {
+                        "type": topic,
+                        "uwgseq": mark.uwgseq,
+                        "event_sha256": mark.event_sha256,
+                    }
+                    attempt = session.begin(topic, mark, payload, timeout_ns=timeout_ns)
+                    identity, nonce, body = exchange(attempt, canonicalise_jcs(payload).encode())
+                    session.acknowledge(
+                        db, topic, verified_session=identity, verified_nonce=nonce, body=body
+                    )
+            finally:
+                session.close()
+            return plan
 
     def measure(self, db: sqlite3.Connection, *, critical_bytes: int) -> storage.Capacity:
         """Recheck placement for the host's storage monitor on the same journal."""
