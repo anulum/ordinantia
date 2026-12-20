@@ -101,6 +101,8 @@ def test_signed_publication(tmp_path: Path) -> None:
     source = build(parent, child)
     proof = sign(source)
     assert source.read(proof, key) == {"ABC-1": parent, "DEF-1": child}
+    reversed_source = replace(source, namespaces=dict(reversed(list(source.namespaces.items()))))
+    assert reversed_source.read(proof, key) == {"ABC-1": parent, "DEF-1": child}
     for wrong in (sign(source, "other"), sign(replace(source, hub="other"))):
         with pytest.raises(PermissionError, match="signature scope"):
             source.read(wrong, key)

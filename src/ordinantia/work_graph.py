@@ -152,9 +152,8 @@ class Snapshot:
         if not graph or jcs_sha256(graph) != self.graph_sha256:
             raise PermissionError("incomplete graph snapshot")
         deps = snapshot_dependencies(list(graph.values()))
-        if deps.keys() != graph.keys() or any(
-            not targets.issubset(graph) for targets in deps.values()
-        ):
+        known = graph.keys()
+        if deps.keys() != known or any(not targets <= known for targets in deps.values()):
             raise PermissionError("unresolved graph dependency")
         TopologicalSorter(deps).prepare()
         self.check_heads()

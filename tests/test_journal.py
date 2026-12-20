@@ -857,6 +857,7 @@ def test_committed_top_board() -> None:
         mark = Watermark(seq, digest)
         admitted = frozenset(f"ABC-{n}" for n in range(1, 103))
         ranks = rank_candidates(items, mark, definition_pins=pins, admitted=admitted)
+        assert rank_candidates(items[::-1], mark, definition_pins=pins, admitted=admitted) == ranks
         score = explain_priority("ABC-99", items)
         assert ranks["ABC-99"].wsjf_score == score["wsjf_score"]
         assert ranks["ABC-99"].inherited_band == "P0"
@@ -907,10 +908,11 @@ def test_scheduler_snapshot_refusals() -> None:
     with pytest.raises(ValueError, match="ineligible"):
         rank_candidates([row, consumer], mark, definition_pins=pins, admitted=frozenset({"DEF-1"}))
     for kind in ("blocks", "depends_on"):
-        consumer["edges"] = [{"kind": kind, "target": "ZZ-1"}]
-        pins["DEF-1"] = jcs_sha256(consumer)
-        with pytest.raises(ValueError, match="unresolved"):
-            rank_candidates([row, consumer], mark, definition_pins=pins, admitted=ids)
+        for targets in (("ZZ-1",), ("ABC-1", "ZZ-1")):
+            consumer["edges"] = [{"kind": kind, "target": target} for target in targets]
+            pins["DEF-1"] = jcs_sha256(consumer)
+            with pytest.raises(ValueError, match="unresolved"):
+                rank_candidates([row, consumer], mark, definition_pins=pins, admitted=ids)
 
 
 def test_board_admission_lifetime() -> None:

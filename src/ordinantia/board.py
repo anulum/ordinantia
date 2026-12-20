@@ -62,7 +62,9 @@ def rank_candidates(
         if digest != definition_pins[uid] or row.get("definition_sha256", digest) != digest:
             raise ValueError("changed scheduler definition")
     graph = dependency_graph(items)
-    if graph.keys() != by_id.keys() or any(not deps.issubset(by_id) for deps in graph.values()):
+    # A keys view probes the mapping directly, independent of target position.
+    known = by_id.keys()
+    if graph.keys() != known or any(not deps <= known for deps in graph.values()):
         raise ValueError("unresolved scheduler dependency")
     scores = explain_priorities(admitted, items)
     ranks = {}
