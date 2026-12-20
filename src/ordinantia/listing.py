@@ -14,6 +14,7 @@ reader and connection and supplies complete, validated work definitions.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import secrets
@@ -301,6 +302,7 @@ class ReaderPool:
         self._pins = dict(pins)
         self._versions = (generation, _version(index))
         self._readers: dict[int, _Listing] = {}
+        self._withdrawn = False
         _head(db, mark)
         self._ranked = {
             r.item_id: r for r in _rows(db, self._pins, frozenset(self._pins), deepcopy(items))
@@ -358,6 +360,7 @@ class ReaderPool:
         current: Callable[[SeatBinding], ReadGrant | None],
     ) -> Iterator[None]:
         """Attach all seats atomically and retire only this group's private ranges."""
+        self._require_live()
         staged: dict[int, _Listing] = {}
         with transaction(self._index):
             for binding in bindings:
@@ -372,7 +375,8 @@ class ReaderPool:
         try:
             yield
         finally:
-            self._retire(tuple(staged))
+            if not self._withdrawn:
+                self._retire(tuple(staged))
 
     @contextmanager
     def attach(
@@ -381,6 +385,10 @@ class ReaderPool:
         """Install a private range for one exact connection. Never share its cursors."""
         with self.attach_group((binding,), current=current):
             yield
+
+    def _require_live(self) -> None:
+        if self._withdrawn:
+            raise PermissionError("withdrawn reader pool")
 
     def page(
         self,
@@ -391,6 +399,7 @@ class ReaderPool:
         recheck: Callable[[], None],
     ) -> Page:
         """Resolve an authenticated seat after service admission on the same journal."""
+        self._require_live()
         reader = self._readers.get(id(binding))
         if reader is None or _main_path(db) != _main_path(self._db):
             raise PermissionError("unbound listing reader")
@@ -421,18 +430,26 @@ def rebuild_pool(
     mark: Watermark,
     definition_pins: Mapping[str, str],
     items: list[dict[str, object]],
+    check_same_thread: bool = True,
 ) -> Iterator[ReaderPool]:
     """Verify one shared snapshot and score it once before attaching readers."""
     with (
-        volume.reader_snapshot(raw, expected_sha256=expected_sha256) as (db, generation),
+        volume.reader_snapshot(
+            raw, expected_sha256=expected_sha256, check_same_thread=check_same_thread
+        ) as (db, generation),
         closing(
-            sqlite3.connect((volume.directory / "index.sqlite").as_uri() + "?mode=rw", uri=True)
+            sqlite3.connect(
+                (volume.directory / "index.sqlite").as_uri() + "?mode=rw",
+                uri=True,
+                check_same_thread=check_same_thread,
+            )
         ) as index,
     ):
         pool = ReaderPool(db, index, mark, definition_pins, items, generation=generation)
         try:
             yield pool
         finally:
+            pool._withdrawn = True
             pool._retire(tuple(pool._readers))
 
 
@@ -443,6 +460,7 @@ class ReaderHost:
         self._volume = volume
         self._pool: ReaderPool | None = None
         self._active = ExitStack()
+        self._check_same_thread = True
 
     def __call__(self) -> ReaderPool | None:
         """Resolve the service's current generation without performing any rebuild."""
@@ -475,6 +493,7 @@ class ReaderHost:
                     mark=mark,
                     definition_pins=definition_pins,
                     items=items,
+                    check_same_thread=self._check_same_thread,
                 )
             )
             pending.enter_context(pool.attach_group(bindings, current=current))
@@ -494,16 +513,68 @@ class ReaderUpdate:
     bindings: tuple[SeatBinding, ...]
 
 
+async def _offload(operation: Callable[[], None]) -> None:
+    """Drain the owner before cancellation can release or reuse its connections."""
+    future = asyncio.get_running_loop().run_in_executor(None, operation)
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancelled = True
+    future.result()
+    if cancelled:
+        raise asyncio.CancelledError
+
+
 class ReaderFeed:
     """Follow one trusted host stream on the service loop. Never consume RPC bodies."""
 
     def __init__(self, volume: ServiceVolume) -> None:
         self._host = ReaderHost(volume)
+        self._host._check_same_thread = False
+        self._published: ReaderPool | None = None
         self._running = False
 
     def __call__(self) -> ReaderPool | None:
-        """Return the active pool for the registered service."""
-        return self._host()
+        """Return only a fully revalidated generation owned by the service loop."""
+        return self._published
+
+    async def _withdraw(self) -> None:
+        self._published = None
+        pool = self._host()
+        if pool is not None:
+            pool._withdrawn = True
+            await _offload(self._host.close)
+
+    async def _prepare(
+        self, update: ReaderUpdate, current: Callable[[SeatBinding], ReadGrant | None]
+    ) -> None:
+        captured: dict[int, ReadGrant | None] | None = {
+            id(binding): current(binding) for binding in update.bindings
+        }
+
+        def resolve(binding: SeatBinding) -> ReadGrant | None:
+            return current(binding) if captured is None else captured[id(binding)]
+
+        def build() -> None:
+            self._host.refresh(
+                update.raw,
+                expected_sha256=update.expected_sha256,
+                mark=update.mark,
+                definition_pins=update.definition_pins,
+                items=update.items,
+                bindings=update.bindings,
+                current=resolve,
+            )
+
+        await _offload(build)
+        captured = None
+        pool = cast(ReaderPool, self._host())
+        for reader in pool._readers.values():
+            reader._check()
+        pool._check()
+        self._published = pool
 
     async def follow(
         self,
@@ -516,19 +587,12 @@ class ReaderFeed:
             raise RuntimeError("reader feed already running")
         self._running = True
         try:
-            with closing(self._host):
-                async for update in updates:
-                    if update is None:
-                        self._host.close()
-                        continue
-                    self._host.refresh(
-                        update.raw,
-                        expected_sha256=update.expected_sha256,
-                        mark=update.mark,
-                        definition_pins=update.definition_pins,
-                        items=update.items,
-                        bindings=update.bindings,
-                        current=current,
-                    )
+            async for update in updates:
+                await self._withdraw()
+                if update is not None:
+                    await self._prepare(update, current)
         finally:
-            self._running = False
+            try:
+                await self._withdraw()
+            finally:
+                self._running = False

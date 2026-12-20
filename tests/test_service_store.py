@@ -1363,7 +1363,12 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
             ReaderPool(db, index, first, pins, [item])
         grant = ReadGrant("ABC", first, pins, frozenset(pins), monotonic_ns() + 60_000_000_000)
 
+        owner = asyncio.get_running_loop()
+        captured = asyncio.Event()
+
         def current(seat: SeatBinding) -> ReadGrant | None:
+            assert asyncio.get_running_loop() is owner
+            captured.set()
             return grant if seat is binding else None
 
         async def once(value: ReaderUpdate) -> AsyncIterator[ReaderUpdate]:
@@ -1396,8 +1401,35 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
         latest = update(second)
         with pytest.raises(ValueError, match="stale listing watermark"):
             await feed.follow(once(replace(latest, mark=first)), current=current)
-        await feed.follow(once(latest), current=current)
+        # A WAL reader may audit committed data while another connection
+        # holds the unused writer reservation.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            await feed.follow(once(latest), current=current)
         assert feed() is None
+        with closing(sqlite3.connect(service_path / "index.sqlite")) as blocker:
+            for cancel in (False, True):
+                captured.clear()
+                blocker.execute("BEGIN IMMEDIATE")
+                building = asyncio.create_task(feed.follow(once(latest), current=current))
+                await asyncio.wait_for(captured.wait(), 5)
+                assert not building.done() and feed() is None
+                if cancel:
+                    building.cancel()
+                    await asyncio.sleep(0)
+                    assert not building.done()
+                    building.cancel()
+                else:
+                    grant = replace(grant)
+                blocker.rollback()
+                if cancel:
+                    with pytest.raises(asyncio.CancelledError):
+                        await building
+                else:
+                    with pytest.raises(ValueError, match="inactive listing grant"):
+                        await building
+                assert feed() is None
+                assert blocker.execute("SELECT count(*) FROM uwg_items_index").fetchone() == (0,)
         started = asyncio.Event()
 
         async def idle() -> AsyncIterator[ReaderUpdate]:
@@ -1407,11 +1439,15 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
 
         task = asyncio.create_task(feed.follow(idle(), current=current))
         await asyncio.wait_for(started.wait(), 5)
-        assert feed() is not None
+        pool = feed()
+        assert pool is not None
+        assert pool.page(db, binding, "ABC", {}, lambda: None).items[0].item_id == "ABC-1"
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert feed() is None
+        with pytest.raises(PermissionError, match="withdrawn reader pool"):
+            pool.page(db, binding, "ABC", {}, lambda: None)
 
     with volume.open(provision=True) as db:
         with db:
@@ -1421,3 +1457,74 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
                 (pins["ABC-1"],),
             )
         asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("route", ["constructor", "pool", "index"])
+def test_reader_generation_handoff(service_path: Path, route: str) -> None:
+    """A different writer commits a receipt after startup but before projection."""
+    import hashlib
+    from contextlib import contextmanager
+    from time import monotonic_ns
+
+    from ordinantia.jcs import jcs_sha256
+    from ordinantia.listing import ReaderPool, ReadGrant, rebuild_index, rebuild_pool
+    from ordinantia.service_store import capture_restart
+
+    dest = delivery.Destination("hub", "receiver")
+
+    class AcknowledgingVolume(ServiceVolume):
+        """Perform the real startup and advance delivery before handing off its result."""
+
+        @contextmanager
+        def reader_snapshot(
+            self, raw: bytes, *, expected_sha256: str, check_same_thread: bool = True
+        ) -> Iterator[tuple[sqlite3.Connection, int]]:
+            with super().reader_snapshot(
+                raw, expected_sha256=expected_sha256, check_same_thread=check_same_thread
+            ) as snapshot:
+                assert delivery.record_ack(
+                    writer, "work.event_published", mark, destination=dest, authenticated=dest
+                )
+                yield snapshot
+
+    volume = AcknowledgingVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    item: dict[str, object] = {"id": "ABC-1"}
+    pins = {"ABC-1": jcs_sha256(item)}
+    with volume.open(provision=True) as writer:
+        with writer:
+            writer.execute(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES ('ABC-1','ABC','ready',?)",
+                (pins["ABC-1"],),
+            )
+        mark = _append(writer, "one")
+        raw = capture_restart(writer)
+        pin = hashlib.sha256(raw).hexdigest()
+        if route == "constructor":
+            with (
+                volume.reader_snapshot(raw, expected_sha256=pin) as (db, generation),
+                closing(sqlite3.connect(index)) as companion,
+                pytest.raises(ValueError, match="stale reader pool"),
+            ):
+                ReaderPool(db, companion, mark, pins, [item], generation=generation)
+        elif route == "pool":
+            with (
+                pytest.raises(ValueError, match="stale reader pool"),
+                rebuild_pool(
+                    volume, raw, expected_sha256=pin, mark=mark, definition_pins=pins, items=[item]
+                ),
+            ):
+                pytest.fail("pool accepted superseded delivery state")
+        else:
+            grant = ReadGrant("ABC", mark, pins, frozenset(pins), monotonic_ns() + 60_000_000_000)
+            with (
+                pytest.raises(ValueError, match="listing snapshot changed"),
+                rebuild_index(
+                    volume, raw, expected_sha256=pin, items=[item], current=lambda: grant
+                ),
+            ):
+                pytest.fail("index accepted superseded delivery state")
+        assert len(delivery.capture_positions(writer)) == 1
+        assert len(list(journal.verified_digests(writer))) == 1

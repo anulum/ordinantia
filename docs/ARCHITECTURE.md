@@ -188,7 +188,25 @@ records its SQLite data version inside that same startup transaction.
 A later external commit invalidates the view even during index creation.
 These checks still require independent host approval of definitions,
 permissions and the event watermark. The offline bundle grants no live
-authority. Refresh remains synchronous on the service loop.
+authority.
+
+Use the feed for an asynchronous service. It withdraws the current pool
+before starting a replacement. It captures the exact grant objects on
+the service loop, builds the projection in the default thread executor
+and checks grant identity, expiry and both database versions on the loop
+before publication. The resolver returns no pool during refresh. Keep
+the live grant resolver current independently of stream delivery. Revoke
+a grant immediately on trust loss, even while a notification is queued.
+
+The feed requires SQLite with threading support. Only the feed opts into
+connection transfer between threads. A worker exclusively owns both
+connections during preparation. The service loop owns them after handoff.
+Withdrawal disables retained pool references before the cleanup worker
+takes ownership. Cancellation waits for outstanding operations to finish
+and cleanup to run. Keep the executor available until shutdown completes.
+Direct ReaderHost refresh stays synchronous. Reader checkpoints use a
+deferred WAL read transaction to avoid reserving the service writer
+during verification. The service journal still serializes mutations.
 
 The host stages all initial seat ranges in a single transaction on the
 private index. Other connections cannot see a partial generation. A failed

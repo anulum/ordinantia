@@ -152,6 +152,18 @@ def open_journal(
 
 
 @contextmanager
+def _startup_transaction(db: sqlite3.Connection, *, reader: bool) -> Iterator[None]:
+    """Keep a WAL snapshot for readers and reserve the writer for other startup checks."""
+    if reader:
+        with db:
+            db.execute("BEGIN")
+            yield
+    else:
+        with leases.transaction(db):
+            yield
+
+
+@contextmanager
 def _checked_connection[T](
     path: Path,
     provision: bool,
@@ -160,20 +172,21 @@ def _checked_connection[T](
     expected_positions_sha256: str | None,
     *,
     exact_positions: bool = False,
+    check_same_thread: bool = True,
 ) -> Iterator[tuple[sqlite3.Connection, T]]:
     """Release the startup lock only after history and receipts agree on one snapshot."""
     uri = path.absolute().as_uri() + ("?mode=rwc" if provision else "?mode=rw")
     with closing(sqlite3.connect(":memory:")) as reference:
         reference.executescript(_SCHEMA)
         expected = _definitions(reference)
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    with closing(sqlite3.connect(uri, uri=True, check_same_thread=check_same_thread)) as db:
         leases.configure(db)
         if provision:
             # Changing journal mode requires autocommit. Check emptiness before
             # changing the file and again under the writer lock before any DDL.
             _require_empty(db)
             db.execute("PRAGMA journal_mode=WAL").fetchone()
-        with leases.transaction(db):
+        with _startup_transaction(db, reader=exact_positions):
             if db.execute("PRAGMA journal_mode").fetchone() != ("wal",):
                 raise ValueError("service journal requires WAL mode")
             if provision:
@@ -280,7 +293,7 @@ class ServiceVolume:
 
     @contextmanager
     def reader_snapshot(
-        self, raw: bytes, *, expected_sha256: str
+        self, raw: bytes, *, expected_sha256: str, check_same_thread: bool = True
     ) -> Iterator[tuple[sqlite3.Connection, int]]:
         """Pin the exact history, receipts and connection generation for a task view."""
         head, positions = _decode_restart(raw, expected_sha256)
@@ -292,7 +305,13 @@ class ServiceVolume:
             return int(db.execute("PRAGMA data_version").fetchone()[0])
 
         with _checked_connection(
-            self.directory / "uwg.sqlite", False, verify, positions, None, exact_positions=True
+            self.directory / "uwg.sqlite",
+            False,
+            verify,
+            positions,
+            None,
+            exact_positions=True,
+            check_same_thread=check_same_thread,
         ) as pair:
             yield pair
 
