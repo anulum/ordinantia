@@ -22,7 +22,7 @@ from ordinantia import witness
 from ordinantia import witness_outbox as outbox
 from ordinantia.witness_range import Reservation
 from tests.test_witness import PIN, pair
-from tests.test_witness_range import Issuer
+from tests.test_witness_range import LEDGER, Issuer
 
 
 def _reserve(
@@ -42,7 +42,7 @@ def _signed(record: Reservation) -> tuple[Issuer, outbox.Registration]:
 def test_durable_owner(tmp_path: Path) -> None:
     """Reopen after each commit and reject a replacement writer and wrong receipt."""
     path = tmp_path / "retry.db"
-    writer = outbox.Writer(lambda _: True)
+    writer = outbox.Writer(lambda _: True, ledger_id=LEDGER)
     with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(path)) as log:
         first, second = pair(db)
         log.executescript(witness.RETRY_SCHEMA)
@@ -63,6 +63,8 @@ def test_durable_owner(tmp_path: Path) -> None:
         issuer, receipt = _signed(restored)
         altered = replace(receipt, head=replace(receipt.head, ledger_id="c" * 64))
         with pytest.raises(ValueError, match="pin"):
+            altered.verify(record, issuer)
+        with pytest.raises(ValueError, match="unexpected witness ledger"):
             outbox.acknowledge(log, writer, record, altered, issuer)
         with pytest.raises(ValueError, match="unexpected witness ledger"):
             receipt.verify(record, issuer, ledger_id="c" * 64)
@@ -71,7 +73,9 @@ def test_durable_owner(tmp_path: Path) -> None:
         with pytest.raises(PermissionError, match="signature"):
             outbox.acknowledge(log, writer, record, receipt, Issuer(restored))
         with pytest.raises(witness.PendingAttempt, match="dispatcher"):
-            outbox.acknowledge(log, outbox.Writer(lambda _: True), record, receipt, issuer)
+            outbox.acknowledge(
+                log, outbox.Writer(lambda _: True, ledger_id=LEDGER), record, receipt, issuer
+            )
         with pytest.raises(witness.PendingAttempt, match="dispatcher"):
             outbox.claim(
                 log, writer, record, receipt, issuer, consume=lambda *_: pytest.fail("early claim")
@@ -89,7 +93,7 @@ def test_durable_owner(tmp_path: Path) -> None:
             called.append(r.reservation_id)
             return True
 
-        with pytest.raises(ValueError, match="pin"):
+        with pytest.raises(ValueError, match="unexpected witness ledger"):
             outbox.claim(log, writer, record, altered, issuer, consume=consume)
         assert not called
         result = outbox.claim(log, writer, record, receipt, issuer, consume=consume)
@@ -119,7 +123,7 @@ def test_lost_claim(tmp_path: Path) -> None:
         log.executescript(witness.RETRY_SCHEMA)
         outbox.provision(log)
         active = True
-        writer = outbox.Writer(lambda _: active)
+        writer = outbox.Writer(lambda _: active, ledger_id=LEDGER)
         record = _reserve(log, writer, first)
         issuer, receipt = _signed(record)
         outbox.acknowledge(log, writer, record, receipt, issuer)
@@ -161,7 +165,7 @@ def test_reservation_integrity() -> None:
     """Reject incomplete guards, stale evidence and changed bindings without backfill."""
     with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(":memory:")) as log:
         first, second = pair(db)
-        writer = outbox.Writer(lambda _: True)
+        writer = outbox.Writer(lambda _: True, ledger_id=LEDGER)
         log.executescript(witness.RETRY_SCHEMA)
         with pytest.raises(witness.PendingAttempt, match="guards"):
             _reserve(log, writer, first)
@@ -193,3 +197,59 @@ def test_reservation_integrity() -> None:
         retry = _reserve(log, writer, first, 61)
         assert retry.attempt == 2
         assert outbox.recover(log, first) == retry
+
+
+@pytest.mark.parametrize("bad_id", ["", "0" * 63, "a" * 65, "A" * 64, "z" * 64])
+def test_writer_identity(bad_id: str) -> None:
+    """Reject malformed host configuration before a writer can reserve work."""
+    with closing(sqlite3.connect(":memory:")) as log:
+        draft, _ = pair(log)
+        with pytest.raises(ValueError, match="invalid witness digest"):
+            _reserve(log, outbox.Writer(lambda _: True, ledger_id=bad_id), draft)
+
+
+def test_shared_signer() -> None:
+    """Two commissioned ledgers with one trusted signer cannot exchange receipts."""
+    from ordinantia.witness_ledger import commission
+    from tests.test_witness_ledger import _ledger
+
+    with (
+        closing(sqlite3.connect(":memory:")) as log,
+        closing(sqlite3.connect(":memory:")) as intended,
+        closing(sqlite3.connect(":memory:")) as foreign,
+    ):
+        draft, _ = pair(log)
+        log.executescript(witness.RETRY_SCHEMA)
+        outbox.provision(log)
+        writer = outbox.Writer(lambda _: True, ledger_id=LEDGER)
+        unbound = outbox.Writer(lambda _: True)
+        before = tuple(log.iterdump())
+        with pytest.raises(PermissionError, match="missing witness ledger pin"):
+            _reserve(log, unbound, draft)
+        assert tuple(log.iterdump()) == before
+        record = _reserve(log, writer, draft)
+        issuer = Issuer(record)
+        other_id = "ab" * 32
+        commission(intended, LEDGER)
+        commission(foreign, other_id)
+        authority = _ledger(intended, issuer)
+        other = replace(_ledger(foreign, issuer), ledger_id=other_id)
+        valid = authority.register(record)
+        wrong = other.register(record)
+        wrong.verify(record, issuer)
+        before = tuple(log.iterdump())
+        with pytest.raises(PermissionError, match="missing witness ledger pin"):
+            outbox.acknowledge(log, unbound, record, wrong, issuer)
+        with pytest.raises(PermissionError, match="missing witness ledger pin"):
+            outbox.claim(log, unbound, record, wrong, issuer, consume=other.consume)
+        with pytest.raises(ValueError, match="unexpected witness ledger"):
+            outbox.acknowledge(log, writer, record, wrong, issuer)
+        assert tuple(log.iterdump()) == before
+        outbox.acknowledge(log, writer, record, valid, issuer)
+        before = tuple(log.iterdump())
+        with pytest.raises(ValueError, match="unexpected witness ledger"):
+            outbox.claim(log, writer, record, wrong, issuer, consume=other.consume)
+        assert tuple(log.iterdump()) == before
+        assert other.consume(record, wrong.sha256)
+        meta = outbox.claim(log, writer, record, valid, issuer, consume=authority.consume)
+        assert authority.accept(record, meta)

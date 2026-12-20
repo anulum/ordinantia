@@ -122,7 +122,10 @@ class Resolver:
     def _check(self, record: Reservation) -> None:
         if type(self.generation) is not int or record.generation != self.generation:
             raise Hold("generation_mismatch")
-        _number(self.fence)
+        try:
+            _number(self.fence)
+        except ValueError as exc:
+            raise Hold("stale_fence") from exc
         if self.current(record, self.fence) is not True:
             raise Hold("stale_fence")
         self.ledger._check(record)

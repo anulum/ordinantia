@@ -694,9 +694,14 @@ Do not run setup during recovery or adopt a previous simulator database.
 Keep the retry log separate from the independent witness account.
 
 1. Hold the exclusive writer fence. Keep one private `Writer` instance
-   in memory. Set its `ledger_id` from the independently authenticated
-   witness snapshot. Omitting that pin permits offline comparison of
-   the signed chain only and does not establish host membership.
+   in memory. Construct it with `Writer(current, ledger_id=expected_id)`.
+   Obtain the required 64-character lowercase hexadecimal ID from the
+   independently authenticated witness snapshot before reserving work.
+   An unpinned writer refuses reserve, acknowledge and claim before any
+   database or external consumption. Invalid resolver fence counters
+   return `stale_fence` before the host callback runs.
+   A standalone `Registration.verify` call without the pin only checks
+   the signed chain. It cannot establish membership in the intended ledger.
    Its synchronous `current(record)` must verify current
    ownership, snapshot generation, policy, destination membership and
    budget from trusted local state. For retries require independent

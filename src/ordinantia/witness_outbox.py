@@ -27,7 +27,7 @@ from .witness import (
     _prepare,
     _write_one,
 )
-from .witness_range import Head, Reservation, WitnessRoster, _observe
+from .witness_range import Head, Reservation, WitnessRoster, _digest, _observe
 
 _TABLE = """CREATE TABLE witness_outbox (
     journal TEXT NOT NULL, epoch INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -47,6 +47,12 @@ class Writer:
     current: Callable[[Reservation], bool]
     ledger_id: str | None = None
     _nonce: bytes = field(default_factory=lambda: secrets.token_bytes(32), init=False, repr=False)
+
+    def _ledger(self) -> str:
+        if self.ledger_id is None:
+            raise PermissionError("missing witness ledger pin")
+        _digest(self.ledger_id)
+        return self.ledger_id
 
     def check(self, record: Reservation) -> None:
         """Require the exclusive writer and externally confirmed retry eligibility."""
@@ -141,6 +147,7 @@ def reserve(
     destinations_sha256: str,
 ) -> Reservation:
     """Atomically retain a new random ID, original frame, retry slot and writer commitment."""
+    writer._ledger()
     end = draft.boundary
     with transaction(log):
         attempt = _next(log, draft, tick)
@@ -227,7 +234,7 @@ def acknowledge(
     roster: WitnessRoster,
 ) -> None:
     """Persist an independently retained signed acknowledgement before any claim."""
-    registration.verify(record, roster, ledger_id=writer.ledger_id)
+    registration.verify(record, roster, ledger_id=writer._ledger())
     with transaction(log):
         if _read(log, record.draft) == (record, writer.digest, registration.raw, 0):
             writer.check(record)
@@ -256,7 +263,7 @@ def claim(
     The host's consume operation must durably compare and swap this reservation
     and registration digest. A lost reply or local commit failure leaves a hold.
     """
-    registration.verify(record, roster, ledger_id=writer.ledger_id)
+    registration.verify(record, roster, ledger_id=writer._ledger())
     with transaction(log):
         _require(log, writer, record, registration.raw, 0)
     if consume(record, registration.sha256) is not True:

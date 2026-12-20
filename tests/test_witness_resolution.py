@@ -119,7 +119,9 @@ def test_authority(case: Case) -> None:
         (replace(r, review=log), "missing_evidence"),
         (replace(r, ledger=replace(r.ledger, authorize=lambda _: False)), "untrusted_proof"),
         (replace(r, ledger=replace(r.ledger, ledger_id="3" * 64)), "stale_witness"),
-        (replace(r, fence=0), "stale_witness"),
+        (replace(r, fence=0), "stale_fence"),
+        (replace(r, fence=True), "stale_fence"),
+        (replace(r, fence=2**53), "stale_fence"),
     ):
         with pytest.raises(Hold, match=reason):
             alt.resolve(log, rec)
