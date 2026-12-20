@@ -722,3 +722,52 @@ original draft. Its result permits reconciliation only. Never persist,
 copy or reconstruct the writer capability. A missing guard, expired fence,
 lost response or failure after external consumption requires independent
 resolution. These operations do not infer delivery or clear a pending row.
+
+## Keep the witness ledger independent
+
+Use `ordinantia.witness_ledger` only under the independent witness account.
+The sender and resolver must not have access to its database or signing
+key. The offline API supplies storage and verification operations. It
+does not create accounts, establish a trusted channel or enable dispatch.
+
+Commission a dedicated empty durable SQLite database once with
+`commission(db, ledger_id)`. Generate the ID from 32 random bytes
+encoded as lowercase hex and pin it independently. Preserve the ledger
+and its current head together, outside the sender's restore domain.
+Never recommission on a read error. Use one connection per operation
+owner with durable commits and no enclosing transaction.
+
+Construct `WitnessLedger` with that connection, the commissioned ID,
+the current witness-only RIGOR roster and two trusted callbacks.
+
+* `authorize(record)` checks the authenticated caller, exact binding,
+  current authority and policy under a host-held fence. It runs locally
+  and synchronously. Receipt metadata is public and proves no caller
+  identity. Only an authenticated dispatcher may submit a delivery.
+* `sign(schema, statement)` receives canonical statement bytes after
+  the entry has committed. Return a complete canonical registration or
+  delivery envelope signed using the RIGOR v1 domain and digest framing.
+  The key stays outside this module. The ledger verifies the result
+  before retaining it. Never expose unsigned pending entries as receipts.
+
+Additional attempts are disabled unless the independent host supplies
+`retry_confirmed(previous_binding_bytes, next_record)`. Return true only
+for conclusive evidence that the preceding attempt did not deliver and
+that the next slot remains authorized. Missing replies and elapsed time
+alone never establish this.
+
+Call `register` for the exact reserved record. Use `consume` as the
+independent single-use operation during the sender claim. Only after
+that local claim commits may the authenticated sender present the
+unchanged record and handoff metadata to `accept`. If the signer stops
+after the ledger append, repeating the same operation completes the
+original entry. Already retained receipts replay byte for byte. A
+repeated consumption request always fails.
+
+Use `with ledger.read(record, floor) as proof` with the independently
+retained resolution floor. The witness serializes updates during this
+scope. Check `proof.snapshot.check()` immediately before the local
+decision commits, inside the scope. Never reuse the snapshot afterwards.
+Bound the range to local resources. The returned proof neither advances
+the floor nor clears the sender's hold. Whole-host rollback still
+requires an independently protected recovery anchor.
