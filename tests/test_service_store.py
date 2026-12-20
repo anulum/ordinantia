@@ -1796,7 +1796,9 @@ def test_offline_index_operator(service_path: Path) -> None:
     import hashlib
     import io
     import json
+    from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
+    from time import monotonic, sleep
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
@@ -1806,7 +1808,7 @@ def test_offline_index_operator(service_path: Path) -> None:
     from ordinantia.jcs import canonicalise_jcs, jcs_sha256
     from ordinantia.service_store import capture_restart
     from ordinantia.work_graph import DOMAIN, Snapshot
-    from tests.test_work_graph import definition, publish
+    from tests.test_work_graph import definition, git, publish
 
     ed = Ed25519PrivateKey.generate()
     pq = MLDSA65PrivateKey.generate()
@@ -1852,8 +1854,12 @@ def test_offline_index_operator(service_path: Path) -> None:
         allow_derived_priority=True,
     )
 
-    def invoke(*, ok: bool = False, wrong: bool = False, **changes: object) -> None:
+    def invoke(
+        *, ok: bool = False, wrong: bool = False, pretty: bool = False, **changes: object
+    ) -> None:
         data = canonicalise_jcs({**body, **changes}).encode()
+        if pretty:
+            data = json.dumps(json.loads(data), indent=2).encode()
         manifest.write_bytes(data)
         digest = "0" * 64 if wrong else hashlib.sha256(data).hexdigest()
         out = io.StringIO()
@@ -1880,6 +1886,19 @@ def test_offline_index_operator(service_path: Path) -> None:
             assert report["items"] == 1 and report["manifest_sha256"] == digest
 
     invoke(wrong=True)
+    invoke(pretty=True)
+    invoke(schema="ordinantia.index-recovery.offline.v0")
+    links = {
+        name: dict(repository=str(pin.repository), commit=pin.commit) for name, pin in heads.items()
+    }
+    approved = heads["ABC"]
+    alias = service_path / "alias"
+    alias.symlink_to(approved.repository, target_is_directory=True)
+    invoke(namespaces={**links, "ABC": {**links["ABC"], "repository": str(alias)}})
+    invoke(namespaces={**links, "ABC": {**links["ABC"], "extra": True}})
+    invoke(visible=["ABC-1", "ABC-1"])
+    invoke(allow_derived_priority="false")
+    assert not index.exists()
     invoke(extra=True)
     invoke(namespaces={})
     invoke(namespaces={"ABC": dict(repository=".", commit="a" * 40)})
@@ -1910,6 +1929,40 @@ def test_offline_index_operator(service_path: Path) -> None:
         invoke()
         assert companion.execute("SELECT count(*) FROM uwg_items_index").fetchone() == (2,)
         companion.execute("DROP TABLE foreign_table")
+
+    # Block the index writer until the real journal transaction has started.
+    repo = approved.repository
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    moved = git(repo, "commit-tree", tree, "-p", approved.commit, "-m", "concurrent edit")
+    with (
+        closing(sqlite3.connect(index)) as lock,
+        closing(sqlite3.connect(service_path / "uwg.sqlite", timeout=0)) as probe,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        query = "SELECT * FROM uwg_items_index ORDER BY filter_state"
+        prior = lock.execute(query).fetchall()
+        lock.execute("BEGIN IMMEDIATE")
+        worker = pool.submit(invoke)
+        try:
+            deadline = monotonic() + 15
+            while True:
+                assert not worker.done() and monotonic() < deadline
+                try:
+                    probe.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                    break
+                probe.rollback()
+                sleep(0.01)
+            git(repo, "update-ref", "HEAD", moved, approved.commit)
+        finally:
+            lock.rollback()
+        try:
+            worker.result(timeout=15)
+            assert lock.execute(query).fetchall() == prior
+        finally:
+            git(repo, "update-ref", "HEAD", approved.commit, moved)
+    invoke(ok=True)
 
     class ReceiptVolume(ServiceVolume):
         @contextmanager
