@@ -32,7 +32,7 @@ layers =
     seats | context
     delivery
     board
-    recovery
+    recovery | witness
     generators | validator | importers | crypto
     journal | records | obligations
     scanner

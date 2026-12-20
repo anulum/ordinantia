@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — unsigned witness rehearsal
+"""Exercise real journal boundaries and durable offline retry evidence."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ordinantia import journal, witness
+from ordinantia.jcs import jcs_sha256
+from tests.test_journal import NOW, REQ, claim, initialize
+
+PIN = "a" * 64
+START = witness.genesis("test", 1)
+
+
+def pair(db: sqlite3.Connection) -> tuple[witness.Draft, witness.Draft]:
+    """Build a real three-event journal with unequal intervals."""
+    initialize(db)
+    for i, item in enumerate(("ABC-1", "DEF-1", "ABC-2")):
+        journal.commit(
+            db, replace(REQ, key=f"req{i}", namespace=item[:3], subject=item), NOW, claim
+        )
+    one = witness.reconstruct(db, START, 1, PIN)
+    return one, witness.reconstruct(db, one.boundary, 3, PIN)
+
+
+def test_frames() -> None:
+    """Verify canonical frames and refuse substitutions and broken continuity."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        one, two = pair(db)
+        p = json.loads(two.frame)["payload"]
+        assert p["namespaces"] == ["ABC", "DEF"] and p["root"] != p["interval_root"]
+        assert p["previous_sha256"] == one.boundary.sha256
+        assert p["signature_status"] == "unsigned_pre_k2_dry_run"
+        assert jcs_sha256(p) == two.boundary.sha256
+        assert witness.verify_draft(db, one.boundary, 3, PIN, two.frame) == two.boundary
+        with pytest.raises(ValueError, match="frame mismatch"):
+            witness.verify_draft(db, one.boundary, 3, PIN, two.frame + b" ")
+        for prior, end, pin in (
+            (START, 4, PIN),
+            (START, True, PIN),
+            (START, 1, "bad"),
+            (replace(START, sha256=PIN), 1, PIN),
+            (replace(one.boundary, root=PIN), 3, PIN),
+            (replace(START, seq=True), 2, PIN),
+            (START, 0, PIN),
+        ):
+            with pytest.raises(ValueError):
+                witness.reconstruct(db, prior, end, pin)
+        db.execute("BEGIN")
+        with pytest.raises(ValueError, match="uncommitted"):
+            witness.reconstruct(db, START, 1, PIN)
+    for name, epoch in ((" ", 1), ("ok", True), ("ok", 0)):
+        with pytest.raises(ValueError, match="identity"):
+            witness.genesis(name, epoch)
+
+
+def test_reopen(tmp_path: Path) -> None:
+    """Replay older identical bytes without rewinding or allowing a split view."""
+    path = tmp_path / "retry.db"
+    with closing(sqlite3.connect(":memory:")) as db:
+        one, two = pair(db)
+        other = witness.reconstruct(db, START, 1, "b" * 64)
+    with closing(sqlite3.connect(path)) as log:
+        log.executescript(witness.RETRY_SCHEMA)
+        assert witness.rehearse_attempt(log, one, tick=0, available=False) == "UNAVAILABLE"
+    with closing(sqlite3.connect(path)) as log:
+        for tick, draft, result in (
+            (59, one, "RECORDED"),
+            (60, two, "RECORDED"),
+            (61, one, "REPLAY"),
+            (62, two, "REPLAY"),
+            (63, other, "SPLIT_VIEW"),
+            (64, two, "HELD"),
+        ):
+            assert witness.rehearse_attempt(log, draft, tick=tick, available=True) == result
+        assert log.execute("SELECT attempt FROM witness_attempts ORDER BY id").fetchall() == [
+            (1,),
+            (2,),
+            (1,),
+            (2,),
+            (1,),
+            (2,),
+            (1,),
+        ]
+        for bad in (-1, True):
+            with pytest.raises(ValueError):
+                witness.rehearse_attempt(log, one, tick=bad, available=False)
+        with pytest.raises(ValueError):
+            witness.rehearse_attempt(log, one, tick=1, available=json.loads("1"))
+        log.execute("BEGIN")
+        with pytest.raises(ValueError):
+            witness.rehearse_attempt(log, one, tick=1, available=True)
+
+
+def test_bounds() -> None:
+    """Hold on missing predecessors, pending work, clock regression and exhaustion."""
+    with closing(sqlite3.connect(":memory:")) as db:
+        one, two = pair(db)
+    for ticks, final, result in (
+        ([], two, "HELD"),
+        ([1], two, "HELD"),
+        ([2], one, "HELD"),
+        ([-59], one, "EXHAUSTED"),
+        ([-2, -1], one, "EXHAUSTED"),
+    ):
+        with closing(sqlite3.connect(":memory:")) as log:
+            log.executescript(witness.RETRY_SCHEMA)
+            for t in ticks:
+                assert (
+                    witness.rehearse_attempt(log, one, tick=t + 60, available=False)
+                    == "UNAVAILABLE"
+                )
+            assert witness.rehearse_attempt(log, final, tick=61, available=False) == result
+            assert witness.rehearse_attempt(log, one, tick=62, available=True) == "HELD"
