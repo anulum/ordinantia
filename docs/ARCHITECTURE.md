@@ -377,16 +377,28 @@ of URLs, proxies, redirects and handshake headers. Pass
 checks the TLS peer before calling `registration`. The ten-second opening
 budget includes the heartbeat and welcome.
 
+Pass the mandatory keyword `operator_public_key` to `CoreEndpoint` or
+`CoreConnector`. Use the 32 raw Ed25519 public bytes from an independently
+trusted host binding. Never take the pin from the registration callback.
+A rotation needs a new endpoint and grant. This changes the pre-release
+host constructor and leaves CLI and wire formats unchanged.
+
 Use Core's `identity_keys.sign_registration` for each fresh heartbeat
 from the service to `System`, including the online payload, public
 identity key, fresh registration nonce and increasing registration
-sequence. Supply any required host authentication only after pinning.
+sequence. Use a fresh 16 to 128 character base64url nonce without
+padding. The dedicated heartbeat permits only those fields, its signature
+and an optional string `token` when Core requires host authentication.
+Supply credentials only after TLS verification.
 Expect a protocol 7 welcome from `SynapseHub` to `self` for the configured
 hub with mandatory frame signatures and a 24-character base64url nonce.
 Then `build` constructs a fresh authenticated `WorkService`. Use
 `frame_signature.sign_session_frame` with the same key for
 `sign(frame, hub, nonce, seq)`. The connector checks the envelope and
-message binding. Core verifies the signature.
+message binding. It verifies the legacy v1 registration and the
+domain-separated v1 session signature against the same operator key
+before transmission. Core independently enforces trust, freshness,
+replay protection and permissions.
 
 If Core is still starting, a TCP connection refusal or a timeout while
 opening the socket consumes the next available retry. The ten-second

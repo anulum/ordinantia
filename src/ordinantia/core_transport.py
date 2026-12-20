@@ -21,7 +21,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from .conformance import release_object
+from .jcs import canonicalise_jcs
 from .journal import Document
 from .service import WorkService
 from .service_host import OperatorConnection, TransportLost
@@ -81,17 +85,54 @@ def _welcome(raw: str | bytes, hub: str) -> str:
     return nonce
 
 
-def _signature(proof: object, key_id: str) -> Document:
-    """Check the Core envelope before sending. The remote verifier checks the signature."""
+_COMMON = {"version", "key_id", "algorithm", "value"}
+_BOOTSTRAP = _COMMON | {"nonce", "sequence", "signed_at"}
+_SESSION = _COMMON | {"hub_id", "session_nonce", "seq"}
+_HEARTBEAT = {"type", "sender", "target", "payload", "identity_public_key", "signature"}
+
+
+def _signature(proof: object, key_id: str, fields: set[str]) -> Document:
     if (
         not isinstance(proof, dict)
-        or proof.get("algorithm") != "ed25519"
-        or proof.get("key_id") != key_id
-        or not isinstance(proof.get("value"), str)
-        or len(base64.b64decode(proof["value"], validate=True)) != 64
+        or proof.keys() != fields
+        or type(proof["version"]) is not int
+        or proof["version"] != 1
+        or proof["algorithm"] != "ed25519"
+        or proof["key_id"] != key_id
+        or not isinstance(proof["value"], str)
     ):
         raise PermissionError("invalid Core signature envelope")
     return proof
+
+
+def _verify(frame: Document, field_name: str, proof: Document, public_key: bytes) -> None:
+    unsigned = dict(proof)
+    encoded = str(unsigned.pop("value"))
+    payload = {**frame, field_name: unsigned}
+    if field_name == "signature":
+        data = json.dumps(
+            payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+    else:
+        data = b"synapse-channel:frame-signature:v1\x00" + canonicalise_jcs(payload).encode()
+    try:
+        signature = base64.b64decode(encoded, validate=True)
+        if base64.b64encode(signature).decode() != encoded:
+            raise ValueError("noncanonical signature")
+        Ed25519PublicKey.from_public_bytes(public_key).verify(signature, data)
+    except (InvalidSignature, ValueError) as exc:
+        raise PermissionError("unverified Core operator signature") from exc
+
+
+def _bootstrap(proof: Document) -> None:
+    if (
+        not isinstance(proof["nonce"], str)
+        or not re.fullmatch("[A-Za-z0-9_-]{16,128}", proof["nonce"])
+        or type(proof["sequence"]) is not int
+        or proof["sequence"] < 1
+        or type(proof["signed_at"]) not in (float, int)
+    ):
+        raise PermissionError("invalid Core registration proof")
 
 
 @contextmanager
@@ -158,6 +199,7 @@ class CoreEndpoint:
     closed: type[Exception]
     registration: Callable[[], Document]
     sign: Callable[[Document, str, str, int], Document]
+    operator_public_key: bytes = field(kw_only=True)
     lease: OperatorLease = field(default_factory=OperatorLease, kw_only=True)
 
 
@@ -191,16 +233,23 @@ class CoreConnector(CoreEndpoint):
 
     def _heartbeat(self) -> str:
         self.lease.require_current()
-        frame = self.registration()
+        wire = json.dumps(self.registration(), allow_nan=False)
+        frame = release_object(wire.encode())
         if (
-            frame.get("type") != "heartbeat"
+            frame.keys() - {"token"} != _HEARTBEAT
+            or ("token" in frame and not isinstance(frame["token"], str))
+            or frame["payload"] != "online"
+            or frame["identity_public_key"] != base64.b64encode(self.operator_public_key).decode()
+            or frame.get("type") != "heartbeat"
             or frame.get("sender") != self.sender
             or frame.get("target") != "System"
         ):
             raise PermissionError("invalid operator registration")
-        _signature(frame.get("signature"), self.key_id)
+        proof = _signature(frame["signature"], self.key_id, _BOOTSTRAP)
+        _bootstrap(proof)
+        _verify(frame, "signature", proof, self.operator_public_key)
         self.lease.require_current()
-        return json.dumps(frame, allow_nan=False)
+        return wire
 
     def _bind(self, socket: CoreSocket, nonce: str) -> OperatorConnection:
         seq = 0
@@ -217,8 +266,9 @@ class CoreConnector(CoreEndpoint):
             seq += 1
             message = {**frame, "sender": self.sender, "target": "System"}
             self.lease.require_current()
-            signed = self.sign(deepcopy(message), self.hub, nonce, seq)
-            proof = _signature(signed.get("frame_signature"), self.key_id)
+            wire = json.dumps(self.sign(deepcopy(message), self.hub, nonce, seq), allow_nan=False)
+            signed = release_object(wire.encode())
+            proof = _signature(signed.get("frame_signature"), self.key_id, _SESSION)
             if (
                 proof.get("hub_id") != self.hub
                 or proof.get("session_nonce") != nonce
@@ -230,9 +280,10 @@ class CoreConnector(CoreEndpoint):
                 )
             ):
                 raise PermissionError("misbound Core signature")
+            _verify(signed, "frame_signature", proof, self.operator_public_key)
             self.lease.require_current()
             with _wire(self.closed):
-                await socket.send(json.dumps(signed, allow_nan=False))
+                await socket.send(wire)
             self.lease.require_current()
 
         return OperatorConnection(self.hub, nonce, self.build(), receive, send, socket.close)

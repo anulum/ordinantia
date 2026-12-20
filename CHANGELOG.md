@@ -17,6 +17,13 @@ News fragments live in `changelog.d/`.
 
 ### Changed
 
+- The unreleased constructors `ordinantia.core_transport.CoreEndpoint.__init__`
+  and `ordinantia.core_transport.CoreConnector.__init__` now require
+  `operator_public_key=` with the 32 raw Ed25519 public bytes from the
+  host's trusted identity configuration. Keep the separate TLS certificate
+  pin. Use Core's v1 registration and session signers. Rotate the endpoint
+  and its grant together when changing keys.
+
 - In the unreleased Python API, pass an explicit `destination=Destination(hub, receiver)`
   to `ordinantia.delivery.pending` and `ordinantia.delivery.record_ack`. When recording
   an acknowledgement, also pass the route from verified transport evidence in

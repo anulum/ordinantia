@@ -85,6 +85,7 @@ class WorkHost:
                     peer.registration,
                     peer.sign,
                     lambda: self._service(monitor),
+                    operator_public_key=peer.operator_public_key,
                     lease=peer.lease,
                 )
                 try:

@@ -19,9 +19,11 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -154,23 +156,44 @@ def test_tls_operator(tmp_path: Path) -> None:
 
     signer = Ed25519PrivateKey.generate()
 
-    def proof(frame: Document) -> Document:
-        data = json.dumps(frame, sort_keys=True).encode()
-        return dict(
-            key_id="test", algorithm="ed25519", value=base64.b64encode(signer.sign(data)).decode()
-        )
+    public = signer.public_key().public_bytes_raw()
 
-    def registration() -> Document:
+    def registration(**extra: object) -> Document:
         nonlocal attempts
         attempts += 1
-        frame: Document = dict(type="heartbeat", sender="svc", target="System")
-        return {**frame, "signature": proof(frame)}
+        proof: Document = dict(
+            version=1,
+            key_id="test",
+            algorithm="ed25519",
+            sequence=attempts,
+            nonce=f"{attempts:024d}",
+            signed_at=42.5,
+        )
+        frame: Document = dict(
+            type="heartbeat",
+            sender="svc",
+            target="System",
+            payload="online",
+            identity_public_key=base64.b64encode(public).decode(),
+            signature=proof,
+        )
+        frame.update(extra)
+        data = json.dumps(frame, sort_keys=True, separators=(",", ":")).encode()
+        proof["value"] = base64.b64encode(signer.sign(data)).decode()
+        return frame
 
     def sign(frame: Document, hub: str, nonce: str, seq: int) -> Document:
-        return {
-            **frame,
-            "frame_signature": dict(hub_id=hub, session_nonce=nonce, seq=seq, **proof(frame)),
-        }
+        proof: Document = dict(
+            version=1, key_id="test", algorithm="ed25519", hub_id=hub, session_nonce=nonce, seq=seq
+        )
+        signed = {**frame, "frame_signature": proof}
+        data = json.dumps(
+            signed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        proof["value"] = base64.b64encode(
+            signer.sign(b"synapse-channel:frame-signature:v1\0" + data)
+        ).decode()
+        return signed
 
     async def exercise() -> None:
         nonlocal greeting, keep_open
@@ -220,12 +243,68 @@ def test_tls_operator(tmp_path: Path) -> None:
                 registration,
                 sign,
                 build,
+                operator_public_key=public,
             )
+
+            async def require_refusal(candidate: CoreConnector) -> None:
+                # Release an unexpectedly admitted socket before the TLS listener drains.
+                unexpected = await candidate()
+                await unexpected.close()
+                pytest.fail("unexpected Core operator admission")
+
             with pytest.raises(PermissionError, match="TLS"):
-                await replace(connect, certificate_sha256="0" * 64)()
+                await require_refusal(replace(connect, certificate_sha256="0" * 64))
             assert not attempts
             with pytest.raises(PermissionError, match="registration"):
-                await replace(connect, registration=lambda: {})()
+                await require_refusal(replace(connect, registration=lambda: {}))
+            with pytest.raises(PermissionError, match="registration"):
+                await require_refusal(replace(connect, operator_public_key=bytes(32)))
+            assert not sockets[-1].sent
+
+            damaged: Mapping[str, object]
+            defect: Mapping[str, object]
+            for damaged in (
+                {"unexpected": "extra"},
+                {"token": []},
+                {"payload": "other"},
+                {"identity_public_key": base64.b64encode(bytes(32)).decode()},
+            ):
+                with pytest.raises(PermissionError, match="registration"):
+                    await require_refusal(
+                        replace(connect, registration=partial(registration, **damaged))
+                    )
+                assert not sockets[-1].sent
+
+            for defect in (
+                {"sequence": True},
+                {"version": True},
+                {"nonce": "short"},
+                {"signed_at": "42"},
+                {"value": base64.b64encode(bytes(64)).decode()},
+                {"value": "AB=="},
+                {"extra": "forbidden"},
+            ):
+                packet = registration()
+                cast(Document, packet["signature"]).update(defect)
+                with pytest.raises(PermissionError):
+                    await require_refusal(replace(connect, registration=partial(dict, packet)))
+                assert not sockets[-1].sent
+
+            def corrupt(frame: Document, hub: str, nonce: str, seq: int) -> Document:
+                signed = sign(frame, hub, nonce, seq)
+                cast(Document, signed["frame_signature"])["value"] = base64.b64encode(
+                    bytes(64)
+                ).decode()
+                return signed
+
+            broken = await replace(connect, sign=corrupt)()
+            try:
+                with pytest.raises(PermissionError, match="unverified"):
+                    await broken.send_signed({"type": "service.register"})
+                assert len(sockets[-1].sent) == 1
+            finally:
+                await broken.close()
+
             lease = OperatorLease()
 
             def withdrawn() -> Document:
