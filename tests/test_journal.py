@@ -748,6 +748,52 @@ def test_session_retry_after_rollback() -> None:
         assert accept(board)
 
 
+def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
+    """A slow SQLite write must not consume a delivery position after timeout."""
+    from time import sleep
+
+    identity = delivery.SessionIdentity(DEST, "key", "operator")
+    session = delivery.DeliverySession(identity, "session")
+    path = tmp_path / "delayed.sqlite"
+    topic: delivery.Topic = "work.event_published"
+    with closing(sqlite3.connect(path)) as db:
+        initialize(db)
+        db.executescript(delivery.SCHEMA)
+        commit(db, REQ, NOW, claim)
+        cp = capture_dry_run(db)
+        mark = Watermark(1, audit(db)["ABC"])
+        payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
+        db.create_function("slow_receipt", 0, lambda: sleep(0.25))
+        db.execute(
+            "CREATE TEMP TRIGGER delay_ack AFTER INSERT ON uwg_delivery_v2 "
+            "BEGIN SELECT slow_receipt(); END"
+        )
+
+        def accept(conn: sqlite3.Connection, attempt: delivery.DeliveryAttempt) -> bool:
+            return session.acknowledge(
+                conn,
+                topic,
+                verified_session=identity,
+                verified_nonce="session",
+                body=attempt.acknowledgement(),
+            )
+
+        expired = session.begin(topic, mark, payload, timeout_ns=200_000_000)
+        with pytest.raises(TimeoutError, match="expired"):
+            accept(db, expired)
+        assert not db.in_transaction
+        with pytest.raises(ValueError, match="outstanding"):
+            accept(db, expired)
+
+    with closing(sqlite3.connect(path)) as reopened:
+        leases.configure(reopened)
+        plan = delivery.pending(
+            reopened, [cp], destination=DEST, expected_manifest_sha256=manifest_digest([cp])
+        )
+        assert plan.events == (mark,)
+        assert accept(reopened, session.begin(topic, mark, payload, timeout_ns=10**10))
+
+
 def test_committed_top_board() -> None:
     """Keep the ranked projection bounded and bound to the journal head."""
     from ordinantia.board import board_summary, rank_candidates

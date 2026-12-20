@@ -340,11 +340,16 @@ class DeliverySession:
                 raise ValueError("no outstanding attempt")
             attempt, deadline = entry
             _check_ack(attempt, verified_session, body)
-            with transaction(db):
+
+            def check_deadline() -> None:
                 if monotonic_ns() >= deadline:
                     del self._pending[topic]
                     raise TimeoutError("expired delivery attempt")
+
+            with transaction(db):
+                check_deadline()
                 advanced = _advance(db, topic, attempt.mark, self._identity.destination)
+                check_deadline()
             del self._pending[topic]
             return advanced
 
