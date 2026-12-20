@@ -19,7 +19,7 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from time import monotonic_ns
@@ -57,10 +57,13 @@ class ReadGrant:
     definition_pins: Mapping[str, str]
     visible: frozenset[str]
     expires_ns: int
+    allow_derived_priority: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "definition_pins", MappingProxyType(dict(self.definition_pins)))
         object.__setattr__(self, "visible", frozenset(self.visible))
+        if self.visible < self.definition_pins.keys() and self.allow_derived_priority is not True:
+            raise PermissionError("partial listing requires derived priority approval")
         if (
             not re.fullmatch("[A-Z]{2,8}", self.namespace)
             or type(self.expires_ns) is not int
@@ -390,3 +393,53 @@ def rebuild_pool(
         ) as index,
     ):
         yield ReaderPool(db, index, mark, definition_pins, items)
+
+
+class ReaderHost:
+    """Own one generation on the service loop. Close on shutdown or trust loss."""
+
+    def __init__(self, volume: ServiceVolume) -> None:
+        self._volume = volume
+        self._pool: ReaderPool | None = None
+        self._active = ExitStack()
+
+    def __call__(self) -> ReaderPool | None:
+        """Resolve the service's current generation without performing any rebuild."""
+        return self._pool
+
+    def close(self) -> None:
+        """Withdraw first, then detach every reader and discard open connections."""
+        self._pool = None
+        self._active.close()
+
+    def refresh(
+        self,
+        raw: bytes,
+        *,
+        expected_sha256: str,
+        mark: Watermark,
+        definition_pins: Mapping[str, str],
+        items: list[dict[str, object]],
+        bindings: tuple[SeatBinding, ...],
+        current: Callable[[SeatBinding], ReadGrant | None],
+    ) -> None:
+        """Replace all readers on a trusted checkpoint notification outside dispatch."""
+        self.close()
+        with ExitStack() as pending:
+            pool = pending.enter_context(
+                rebuild_pool(
+                    self._volume,
+                    raw,
+                    expected_sha256=expected_sha256,
+                    mark=mark,
+                    definition_pins=definition_pins,
+                    items=items,
+                )
+            )
+            for binding in bindings:
+                pending.enter_context(pool.attach(binding, current=current))
+            pool._check()
+            for reader in pool._readers.values():
+                reader._check()
+            self._active = pending.pop_all()
+            self._pool = pool

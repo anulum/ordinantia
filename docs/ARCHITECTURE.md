@@ -145,3 +145,21 @@ journal transaction ends before sending. After any journal write, withdraw
 the pool, discard old cursors and rebuild with a fresh snapshot. Keep the
 companion database exclusively under the host's control. A pool rebuild
 replaces the previous generation. The read route never grants a claim.
+
+### Renewing registered readers
+
+Pass a single `ReaderHost(volume)` as the service's `readers` callback.
+On a trusted checkpoint notification, call its `refresh` method outside
+request handling on the same service loop. Supply independent restart
+bytes and digest, the current event watermark, all pinned definitions,
+the exact active bindings and a host grant resolver. The host withdraws
+the previous generation first. If a grant changes during attachment, a
+pin fails or a seat is missing, no replacement is exposed. Correct the
+inputs and retry. Close the host on shutdown or loss of trust. Refresh
+is synchronous. Never accept refresh inputs from a service caller.
+
+A grant covering only part of the graph now requires the host decision
+`allow_derived_priority=True`. This permits disclosure of the ranked
+order, inherited band and score, including effects of hidden consumers.
+Without that permission, decline the partial view. Dropping hidden edges
+would change the actual prioritisation. The request has no such switch.

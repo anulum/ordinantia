@@ -783,7 +783,11 @@ def test_ranked_listing(service_path: Path) -> None:
         raw = capture_restart(db)
     pin = hashlib.sha256(raw).hexdigest()
     visible = frozenset(f"ABC-{i}" for i in range(1, 304))
-    grant = ReadGrant("ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000)
+    with pytest.raises(PermissionError, match="derived priority"):
+        ReadGrant("ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000)
+    grant = ReadGrant(
+        "ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000, allow_derived_priority=True
+    )
     with rebuild_index(
         volume, raw, expected_sha256=pin, items=items, current=lambda: grant
     ) as reader:
@@ -898,7 +902,11 @@ def test_listing_refusal_and_rollback(service_path: Path) -> None:
     missing: dict[str, object] = {"id": "ABC-2"}
     refuse(
         "missing listing item",
-        replace(grant, definition_pins={"ABC-1": digest, "ABC-2": jcs_sha256(missing)}),
+        replace(
+            grant,
+            definition_pins={"ABC-1": digest, "ABC-2": jcs_sha256(missing)},
+            allow_derived_priority=True,
+        ),
         items + [missing],
     )
     with closing(sqlite3.connect(index)) as check:
@@ -988,7 +996,7 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     from ordinantia.jcs import canonicalise_jcs, jcs_sha256
-    from ordinantia.listing import ReaderPool, ReadGrant, rebuild_pool
+    from ordinantia.listing import ReaderHost, ReaderPool, ReadGrant, rebuild_pool
     from ordinantia.seats import SeatBinding, registration_scope
     from ordinantia.service import ExecutionService
     from ordinantia.service_store import capture_restart
@@ -1040,10 +1048,11 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
     pins = {str(i["id"]): jcs_sha256(i) for i in items}
     replies: list[dict[str, Any]] = []
     selected: ReaderPool | None = None
+    managed = ReaderHost(volume)
     switch: list[ReaderPool | None] = []
 
     def resolve() -> ReaderPool | None:
-        return switch.pop(0) if switch else selected
+        return switch.pop(0) if switch else selected or managed()
 
     allowed = True
 
@@ -1073,7 +1082,12 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
         )
         a, b = seats["a"], seats["b"]
         grant = ReadGrant(
-            "ABC", mark, pins, frozenset({"ABC-1", "ABC-2"}), monotonic_ns() + 60_000_000_000
+            "ABC",
+            mark,
+            pins,
+            frozenset({"ABC-1", "ABC-2"}),
+            monotonic_ns() + 60_000_000_000,
+            allow_derived_priority=True,
         )
         grants = {a: grant, b: replace(grant, visible=frozenset({"ABC-3", "ABC-4"}))}
         changes = db.total_changes
@@ -1146,6 +1160,60 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
                     with closing(sqlite3.connect(index)) as external, external:
                         external.execute("DELETE FROM uwg_items_index")
         selected = None
+        with closing(managed):
+            revoke = False
+
+            def decision(seat: SeatBinding) -> ReadGrant | None:
+                if revoke and seat is b and grants[a] is stable:
+                    grants[a] = replace(grants[a])
+                return grants.get(seat)
+
+            def refresh() -> None:
+                managed.refresh(
+                    raw,
+                    expected_sha256=hashlib.sha256(raw).hexdigest(),
+                    mark=mark,
+                    definition_pins=pins,
+                    items=items,
+                    bindings=(a, b),
+                    current=decision,
+                )
+
+            with pytest.raises(ValueError, match="stale listing watermark"):
+                refresh()
+            assert managed() is None
+            raw = capture_restart(db)
+            mark = recovery.Watermark(
+                *db.execute(
+                    "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+                ).fetchone()
+            )
+            grants[a] = replace(grant, mark=mark)
+            with pytest.raises(PermissionError, match="incompatible"):
+                refresh()
+            yield frame("a")
+            assert replies[-1] == {"status": "denied"}
+            grants[b] = replace(grants[b], mark=mark)
+            stable = grants[a]
+            revoke = True
+            with pytest.raises(ValueError, match="inactive listing grant"):
+                refresh()
+            assert managed() is None
+            revoke = False
+            refresh()
+            yield frame("a", limit=1)
+            renewed = replies[-1].copy()
+            cursor = renewed["result"]["cursor"]
+            assert cursor
+            yield frame("b")
+            assert len(replies[-1]["result"]["items"]) == 2
+            refresh()
+            yield frame("a", cursor=cursor)
+            assert replies[-1] == {"status": "invalid"}
+            yield frame("a")
+            assert replies[-1]["result"]["uwgseq"] == mark.uwgseq
+        yield frame("b")
+        assert replies[-1] == {"status": "denied"}
 
     async def run() -> None:
         nonlocal selected
