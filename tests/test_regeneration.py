@@ -95,6 +95,16 @@ def test_replay_and_signature() -> None:
 
     raw = emit(snap, jobs)
     assert raw == emit(snap, jobs[::-1])
+    inventory = json.loads(snap.inventory)
+    inventory["repository"] = "omega-complete"
+    short = json.dumps(inventory).encode()
+    receipt = json.loads(emit(replace(snap, inventory=short), jobs))
+    assert receipt["payload"]["subject"] == {
+        **json.loads(raw)["payload"]["subject"],
+        "repository": "example/omega-complete",
+        "inventory_sha256": hashlib.sha256(short).hexdigest(),
+    }
+    assert receipt["signature"] != json.loads(raw)["signature"]
     envelope = json.loads(raw)
     assert set(envelope) == {"payload", "signature"}
     assert raw == canonicalise_jcs(envelope).encode()
@@ -269,6 +279,10 @@ def test_refusal_before_signing() -> None:
     reject(replace(snap, audited={**snap.audited, "README.md": b"changed"}))
     reject(replace(snap, inventory=b"{}"))
     reject(replace(snap, inventory=b'{"entries":[],"entries":[]}'))
+    other: object
+    for other in ("elsewhere/omega-complete", "different", "omega-complete/", None, []):
+        foreign = dict(json.loads(snap.inventory), repository=other)
+        reject(replace(snap, inventory=json.dumps(foreign).encode()))
     wrong = json.loads(snap.inventory)
     wrong["entries"][0]["sha256"] = "d" * 64
     reject(replace(snap, inventory=json.dumps(wrong).encode()))

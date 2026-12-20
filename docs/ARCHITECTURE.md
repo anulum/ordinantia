@@ -494,3 +494,17 @@ the complete original parsed profile in JCS form. Preserve repository
 name case and every optional member when computing it. Case folding
 for repository lookup happens separately. A raw file digest and a
 RIGOR standards lock identify different objects.
+
+### Bind a regeneration receipt to a RIGOR inventory
+
+Supply a verified `owner/repository` in `Snapshot.repository`. For the
+RIGOR surface audit use the exact short repository name in the inventory
+and the exact audited commit. ORDINANTIA signs the full subject and the
+digest of the original inventory bytes. A short name carries no evidence
+of ownership. Verify the owner independently before signing.
+
+The producer also accepts an existing inventory with the identical
+qualified name for replay. RIGOR compares inventory names with its short
+audit name. Regenerate and sign a new inventory for that audit. Never
+rewrite an inventory underneath an existing receipt. Matching the subject
+does not establish signer eligibility or independent input verification.

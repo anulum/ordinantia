@@ -143,7 +143,7 @@ def _inventory(snapshot: Snapshot) -> dict[str, str]:
         raise ValueError("invalid surface inventory")
     if (
         data["schema_version"] != "rigor.standards.surface-inventory.v1"
-        or data["repository"] != snapshot.repository
+        or data["repository"] not in (snapshot.repository, snapshot.repository.split("/")[1])
         or data["commit_sha"] != snapshot.audited_commit
         or not isinstance(data["entries"], list)
     ):
