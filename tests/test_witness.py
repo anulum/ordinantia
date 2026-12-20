@@ -303,3 +303,108 @@ def test_interrupted_outcome_holds_journal(tmp_path: Path, silent: bool) -> None
             witness.attempt_trace(reader, "test")
         assert not reader.in_transaction
         assert witness.attempt_trace(reader, "other")[0]["sent"] is True
+
+
+@pytest.mark.parametrize("missing", ["table", "guard"])
+def test_partial_reservation_schema_fails_closed(missing: str) -> None:
+    """A lost table or guard must never turn an ambiguous attempt into a fresh budget."""
+    with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(":memory:")) as log:
+        first, _ = pair(db)
+        log.executescript(witness.RETRY_SCHEMA)
+        assert witness.rehearse_attempt(log, first, tick=0, available=False) == "UNAVAILABLE"
+        if missing == "table":
+            log.execute("DROP TABLE witness_pending")
+        else:
+            log.execute("DROP TRIGGER witness_pending_guard")
+        with pytest.raises(witness.PendingAttempt, match="incomplete"):
+            witness.attempt_trace(log, "test")
+        with pytest.raises(witness.PendingAttempt, match="incomplete"):
+            witness.rehearse_attempt(log, first, tick=1, available=True)
+        assert not log.in_transaction
+        assert log.execute("SELECT verdict FROM witness_attempts").fetchall() == [("UNAVAILABLE",)]
+
+
+def test_pending_delivery_comparison(tmp_path: Path) -> None:
+    """Compare every affected namespace without claiming which attempt delivered it."""
+    path = tmp_path / "pending.sqlite"
+    with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(path)) as log:
+        first, second = pair(db)
+        log.executescript(witness.RETRY_SCHEMA)
+        with pytest.raises(ValueError, match="missing reservation"):
+            witness.check_pending_delivery(
+                db,
+                log,
+                START,
+                1,
+                PIN,
+                tick=0,
+                attempt=1,
+                observed_head=first.frame,
+                received={"ABC": first.frame},
+            )
+        assert witness.rehearse_attempt(log, first, tick=0, available=True) == "RECORDED"
+        assert witness.rehearse_attempt(log, second, tick=1, available=False) == "UNAVAILABLE"
+        log.execute(
+            "CREATE TEMP TRIGGER stop BEFORE INSERT ON witness_attempts "
+            "BEGIN SELECT RAISE(ABORT, 'stop'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="stop"):
+            witness.rehearse_attempt(log, second, tick=60, available=True)
+        raw = second.frame
+        both = {"ABC": raw, "DEF": raw}
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as reader:
+
+            def check(
+                head: bytes = raw,
+                receipts: dict[str, bytes] | None = None,
+                tick: int = 60,
+                attempt: int = 2,
+                policy: str = PIN,
+            ) -> None:
+                witness.check_pending_delivery(
+                    db,
+                    reader,
+                    first.boundary,
+                    3,
+                    policy,
+                    tick=tick,
+                    attempt=attempt,
+                    observed_head=head,
+                    received=both if receipts is None else receipts,
+                )
+
+            check()
+            for changed in (raw + b" ", b"\xff", first.frame):
+                with pytest.raises(ValueError, match="delivery"):
+                    check(head=changed)
+                with pytest.raises(ValueError, match="delivery"):
+                    check(receipts=dict(both, DEF=changed))
+            for partial in ({}, {"ABC": raw}, dict(both, XYZ=raw)):
+                with pytest.raises(ValueError, match="delivery"):
+                    check(receipts=partial)
+            with pytest.raises(ValueError, match="reservation"):
+                check(attempt=1)
+            with pytest.raises(ValueError, match="reservation"):
+                check(tick=59)
+            with pytest.raises(ValueError, match="reservation"):
+                check(policy="b" * 64)
+            reader.execute("BEGIN")
+            with pytest.raises(ValueError, match="invalid"):
+                check()
+            assert reader.in_transaction
+            reader.rollback()
+            assert reader.total_changes == 0
+            with pytest.raises(witness.PendingAttempt):
+                witness.attempt_trace(reader, "test")
+            with log:
+                log.execute("UPDATE witness_attempts SET tick=0 WHERE seq=3")
+            with pytest.raises(ValueError, match="budget"):
+                check()
+            with log:
+                log.execute("DELETE FROM witness_attempts WHERE seq=3")
+            with pytest.raises(ValueError, match="counter"):
+                check()
+            with log:
+                log.execute("DELETE FROM witness_attempts WHERE seq=1")
+            with pytest.raises(ValueError, match="prior"):
+                check()

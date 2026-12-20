@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -154,10 +155,24 @@ def _check_pending(log: sqlite3.Connection, journal: str) -> None:
         raise PendingAttempt("pending witness reservation")
 
 
+def _pending_schema(log: sqlite3.Connection) -> bool:
+    count: int = log.execute(
+        "SELECT count(*) FROM sqlite_master WHERE "
+        "(type='table' AND name='witness_pending') OR "
+        "(type='trigger' AND name='witness_pending_guard' AND tbl_name='witness_attempts')"
+    ).fetchone()[0]
+    if count == 1:
+        raise PendingAttempt("incomplete reservation schema")
+    return count == 2
+
+
 def _prepare(log: sqlite3.Connection, journal: str) -> None:
     if not _has_dispatch_column(log):
         # Preserve old counters and leave unknown historical dispatches NULL.
         log.execute("ALTER TABLE witness_attempts ADD COLUMN sent INTEGER CHECK (sent IN (0, 1))")
+    if _pending_schema(log):
+        _check_pending(log, journal)
+        return
     log.execute(
         "CREATE TABLE IF NOT EXISTS witness_pending (journal TEXT PRIMARY KEY NOT NULL,"
         "epoch INTEGER NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,frame BLOB NOT NULL,"
@@ -169,7 +184,6 @@ def _prepare(log: sqlite3.Connection, journal: str) -> None:
         "WHEN EXISTS(SELECT 1 FROM witness_pending WHERE journal=NEW.journal) "
         "BEGIN SELECT RAISE(ABORT, 'pending witness reservation'); END"
     )
-    _check_pending(log, journal)
 
 
 def _has_dispatch_column(log: sqlite3.Connection) -> bool:
@@ -192,9 +206,7 @@ def attempt_trace(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[
 
 
 def _snapshot(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[str, object], ...]:
-    if log.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='witness_pending'"
-    ).fetchone():
+    if _pending_schema(log):
         _check_pending(log, journal_instance)
     if not _has_dispatch_column(log):
         raise ValueError("missing dispatch evidence")
@@ -305,3 +317,92 @@ def _extends(prior: tuple[int, int, str, str] | None, draft: Draft) -> bool:
     if prior is None:
         return draft.previous == genesis(head.journal_instance, head.epoch)
     return prior == (head.epoch, draft.previous.seq, draft.previous.sha256, "RECORDED")
+
+
+def check_pending_delivery(
+    db: sqlite3.Connection,
+    log: sqlite3.Connection,
+    previous: Boundary,
+    end: int,
+    policy_sha256: str,
+    *,
+    tick: int,
+    attempt: int,
+    observed_head: bytes,
+    received: dict[str, bytes],
+) -> None:
+    """Compare offline snapshots with an independently retained reservation.
+
+    Success establishes content equality only. Never infer dispatch, advance
+    a boundary or remove a hold from this comparison. Supply committed,
+    quiescent observations and external pins from the same rehearsal.
+    """
+    if (
+        log.in_transaction
+        or type(tick) is not int
+        or not 0 <= tick <= _MAX_INT
+        or type(attempt) is not int
+        or not 1 <= attempt <= 3
+    ):
+        raise ValueError("invalid reservation observation")
+    draft = reconstruct(db, previous, end, policy_sha256)
+    log.execute("BEGIN")
+    try:
+        _match_pending(log, draft, tick, attempt)
+    finally:
+        log.execute("ROLLBACK")
+    # Decode only the locally reconstructed frame, never the supplied evidence.
+    affected = json.loads(draft.frame)["payload"]["namespaces"]
+    if (
+        type(observed_head) is not bytes
+        or observed_head != draft.frame
+        or received.keys() != set(affected)
+        or any(type(value) is not bytes or value != draft.frame for value in received.values())
+    ):
+        raise ValueError("delivery evidence mismatch")
+
+
+def _match_pending(log: sqlite3.Connection, draft: Draft, tick: int, attempt: int) -> None:
+    head = draft.boundary
+    key = (head.journal_instance, head.epoch, head.seq)
+    if not _pending_schema(log):
+        raise ValueError("missing reservation schema")
+    pending = log.execute(
+        "SELECT epoch,seq,digest,frame,tick,attempt FROM witness_pending WHERE journal=?",
+        (head.journal_instance,),
+    ).fetchone()
+    if pending is None or tuple(pending) != (
+        head.epoch,
+        head.seq,
+        head.sha256,
+        draft.frame,
+        tick,
+        attempt,
+    ):
+        raise ValueError("reservation mismatch")
+    recorded = log.execute(
+        "SELECT epoch,seq,digest FROM witness_attempts WHERE journal=? "
+        "AND verdict='RECORDED' ORDER BY id DESC LIMIT 1",
+        (head.journal_instance,),
+    ).fetchone()
+    prior = draft.previous
+    if (tuple(recorded) if recorded else None) != (
+        (prior.epoch, prior.seq, prior.sha256) if prior.seq else None
+    ):
+        raise ValueError("reservation prior mismatch")
+    retries = log.execute(
+        "SELECT tick,attempt,verdict,sent,digest,frame FROM witness_attempts "
+        "WHERE journal=? AND epoch=? AND seq=? ORDER BY id LIMIT 3",
+        key,
+    ).fetchall()
+    if len(retries) != attempt - 1:
+        raise ValueError("reservation counter mismatch")
+    earliest = tick - 59
+    for index, row in enumerate(retries, 1):
+        if (
+            type(row[0]) is not int
+            or not max(0, earliest) <= row[0] <= tick
+            or tuple(row[1:]) != (index, "UNAVAILABLE", 1, head.sha256, draft.frame)
+        ):
+            raise ValueError("inconsistent retry budget")
+        earliest = row[0]

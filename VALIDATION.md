@@ -213,3 +213,25 @@ any request. If the writer disappeared and the journal still has a pending
 reservation, preserve the database for independent reconciliation. Do not
 delete the reservation, infer delivery, reset the budget or advance to the
 next interval. Other journals can proceed. There is no automatic expiry.
+
+### Checking delivery after an interruption
+
+Use `ordinantia.witness.check_pending_delivery` with quiescent, committed
+snapshots of the source journal and attempt log. Supply the previous boundary,
+interval end, policy digest, tick and attempt number from an independently
+retained record. Supply the observed witness head bytes and a mapping from
+each affected namespace to the bytes read from its destination. Keep the
+source, witness and destination observations separate. The caller remains
+responsible for their provenance and freshness.
+
+The comparison reconstructs the frame locally. It checks the pending
+reservation, last recorded boundary, retry history and exact set of affected
+namespaces. A different byte, missing recipient or extra recipient fails the
+comparison. A match only confirms content. Two attempts can deliver identical
+bytes. The function cannot attribute a delivery to a particular attempt,
+clear a reservation, authorize publication or trigger another dispatch.
+
+The attempt reader and writer refuse a reservation table without its guard
+or a guard without its table. Simultaneous loss of both objects can resemble
+a pre-upgrade database. Retain independent snapshots and never infer a fresh
+budget from missing storage.
