@@ -470,7 +470,7 @@ def test_durable_notification_progress(tmp_path: Path) -> None:
         assert done.history == plan.history
 
 
-def test_invalid_delivery_progress() -> None:
+def test_invalid_delivery_progress(request: pytest.FixtureRequest) -> None:
     """Reject unknown references and preserve evidence of damaged stored progress."""
     with closing(sqlite3.connect(":memory:")) as db:
         initialize(db)
@@ -488,7 +488,14 @@ def test_invalid_delivery_progress() -> None:
                     destination=DEST,
                     authenticated=DEST,
                 )
-        with pytest.raises(ValueError, match="unknown delivery"):
+        error: type[Exception] = ValueError
+        message = "unknown delivery"
+        if request.config.getoption("typeguard_packages", default=None) == "ordinantia":
+            from typeguard import TypeCheckError
+
+            error = TypeCheckError
+            message = 'argument "topic"'
+        with pytest.raises(error, match=message):
             delivery.record_ack(
                 db, cast(delivery.Topic, "chat"), first, destination=DEST, authenticated=DEST
             )

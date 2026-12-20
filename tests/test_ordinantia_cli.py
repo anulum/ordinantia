@@ -368,6 +368,14 @@ def test_closed_migration(tmp_path: Path) -> None:
         altered["definition_sha256"] = jcs_sha256(altered)
         assert run([second, altered], 2) == {1: ["blocked_dependency"], 2: [issue]}
     assert run([third], 2) == {1: ["missing_target"]}
+    held = draft(4, ("depends_on", 3))
+    del held["definition_sha256"]
+    assert run([held, third], 2) == {1: ["missing_digest"], 2: ["missing_target"]}
+    malformed = draft(5)
+    del malformed["requires"]
+    assert run([held, malformed, third], 2) == {
+        2: ["digest_mismatch", "schema", "missing_estimate"]
+    }
     bad = draft(1, ("blocks", 2), ("depends_on", 99))
     assert run([third, second, bad], 2) == {
         1: ["blocked_dependency"],

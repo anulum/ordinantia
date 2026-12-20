@@ -67,7 +67,24 @@ def test_frames() -> None:
             witness.genesis(name, epoch)
 
 
-def test_reopen(tmp_path: Path) -> None:
+def test_replay_with_changed_proof() -> None:
+    """A matching payload digest cannot excuse divergent proof bytes."""
+    with closing(sqlite3.connect(":memory:")) as db, closing(sqlite3.connect(":memory:")) as log:
+        one, two = pair(db)
+        log.executescript(witness.RETRY_SCHEMA)
+        for tick, item in enumerate((one, two)):
+            assert witness.rehearse_attempt(log, item, tick=tick, available=True) == "RECORDED"
+        frame = json.loads(two.frame)
+        assert frame["proof"]
+        frame["proof"] = []
+        altered = replace(
+            two, frame=json.dumps(frame, sort_keys=True, separators=(",", ":")).encode()
+        )
+        assert altered.boundary == two.boundary and altered.frame != two.frame
+        assert witness.rehearse_attempt(log, altered, tick=2, available=True) == "SPLIT_VIEW"
+
+
+def test_reopen(tmp_path: Path, request: pytest.FixtureRequest) -> None:
     """Replay older identical bytes without rewinding or allowing a split view."""
     path = tmp_path / "retry.db"
     with closing(sqlite3.connect(":memory:")) as db:
@@ -98,7 +115,13 @@ def test_reopen(tmp_path: Path) -> None:
         for bad in (-1, True):
             with pytest.raises(ValueError):
                 witness.rehearse_attempt(log, one, tick=bad, available=False)
-        with pytest.raises(ValueError):
+        # Instrumentation rejects the invalid argument before the function body.
+        error: type[Exception] = ValueError
+        if request.config.getoption("typeguard_packages", default=None) == "ordinantia":
+            from typeguard import TypeCheckError
+
+            error = TypeCheckError
+        with pytest.raises(error):
             witness.rehearse_attempt(log, one, tick=1, available=json.loads("1"))
         log.execute("BEGIN")
         with pytest.raises(ValueError):
@@ -396,6 +419,10 @@ def test_pending_delivery_comparison(tmp_path: Path) -> None:
             assert reader.total_changes == 0
             with pytest.raises(witness.PendingAttempt):
                 witness.attempt_trace(reader, "test")
+            with log:
+                log.execute("UPDATE witness_attempts SET tick=61 WHERE seq=3")
+            with pytest.raises(ValueError, match="inconsistent retry budget"):
+                check()
             with log:
                 log.execute("UPDATE witness_attempts SET tick=0 WHERE seq=3")
             with pytest.raises(ValueError, match="budget"):

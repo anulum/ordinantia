@@ -1288,3 +1288,24 @@ def test_owning_registers_keep_evidence_separate_from_authority(tmp_path: Path) 
     assert ledger["review_reasons"]["4"] == "unresolved_identifier"
     assert ledger["review_reasons"]["5"] == "column_count_mismatch"
     assert ledger["review_reasons"]["17"] == "unsupported_register_row"
+
+
+def test_private_finding_header_never_falls_back_to_legacy_rows(tmp_path: Path) -> None:
+    """Keep an unsupported private register and its rows out of the draft array."""
+    plan = tmp_path / "findings.md"
+    plan.write_text(
+        "| Private finding | Status | Priority | Unknown |\n"
+        "|---|---|---|---|\n"
+        "| QA-2 | Pending | P1 | Inspect |\n"
+    )
+    cs, report = import_namespace_readonly("LAB", planning_files=[plan])
+    assert cs["patches"] == [
+        {
+            "op": "add",
+            "path": "/imports/LAB/empty_snapshot",
+            "value": {"namespace": "LAB", "candidate_count": 0},
+        }
+    ]
+    ledger = cast(dict[str, dict[str, dict[str, str]]], report["markdown_sources"])["findings.md"]
+    assert ledger["review_reasons"]["1"] == "unsupported_register_header"
+    assert ledger["review_reasons"]["3"] == "unsupported_register_row"
