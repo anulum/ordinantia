@@ -120,6 +120,30 @@ def rehearse_recovery(
     return _verify(db, checkpoints, expected_manifest_sha256, None)
 
 
+def rehearse_tree_heads(
+    db: sqlite3.Connection, checkpoints: Iterable[Checkpoint], *, expected_manifest_sha256: str
+) -> tuple[Checkpoint, ...]:
+    """Derive unsigned cumulative heads at verified interval boundaries.
+
+    Each returned range starts at genesis. These overlapping heads cannot
+    replace the disjoint recovery manifest. Verify the entire journal before
+    returning any head, excluding the unpinned tail from the results.
+    """
+    intervals = _checked_intervals(checkpoints, expected_manifest_sha256)
+    _require_committed(db)
+    cumulative = _Tree()
+    heads: list[Checkpoint] = []
+
+    def collect(seq: int, digest: str) -> None:
+        if seq <= intervals[-1].last:
+            cumulative.add(digest)
+            if seq == intervals[len(heads)].last:
+                heads.append(Checkpoint(1, seq, cumulative.root()))
+
+    _scan(db, intervals, collect)
+    return tuple(heads)
+
+
 def _verify(
     db: sqlite3.Connection,
     checkpoints: Iterable[Checkpoint],

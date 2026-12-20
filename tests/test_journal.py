@@ -26,12 +26,14 @@ from ordinantia.crypto import compute_merkle_root
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.journal import Outcome, Request, audit, commit, prune
 from ordinantia.recovery import (
+    Checkpoint,
     NotificationPlan,
     Watermark,
     capture_dry_run,
     manifest_digest,
     rehearse_notifications,
     rehearse_recovery,
+    rehearse_tree_heads,
 )
 from ordinantia.validator import validate_work_bundle
 
@@ -265,6 +267,47 @@ def test_truncation_and_alternate_history() -> None:
         assert audit(restored)
         with pytest.raises(ValueError, match="root mismatch"):
             rehearse_recovery(restored, [checkpoint], expected_manifest_sha256=pin)
+
+
+def test_cumulative_heads_exclude_tail_and_require_verified_intervals() -> None:
+    """Check prefix proofs against actual committed events and an unpinned tail."""
+    from ordinantia.crypto import generate_consistency_proof, verify_consistency_proof
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        initialize(db)
+        with leases.transaction(db):
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
+                "VALUES (?,'ABC','ready',?)",
+                ((f"ABC-{n}", "a" * 64) for n in range(3, 10)),
+            )
+        intervals: list[Checkpoint] = []
+        for n in range(1, 10):
+            commit(db, replace(REQ, subject=f"ABC-{n}", key=str(n)), NOW, claim)
+            if n in (2, 5, 8):
+                intervals.append(capture_dry_run(db, intervals[-1].last if intervals else 0))
+        pin = manifest_digest(intervals)
+        heads = rehearse_tree_heads(db, iter(intervals), expected_manifest_sha256=pin)
+        leaves = [
+            bytes.fromhex(row[0])
+            for row in db.execute("SELECT event_sha256 FROM uwg_events ORDER BY uwgseq")
+        ]
+        assert len(leaves) == 9
+        assert [(h.first, h.last) for h in heads] == [(1, 2), (1, 5), (1, 8)]
+        for h in heads:
+            assert h.root == compute_merkle_root(leaves[: h.last]).hex()
+            assert h.signature_status == "unsigned_pre_k2_dry_run"
+        for left, right in zip(heads[:-1], heads[1:], strict=True):
+            verify_consistency_proof(
+                bytes.fromhex(left.root),
+                bytes.fromhex(right.root),
+                generate_consistency_proof(leaves[: right.last], left.last),
+            )
+        with pytest.raises(ValueError, match="invalid dry-run interval"):
+            rehearse_recovery(db, heads, expected_manifest_sha256=manifest_digest(heads))
+        intervals[-1] = replace(intervals[-1], root=heads[-1].root)
+        with pytest.raises(ValueError, match="checkpoint root mismatch"):
+            rehearse_tree_heads(db, intervals, expected_manifest_sha256=manifest_digest(intervals))
 
 
 def test_streaming_roots_match_reference() -> None:
