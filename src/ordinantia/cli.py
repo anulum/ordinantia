@@ -560,10 +560,27 @@ def _generate(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
     )
 
 
+def _validate_args(args: argparse.Namespace) -> tuple[int, dict[str, object]]:
+    if args.work_command == "validate-registries":
+        return _offline_registries(args.registry_dir, synthetic=args.synthetic)
+    bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
+    reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
+    return _offline_validate(
+        Path(args.root),
+        bundle_path=bundle,
+        registry_dir=reg,
+        migration_grades=args.migration_grades,
+    )
+
+
 def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
     """Execute one parsed ``status``, ``validate``, ``why`` or ``model-check`` subcommand."""
     subcmd = getattr(args, "work_command", None)
-    if subcmd == "status":
+    if subcmd == "rebuild-index":
+        from ordinantia.index_recovery import run
+
+        code, payload = run(args.manifest, args.expect_sha256, args.checkpoint, args.allowed_root)
+    elif subcmd == "status":
         code, payload = _offline_status(Path(args.root))
     elif subcmd == "schema-catalog":
         from ordinantia.schema_validation import schema_catalog
@@ -579,17 +596,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
             "schemas": schemas,
             "issues": issues,
         }
-    elif subcmd == "validate-registries":
-        code, payload = _offline_registries(args.registry_dir, synthetic=args.synthetic)
-    elif subcmd == "validate":
-        bundle = Path(args.bundle) if getattr(args, "bundle", None) else None
-        reg = Path(args.registry_dir) if getattr(args, "registry_dir", None) else None
-        code, payload = _offline_validate(
-            Path(args.root),
-            bundle_path=bundle,
-            registry_dir=reg,
-            migration_grades=args.migration_grades,
-        )
+    elif subcmd in {"validate-registries", "validate"}:
+        code, payload = _validate_args(args)
     elif subcmd in {
         "definition-digest",
         "review-drafts",
@@ -632,6 +640,13 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     """Attach ``status``, ``validate``, ``why`` and ``model-check`` subcommands."""
     parser.add_argument("--version", action="version", version=f"ordinantia {__version__}")
     sub = parser.add_subparsers(dest="work_command")
+
+    rebuild = sub.add_parser("rebuild-index", help="Rebuild a stopped offline task index.")
+    rebuild.add_argument("--manifest", required=True, type=Path, help="Pinned recovery JSON.")
+    rebuild.add_argument("--expect-sha256", required=True, help="Independent manifest digest.")
+    rebuild.add_argument("--checkpoint", required=True, type=Path, help="Exact restart bundle.")
+    rebuild.add_argument("--allowed-root", required=True, type=Path, help="Approved data root.")
+    rebuild.add_argument("--json", action="store_true")
 
     status_cmd = sub.add_parser("status", help="Inspect local work-graph state offline.")
     status_cmd.add_argument("--offline", action="store_true", default=True)

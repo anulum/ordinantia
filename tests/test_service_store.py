@@ -1477,10 +1477,18 @@ def test_reader_generation_handoff(service_path: Path, route: str) -> None:
 
         @contextmanager
         def reader_snapshot(
-            self, raw: bytes, *, expected_sha256: str, check_same_thread: bool = True
+            self,
+            raw: bytes,
+            *,
+            expected_sha256: str,
+            check_same_thread: bool = True,
+            allow_missing_index: bool = False,
         ) -> Iterator[tuple[sqlite3.Connection, int]]:
             with super().reader_snapshot(
-                raw, expected_sha256=expected_sha256, check_same_thread=check_same_thread
+                raw,
+                expected_sha256=expected_sha256,
+                check_same_thread=check_same_thread,
+                allow_missing_index=allow_missing_index,
             ) as snapshot:
                 assert delivery.record_ack(
                     writer, "work.event_published", mark, destination=dest, authenticated=dest
@@ -1655,3 +1663,153 @@ def test_signed_reader_recovery(service_path: Path) -> None:
     with volume.restart(raw, expected_sha256=pin) as writer:
         asyncio.run(exercise())
         assert capture_restart(writer) == raw
+
+
+def test_offline_index_operator(service_path: Path) -> None:
+    """Restore a private projection from a real signed graph without touching execution state."""
+    import hashlib
+    import io
+    import json
+    from contextlib import contextmanager
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+
+    from ordinantia import cli, index_recovery
+    from ordinantia.crypto import build_key_bundle, sign_hybrid_dsse
+    from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+    from ordinantia.service_store import capture_restart
+    from ordinantia.work_graph import DOMAIN, Snapshot
+    from tests.test_work_graph import definition, publish
+
+    ed = Ed25519PrivateKey.generate()
+    pq = MLDSA65PrivateKey.generate()
+    key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
+    graph = {"ABC-1": definition("ABC-1"), "DEF-1": definition("DEF-1", parent="ABC-1")}
+    heads = {
+        uid[:3]: publish(service_path / uid[:3], json.dumps(row).encode(), uid)
+        for uid, row in graph.items()
+    }
+    source = Snapshot("local", heads, jcs_sha256(graph))
+    volume = ServiceVolume(service_path, service_path, "non_root_persistent", True, True)
+    index = service_path / "index.sqlite"
+    index.touch()
+    with volume.open(provision=True) as db:
+        with db:
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256)"
+                "VALUES (?,?,'ready',?)",
+                [(uid, uid[:3], row["definition_sha256"]) for uid, row in graph.items()],
+            )
+        mark = _append(db, "offline")
+        raw = capture_restart(db)
+    index.unlink()
+    checkpoint = service_path / "restart.json"
+    checkpoint.write_bytes(raw)
+    manifest = service_path / "manifest.json"
+    body: journal.Document = dict(
+        schema="ordinantia.index-recovery.offline.v1",
+        directory=str(service_path),
+        checkpoint_sha256=hashlib.sha256(raw).hexdigest(),
+        uwgseq=mark.uwgseq,
+        event_sha256=mark.event_sha256,
+        hub=source.hub,
+        graph_sha256=source.graph_sha256,
+        namespaces={
+            name: dict(repository=str(pin.repository), commit=pin.commit)
+            for name, pin in heads.items()
+        },
+        envelope=sign_hybrid_dsse(DOMAIN, source.statement(), key, ed, pq),
+        service_key=key,
+        namespace="ABC",
+        visible=["ABC-1"],
+        allow_derived_priority=True,
+    )
+
+    def invoke(*, ok: bool = False, wrong: bool = False, **changes: object) -> None:
+        data = canonicalise_jcs({**body, **changes}).encode()
+        manifest.write_bytes(data)
+        digest = "0" * 64 if wrong else hashlib.sha256(data).hexdigest()
+        out = io.StringIO()
+        rc = cli.main(
+            [
+                "rebuild-index",
+                "--json",
+                "--manifest",
+                str(manifest),
+                "--expect-sha256",
+                digest,
+                "--checkpoint",
+                str(checkpoint),
+                "--allowed-root",
+                str(service_path),
+            ],
+            stdout=out,
+        )
+        report = json.loads(out.getvalue())
+        assert rc == (0 if ok else 2)
+        assert report["status"] == ("ok" if ok else "refused")
+        assert "ABC-1" not in out.getvalue() and str(service_path) not in out.getvalue()
+        if ok:
+            assert report["items"] == 1 and report["manifest_sha256"] == digest
+
+    invoke(wrong=True)
+    invoke(extra=True)
+    invoke(namespaces={})
+    invoke(namespaces={"ABC": dict(repository=".", commit="a" * 40)})
+    invoke(namespaces={"ABC": dict(repository=str(service_path), commit="b" * 40)})
+    invoke(visible=[])
+    invoke(visible=["DEF-1"])
+    invoke(allow_derived_priority=False)
+    invoke(envelope=None)
+    invoke(uwgseq=True)
+    invoke(event_sha256="0" * 64)
+    invoke(checkpoint_sha256="0" * 64)
+    orphan = service_path / "index.sqlite-wal"
+    orphan.write_bytes(b"retain")
+    invoke()
+    assert not index.exists() and orphan.read_bytes() == b"retain"
+    orphan.unlink()
+    invoke(ok=True)
+    assert index.stat().st_mode & 0o777 == 0o600
+    index.chmod(0o644)
+    invoke()
+    index.chmod(0o600)
+    invoke(ok=True)
+    with closing(sqlite3.connect(index)) as companion:
+        assert companion.execute(
+            "SELECT item_id,filter_state FROM uwg_items_index ORDER BY 2"
+        ).fetchall() == [("ABC-1", ""), ("ABC-1", "ready")]
+        companion.execute("CREATE TABLE foreign_table(x)")
+        invoke()
+        assert companion.execute("SELECT count(*) FROM uwg_items_index").fetchone() == (2,)
+        companion.execute("DROP TABLE foreign_table")
+
+    class ReceiptVolume(ServiceVolume):
+        @contextmanager
+        def reader_snapshot(
+            self,
+            raw: bytes,
+            *,
+            expected_sha256: str,
+            check_same_thread: bool = True,
+            allow_missing_index: bool = False,
+        ) -> Iterator[tuple[sqlite3.Connection, int]]:
+            with super().reader_snapshot(
+                raw,
+                expected_sha256=expected_sha256,
+                check_same_thread=check_same_thread,
+                allow_missing_index=allow_missing_index,
+            ) as pair:
+                dest = delivery.Destination("local", "worker")
+                assert delivery.record_ack(
+                    writer, "work.event_published", mark, destination=dest, authenticated=dest
+                )
+                yield pair
+
+    with volume.restart(raw, expected_sha256=hashlib.sha256(raw).hexdigest()) as writer:
+        assert capture_restart(writer) == raw
+        concurrent = ReceiptVolume(service_path, service_path, "non_root_persistent", True, True)
+        with pytest.raises(ValueError, match="journal changed"):
+            index_recovery._recover(body, raw, concurrent)
+        invoke()

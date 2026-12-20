@@ -254,3 +254,48 @@ a private empty `index.sqlite` on the same approved volume. Restart with
 the external checkpoint and replay the approved publication. Resume
 reading only after the feed publishes the new pool. This rehearsal does
 not regenerate lost journal events or authorise production startup.
+
+### Rebuild an offline index from the command line
+
+Stop the service and all readers. Keep the volume and publication
+directories under exclusive operator control until the command exits.
+Use a private directory and an independently approved manifest digest.
+Do not accept paths, keys, digests or visibility decisions from clients.
+
+```sh
+ordinantia rebuild-index --allowed-root "$DATA_ROOT" \
+  --manifest "$RECOVERY_MANIFEST" --expect-sha256 "$APPROVED_MANIFEST_SHA256" \
+  --checkpoint "$RESTART_BUNDLE" --json
+```
+
+The same arguments work with `synapse work rebuild-index`. Both commands
+operate locally. The manifest is one RFC 8785 canonical JSON object
+encoded in UTF-8 without a trailing newline. Pin its exact bytes out of
+band. All fields below are required and unknown fields are refused.
+
+| Field | Operator input |
+| --- | --- |
+| `schema` | `ordinantia.index-recovery.offline.v1` |
+| `directory` | Physical absolute service directory under the approved data root |
+| `checkpoint_sha256` | Lowercase SHA-256 of the externally retained restart bundle |
+| `uwgseq`, `event_sha256` | Integer sequence and full event digest at that exact head |
+| `hub`, `graph_sha256` | Approved hub and complete graph digest in the signed statement |
+| `namespaces` | Object keyed by owner group, each value containing only `repository` (physical absolute bare Git path) and `commit` (approved head) |
+| `service_key`, `envelope` | Delegated public service key bundle and signed work graph envelope as JSON objects |
+| `namespace`, `visible` | One approved group and a nonempty array of distinct item IDs from that group |
+| `allow_derived_priority` | Boolean. A partial view requires explicit approval of priority information derived from hidden tasks |
+
+The operator must verify key delegation and revocation before approving
+the manifest. Supply all dependency repositories, including hidden ones.
+The command rechecks publication heads before committing the index and
+holds the journal writer reservation during projection. Existing indexes
+must have no group or other permissions and contain only the recognised
+schema or be empty. A missing index can be created with mode 0600 if no
+orphan sidecars remain. Failure can leave an empty newly created file.
+Preserve unrecognised files for diagnosis.
+
+Exit 0 reports the visible item count, sequence and manifest digest.
+Exit 2 refuses recovery. Verify the manifest, service stop, volume,
+checkpoint, permissions and publication heads before retrying. The index
+is disposable. It cannot substitute for a journal, grant, live reader
+subscription or approval to migrate. Startup still verifies fresh inputs.

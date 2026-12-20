@@ -230,7 +230,7 @@ class ServiceVolume:
     os_root_device_excluded: bool
     ramfs_tmpfs_excluded: bool
 
-    def _check(self) -> None:
+    def _check(self, *, allow_missing_index: bool = False) -> None:
         if (
             self.storage_class != "non_root_persistent"
             or self.os_root_device_excluded is not True
@@ -251,7 +251,7 @@ class ServiceVolume:
                 try:
                     info = path.lstat()
                 except FileNotFoundError:
-                    if base == "index.sqlite" and not suffix:
+                    if base == "index.sqlite" and not suffix and not allow_missing_index:
                         raise ValueError("existing service index required") from None
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != device:
@@ -293,11 +293,16 @@ class ServiceVolume:
 
     @contextmanager
     def reader_snapshot(
-        self, raw: bytes, *, expected_sha256: str, check_same_thread: bool = True
+        self,
+        raw: bytes,
+        *,
+        expected_sha256: str,
+        check_same_thread: bool = True,
+        allow_missing_index: bool = False,
     ) -> Iterator[tuple[sqlite3.Connection, int]]:
         """Pin the exact history, receipts and connection generation for a task view."""
         head, positions = _decode_restart(raw, expected_sha256)
-        self._check()
+        self._check(allow_missing_index=allow_missing_index)
 
         def verify(db: sqlite3.Connection) -> int:
             if recovery._capture_interval(db, 0) != head:
