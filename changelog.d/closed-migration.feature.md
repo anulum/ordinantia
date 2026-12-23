@@ -8,3 +8,4 @@ Contact: www.anulum.li | protoscience@anulum.li
 ORDINANTIA — closed migration review
 -->
 Check offline migration batches for missing targets, cycles, validation findings and blocked dependents.
+Report `closure_skipped` when invalid drafts prevent the dependency check of the whole batch.

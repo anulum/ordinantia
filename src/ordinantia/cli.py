@@ -738,7 +738,10 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         "--closed-migration",
         type=Path,
         metavar="REGISTRY_DIR",
-        help="Check migration drafts against registries and require a closed dependency graph.",
+        help=(
+            "Check migration drafts against registries and require a closed dependency graph. "
+            "If closure_skipped is schema, fix the invalid drafts and recheck the entire batch."
+        ),
     )
     review.add_argument(
         "--expect-registry-sha256", help="Require this exact closed migration registry snapshot."

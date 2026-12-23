@@ -353,6 +353,10 @@ def test_closed_migration(tmp_path: Path) -> None:
             return {}
         assert report["draft_only"] and report["permitted_effects"] == []
         assert report["closed_migration"] is True
+        if any("schema" in row["issues"] for row in report["findings"]):
+            assert report["closure_skipped"] == "schema"
+        else:
+            assert "closure_skipped" not in report
         return {row["position"]: row["issues"] for row in report["findings"]}
 
     first = draft(1, ("blocks", 2))

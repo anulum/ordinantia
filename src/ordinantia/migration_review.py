@@ -120,15 +120,16 @@ def _cycle_holds(graph: dict[str, set[str]], ids: set[str]) -> set[str]:
     return set()
 
 
-def closed_findings(
+def closed_review(
     items: list[Record], rows: list[Record], registry: RegistrySnapshot
-) -> list[Record]:
-    """Extend positional draft diagnostics only when every projected shape is valid."""
+) -> tuple[list[Record], Record]:
+    """Report when invalid shapes prevent checking closure for the entire batch."""
     if validate_registries(registry):
         raise ValueError("invalid migration registries")
-    by_position = {cast(int, row["position"]): row for row in rows}
+    metadata: Record = {"closed_migration": True, "registry_sha256": registry.sha256}
     if any("schema" in cast(list[str], row["issues"]) for row in rows):
-        return rows
+        return rows, {**metadata, "closure_skipped": "schema"}
+    by_position = {cast(int, row["position"]): row for row in rows}
     ids = {str(item["id"]) for item in items}
     issues: dict[str, set[str]] = defaultdict(set)
     _target_checks(items, registry, issues)
@@ -149,7 +150,7 @@ def closed_findings(
         issues[uid].add("cycle_or_dependent")
     for child in _propagate(graph, {uid for uid, codes in issues.items() if codes}):
         issues[child].add("blocked_dependency")
-    return _positional_report(items, issues, by_position)
+    return _positional_report(items, issues, by_position), metadata
 
 
 def _positional_report(

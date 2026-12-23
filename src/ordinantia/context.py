@@ -220,14 +220,13 @@ def review_drafts(
             rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
     metadata: Record = {}
     if closed_migration is not None:
-        from ordinantia.migration_review import closed_findings
+        from ordinantia.migration_review import closed_review
         from ordinantia.registries import RegistrySnapshot
 
         snapshot = RegistrySnapshot(closed_migration)
         if expected_registry is not None and expected_registry != snapshot.sha256:
             raise ValueError("registry snapshot changed")
-        rows = closed_findings(items, rows, snapshot)
-        metadata = {"closed_migration": True, "registry_sha256": snapshot.sha256}
+        rows, metadata = closed_review(items, rows, snapshot)
     elif expected_registry is not None:
         raise ValueError("registry pin requires closed migration")
     return {
