@@ -407,6 +407,13 @@ Each responsible work item lists the sub-IDs it `fulfils`. Coverage needs
 at least one such item per obligation and every one must be done. The
 normal child checks still apply. Cyclic or foreign declarations fail.
 
+For external commitments, add `--require-history` to either command.
+Without history, a finished task can remove an obligation from the open
+list. The flag rejects a missing timestamp, a missing history map or an
+entry missing from that map with exit code 4. It leaves the output of
+a complete tracked export unchanged. Keep the previous export and use
+`--since-bundle` to detect a lost obligation or a rewritten event.
+
 For delivery tracking supply `as_of_utc` and an `obligation_history` map
 covering every declared sub-ID. Keep the authoritative history outside
 the CLI. Use UTC times with second precision and a trailing Z. Each map

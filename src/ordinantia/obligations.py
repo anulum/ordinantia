@@ -253,9 +253,17 @@ def _queue(rows: list[Record]) -> Record:
 
 
 def queue_projection(
-    bundle: Record, *, previous: Record | None = None, smallest: bool = False
+    bundle: Record,
+    *,
+    previous: Record | None = None,
+    smallest: bool = False,
+    require_history: bool = False,
 ) -> Record:
     """Project open work, optionally choosing the smaller encoding after continuity checks."""
+    if require_history:
+        # A first snapshot has no prior export to enforce the tracking baseline.
+        _require("obligation_history" in bundle)
+        _instant(bundle, "as_of_utc")
     rows = follow_up(bundle)
     result = _queue(rows)
     if previous is None:

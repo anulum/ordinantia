@@ -375,3 +375,36 @@ def test_verify_transition_even_when_final_digest_matches(tmp_path: Path) -> Non
     changed_result["open"][0]["unknown_effects"].clear()
     assert moved["changed"] == full["open"]
     assert jcs_sha256(prior) == digest
+
+
+def test_require_history_on_first_export_and_updates(tmp_path: Path) -> None:
+    """Keep tracking explicit when a completed child would hide an external obligation."""
+    old, new = tmp_path / "previous", tmp_path / "current"
+    args = ("follow-up", "--require-history")
+    data = _pending()
+    expected = _run(old, data, "follow-up")
+    assert _run(new, data, *args) == expected
+    assert expected["open"][0]["remaining_condition"] == "reconcile"
+    since = ("--since-bundle", str(old))
+    for options in (since, (*since, "--smallest")):
+        assert _run(new, data, *args, *options) == _run(new, data, "follow-up", *options)
+
+    del data["obligation_history"]
+    assert _run(new, data, "follow-up")["open"] == []
+    for missing_options in ((), since, (*since, "--smallest")):
+        result = _run(new, data, *args, *missing_options, code=4)
+        assert result == {"command": "follow-up", "mode": "offline", "status": "invalid_input"}
+    data["obligation_history"] = {}
+    assert _run(new, data, *args, code=4)["status"] == "invalid_input"
+
+
+def test_require_history_checks_empty_export_time(tmp_path: Path) -> None:
+    """Require a dated baseline even before a first obligation is recorded."""
+    path = tmp_path / "empty"
+    args = ("follow-up", "--require-history")
+    data: Data = {"items": [], "obligation_history": {}}
+    assert _run(path, data, *args, code=4)["status"] == "invalid_input"
+    data["as_of_utc"] = "yesterday"
+    assert _run(path, data, *args, code=4)["status"] == "invalid_input"
+    data["as_of_utc"] = "2026-10-25T01:00:00Z"
+    assert _run(path, data, *args)["total"] == 0

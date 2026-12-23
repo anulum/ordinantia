@@ -517,7 +517,9 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
 
                 if validate_work_bundle(prior) or validate_work_bundle(bundle):
                     raise ValueError("invalid work export")
-            payload = queue_projection(bundle, previous=prior, smallest=args.smallest)
+            payload = queue_projection(
+                bundle, previous=prior, smallest=args.smallest, require_history=args.require_history
+            )
             stream.write(canonicalise_jcs(payload) + "\n")
             return 0
         if args.work_command == "why":
@@ -701,6 +703,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         "follow-up", help="List unresolved obligations without executing effects."
     )
     pending.add_argument("--bundle", required=True, type=Path)
+    pending.add_argument(
+        "--require-history",
+        action="store_true",
+        help="Require a UTC snapshot time and a history for every declared obligation.",
+    )
     pending.add_argument("--since-bundle", type=Path, help="Previous complete tracked bundle.")
     pending.add_argument(
         "--smallest",
