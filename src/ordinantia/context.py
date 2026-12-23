@@ -143,9 +143,21 @@ def _affirmative(expr: ConditionExpression) -> bool:
     return expr.value is True
 
 
-def _valid_gate_condition(value: object) -> bool:
+def _matches_subject(expr: ConditionExpression, subject: str) -> bool:
+    """Require an exact subject when a migration condition names binding.item."""
+    if expr.operator == "all":
+        return all(_matches_subject(child, subject) for child in expr.children)
+    if expr.reference == "binding.item":
+        return expr.operator == "eq" and expr.value == subject
+    return "binding.item" not in expr.references
+
+
+def _valid_gate_condition(value: object, item: Record) -> bool:
     try:
-        return _affirmative(ConditionExpression.from_dict(value))
+        expr = ConditionExpression.from_dict(value)
+        intake = item.get("intake")
+        migration = isinstance(intake, dict) and intake.get("source") == "migration"
+        return _affirmative(expr) and (not migration or _matches_subject(expr, str(item["id"])))
     except ValueError:
         return False
 
@@ -167,7 +179,7 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
         if not gate.get(field):
             missing = True
             incomplete.append(number)
-        elif field == "condition" and not _valid_gate_condition(gate[field]):
+        elif field == "condition" and not _valid_gate_condition(gate[field], item):
             invalid = True
             incomplete.append(number)
     if invalid:

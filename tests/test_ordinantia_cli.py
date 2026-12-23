@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import get_type_hints
+from typing import cast, get_type_hints
 
 import pytest
 
@@ -312,6 +312,7 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
 
 def test_closed_migration(tmp_path: Path) -> None:
     """Expose positional closure findings without disclosing source values or admitting work."""
+    from ordinantia.condition_dsl import ConditionExpression as Expr
     from ordinantia.jcs import jcs_sha256
     from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
 
@@ -358,6 +359,25 @@ def test_closed_migration(tmp_path: Path) -> None:
     second = draft(2)
     third = draft(3, ("needs_artifact", 2))
     assert run([third, second, first], 0) == {}
+    # A fresh definition digest cannot turn the previous subject into the current one.
+    bound = Expr.build("eq", reference="binding.item", value="ALPHA-2")
+    wrong = Expr.build("eq", reference="binding.item", value="ALPHA-1")
+    observed = Expr.build("exists", reference="observations.ready")
+    held_rows = {1: ["invalid_gate_condition"], 2: ["blocked_dependency"]}
+    for condition, expected in (
+        (Expr.build("all", children=(bound, observed)), {}),
+        (wrong, held_rows),
+        (Expr.build("all", children=(bound, wrong)), held_rows),
+        (Expr.build("any", children=(bound, observed)), held_rows),
+        (Expr.build("exists", reference="binding.item"), held_rows),
+    ):
+        revised = draft(2)
+        del revised["definition_sha256"]
+        gates = cast(list[dict[str, object]], revised["acceptance"])
+        gates[0]["condition"] = condition.to_dict()
+        revised["definition_sha256"] = jcs_sha256(revised)
+        assert run([revised, third], 2 if expected else 0) == expected
+
     for changes, issue in (
         ({"repositories": ["alpha-core", "unknown-repo"]}, "unknown_repository"),
         ({"lane": "ENGINE"}, "unknown_lane"),
