@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, cast
 
+from ordinantia.compose import compose_drafts
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256, rigor_json
 from ordinantia.obligations import follow_up
@@ -32,7 +35,12 @@ from ordinantia.records import (
 from ordinantia.records import Record as Record
 from ordinantia.records import read_record as read_record
 from ordinantia.schema_validation import WorkItemSchema, validate_instance
-from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
+from ordinantia.validator import (
+    dependency_graph,
+    explain_priority,
+    requires_severity,
+    validate_work_bundle,
+)
 
 
 def _screen(data: bytes) -> str:
@@ -166,11 +174,11 @@ def _matches_scope(expr: ConditionExpression, spec: object) -> bool:
     )
 
 
-def _valid_gate_condition(gate: Record, item: Record) -> bool:
+def _valid_gate_condition(gate: Record, item: Record, closed: bool) -> bool:
     try:
         expr = ConditionExpression.from_dict(gate["condition"])
         intake = item.get("intake")
-        if isinstance(intake, dict) and intake.get("source") == "migration":
+        if closed or (isinstance(intake, dict) and intake.get("source") == "migration"):
             if not _matches_binding(expr, "binding.item", str(item["id"])):
                 return False
             if not _matches_scope(expr, gate.get("spec")):
@@ -180,7 +188,7 @@ def _valid_gate_condition(gate: Record, item: Record) -> bool:
         return False
 
 
-def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
+def _review_acceptance(item: Record, gaps: list[str], closed: bool) -> list[int]:
     """Return positions of gates lacking their condition or specification."""
     gates = item.get("acceptance")
     if not isinstance(gates, list):
@@ -197,7 +205,7 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
         if not gate.get(field):
             missing = True
             incomplete.append(number)
-        elif field == "condition" and not _valid_gate_condition(gate, item):
+        elif field == "condition" and not _valid_gate_condition(gate, item, closed):
             invalid = True
             incomplete.append(number)
     if invalid:
@@ -207,7 +215,29 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     return incomplete
 
 
-def draft_findings(items: Sequence[object], schema: WorkItemSchema) -> list[Record]:
+def _closed_gate_ids(item: Record, gaps: list[str], incomplete: list[int]) -> list[int]:
+    """Identify every ambiguous gate within its task, including the first occurrence."""
+    gates = cast(list[Record], item["acceptance"])
+    if not gates and item["kind"] != "container":
+        gaps.append("missing_acceptance")
+    first: dict[str, int] = {}
+    ambiguous: set[int] = set()
+    for position, gate in enumerate(gates, 1):
+        key = str(gate["gate_id"])
+        if not key.strip():
+            ambiguous.add(position)
+        elif key in first:
+            ambiguous.update((first[key], position))
+        else:
+            first[key] = position
+    if ambiguous:
+        gaps.append("ambiguous_gate_id")
+    return sorted(ambiguous.union(incomplete))
+
+
+def draft_findings(
+    items: Sequence[object], schema: WorkItemSchema, *, closed: bool = False
+) -> list[Record]:
     """Check every item against the same schema before computing closure."""
     seen: set[str] = set()
     rows: list[Record] = []
@@ -219,10 +249,50 @@ def draft_findings(items: Sequence[object], schema: WorkItemSchema) -> list[Reco
             raise ValueError("missing or duplicate identity")
         seen.add(uid)
         gaps = _draft_gaps(item, schema)
-        incomplete = _review_acceptance(item, gaps)
+        incomplete = _review_acceptance(item, gaps, closed)
+        if closed and "schema" not in gaps:
+            incomplete = _closed_gate_ids(item, gaps, incomplete)
         if gaps:
             rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
     return rows
+
+
+def read_plan(
+    path: Path, *, expected: str | None, draft: bool = False, compose: bool = False
+) -> tuple[Record | list[Record], str, str, list[int]]:
+    """Check the exact bytes, return the plan, file and schema pins and severity gaps."""
+    data = bounded_bytes(path)
+    pin = hashlib.sha256(data).hexdigest()
+    if expected != pin and (not draft or expected is not None):
+        raise ValueError("wrong revision")
+    value = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+    items = [value] if isinstance(value, dict) else value
+    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+        raise ValueError("expected native items")
+    check_text(items)
+    if compose:
+        if not draft:
+            raise ValueError("composition is write-only")
+        compose_drafts(items)
+    schema = WorkItemSchema()
+    if draft_findings(items, schema):
+        raise ValueError("invalid definitions")
+    return value, pin, schema.sha256, _plan_fields(items, draft=draft)
+
+
+def _plan_fields(items: list[Record], *, draft: bool) -> list[int]:
+    """Complete draft digests and collect missing severities without enabling claims."""
+    missing = []
+    for index, item in enumerate(items, 1):
+        if item.get("claimable") is not False:
+            raise ValueError("planning only")
+        if "definition_sha256" not in item:
+            if not draft:
+                raise ValueError("definition digest missing")
+            item["definition_sha256"] = jcs_sha256(item)
+        if requires_severity(str(item["kind"])) and item.get("severity") is None:
+            missing.append(index)
+    return missing
 
 
 def review_drafts(
@@ -246,7 +316,9 @@ def review_drafts(
     if not isinstance(items, list) or not 1 <= len(items) <= 1000:
         raise ValueError("expected a bounded array of work items")
     check_text(items)
-    rows = draft_findings(items, schema)
+    rows = draft_findings(
+        items, schema, closed=closed_plan is not None or closed_migration is not None
+    )
     metadata: Record = {}
     if closed_migration is not None and closed_plan is not None:
         raise ValueError("choose one closure check")
@@ -314,21 +386,35 @@ def _matches(entry: Mapping[str, object], runtime: str, category: object) -> boo
     )
 
 
+def _verify_body(path: Path, digest: str) -> None:
+    """Stream a regular file and reject links or special inputs on the opened descriptor."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("regular skill file required")
+        with open(fd, "rb", closefd=False) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError("skill mismatch")
+    finally:
+        os.close(fd)
+
+
 def _skills(item: Record, path: Path, pin: str, runtime: str) -> list[Record]:
     """Resolve reviewed local references without disclosing or executing skill bodies."""
     catalogue = read_record(path)
     if jcs_sha256(catalogue) != pin or not runtime:
         raise ValueError("untrusted catalogue")
     results: list[Record] = []
+    verified: set[str] = set()
     for name, entry in sorted(cast(dict[str, Mapping[str, object]], catalogue).items()):
         if not _matches(entry, runtime, item["class"]):
             continue
-        digest = str(entry["sha256"])
-        body = path.parent / digest
-        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        digest = entry["sha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("invalid skill digest")
-        if body.is_symlink() or hashlib.sha256(body.read_bytes()).hexdigest() != digest:
-            raise ValueError("skill mismatch")
+        if digest not in verified:
+            _verify_body(path.parent / digest, digest)
+            verified.add(digest)
         results.append({"name": name, "sha256": digest, "version": entry["version"]})
     return results
 
@@ -352,7 +438,7 @@ def _dependencies(items: list[Record], item_id: str) -> list[Record]:
     ]
 
 
-def _snapshot(bundle: Record, item_id: str) -> Record:
+def _snapshot(bundle: Record, item_id: str, *, native_plan: bool = False) -> Record:
     """Keep task requirements and evidence bindings independent of unrelated items."""
     items = cast(list[Record], bundle["items"])
     if validate_work_bundle(bundle):
@@ -385,7 +471,7 @@ def _snapshot(bundle: Record, item_id: str) -> Record:
     ]
     return {
         **({"follow_up": obligations} if obligations else {}),
-        "task": {key: item[key] for key in keys if key in item},
+        "task": item if native_plan else {key: item[key] for key in keys if key in item},
         "revision": jcs_sha256(item),
         "constraints": jcs_sha256({k: v for k, v in bundle.items() if k != "items"}),
         "dependencies": _dependencies(items, item_id),
@@ -509,10 +595,15 @@ def brief(
     pin: str = "",
     runtime: str = "",
     graph_dir: Path | None = None,
+    plan_sha256: str | None = None,
 ) -> tuple[int, Record]:
-    """Emit a complete bounded snapshot or a delta against an acknowledged local snapshot."""
-    source = read_record(bundle)
-    snapshot = _snapshot(source, item_id)
+    """Project a local bundle or the checked records of a native plan."""
+    if plan_sha256 is None:
+        source = read_record(bundle)
+    else:
+        value, plan_sha256, _, _ = read_plan(bundle, expected=plan_sha256)
+        source = dict[str, object](items=value if isinstance(value, list) else [value])
+    snapshot = _snapshot(source, item_id, native_plan=plan_sha256 is not None)
     result: Record = {
         "command": "brief",
         "mode": "offline",
@@ -520,6 +611,8 @@ def brief(
         "permitted_effects": [],
         "status": "snapshot",
     }
+    if plan_sha256 is not None:
+        result["plan_sha256"] = plan_sha256
     if catalogue is not None:
         snapshot["skills"] = _skills(cast(Record, snapshot["task"]), catalogue, pin, runtime)
         snapshot["catalogue"] = {"digest": pin, "runtime": runtime}
@@ -551,7 +644,26 @@ def brief(
     return 0, result
 
 
-def apply_delta(previous: Record, delta: Record, *, expected_digest: str) -> Record:
+def _delta_plan_pin(previous: Record, delta: Record, expected: str | None) -> Record:
+    """Never infer plan freshness from an unchanged scoped task."""
+    if expected is None and "plan_sha256" not in previous and "plan_sha256" not in delta:
+        return {}
+    if (
+        not isinstance(expected, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected)
+        or delta.get("plan_sha256") != expected
+    ):
+        raise ValueError("independent plan digest required")
+    return {"plan_sha256": expected}
+
+
+def apply_delta(
+    previous: Record,
+    delta: Record,
+    *,
+    expected_digest: str,
+    expected_plan_sha256: str | None = None,
+) -> Record:
     """Reconstruct a read-only snapshot using an independently trusted current digest."""
     check_text(previous)
     check_text(delta)
@@ -575,6 +687,7 @@ def apply_delta(previous: Record, delta: Record, *, expected_digest: str) -> Rec
     ):
         raise ValueError("stale or inconsistent delta")
     return {
+        **_delta_plan_pin(previous, delta, expected_plan_sha256),
         "command": "brief",
         "mode": "offline",
         "status": "snapshot",

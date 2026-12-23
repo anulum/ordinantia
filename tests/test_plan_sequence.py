@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Commercial license available
+# © Concepts 1996–2026 Miroslav Šotek. All rights reserved.
+# © Code 2020–2026 Miroslav Šotek. All rights reserved.
+# ORCID: 0009-0009-3560-0851
+# Contact: www.anulum.li | protoscience@anulum.li
+# ORDINANTIA — concurrent native revisions
+"""Verify plan sequencing at the CLI boundary."""
+
+import hashlib
+import io
+import json
+import shutil
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier, Event
+from typing import Any
+
+from ordinantia.cli import main
+from ordinantia.plans import plan_revision
+from ordinantia.registries import SYNTHETIC_REGISTRY_DIR, RegistrySnapshot
+from ordinantia.schema_validation import WorkItemSchema
+
+
+def _call(directory: Path, name: str, *args: str) -> tuple[int, dict[str, Any]]:
+    stream = io.StringIO()
+    code = main([name, "--directory", str(directory), *args], stdout=stream)
+    return code, json.loads(stream.getvalue())
+
+
+def _pins(directory: Path = SYNTHETIC_REGISTRY_DIR) -> list[str]:
+    return [
+        "--closed-plan",
+        str(directory),
+        "--expect-registry-sha256",
+        RegistrySnapshot(directory).sha256,
+        "--expect-work-schema-sha256",
+        WorkItemSchema().sha256,
+    ]
+
+
+def _draft(path: Path, title: str, repo: str = "alpha-core") -> Path:
+    row = json.loads((Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes())
+    del row["definition_sha256"]
+    row.update(
+        title=title,
+        claimable=False,
+        id="ALPHA-1",
+        owner_group="ALPHA",
+        repositories=[repo],
+        lane="CORE",
+        legacy_ids=[],
+        obligations=[],
+        edges=[],
+    )
+    row["intake"]["source"] = "request"
+    raw = path.with_suffix(".raw")
+    raw.write_text(json.dumps([row]))
+    plan_revision(raw, expected=None, output=path)
+    return path
+
+
+def _advance(
+    folder: Path, draft: Path, base: str, pins: list[str] | None = None
+) -> tuple[int, dict[str, Any]]:
+    return _call(
+        folder,
+        "plan-advance",
+        *(pins or _pins()),
+        "--base",
+        base,
+        "--file",
+        str(draft),
+        "--expect-sha256",
+        hashlib.sha256(draft.read_bytes()).hexdigest(),
+    )
+
+
+def test_competing_revisions(tmp_path: Path) -> None:
+    """One winner, retained drafts, explicit reconciliation and no stale reuse after rollback."""
+    folder = tmp_path / "plan"
+    assert _call(folder, "plan-head")[0] == 4
+    folder.mkdir()
+    (folder / "README").touch()
+    assert _call(folder, "plan-head")[1]["base"] == "empty"
+    first = _draft(tmp_path / "a", "Original")
+    code, start = _advance(folder, first, "empty")
+    assert code == 0
+    assert start["closed_plan"] and start["source_sha256"] == start["sha256"]
+    drafts = [_draft(tmp_path / t, t) for t in ("left", "right")]
+    before = [p.read_bytes() for p in drafts]
+    registry = tmp_path / "registry"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    pins = _pins(registry)
+    barrier = Barrier(2)
+    racing = Event()
+    racing.set()
+
+    def meet(event: str, args: tuple[object, ...]) -> None:
+        """Hold each writer where it opens the registry, after its reading of the head."""
+        if racing.is_set() and event == "open" and args[0] == str(registry / "namespaces.json"):
+            barrier.wait(timeout=60)
+
+    def compete(p: Path) -> tuple[int, dict[str, Any]]:
+        return _advance(folder, p, start["base"], pins)
+
+    # The interpreter reports every opened file to the hook. It stays installed but idle.
+    sys.addaudithook(meet)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = sorted(pool.map(compete, drafts), key=lambda pair: pair[0])
+    racing.clear()
+    (ok, winner), (failed, loser) = results
+    assert (ok, failed) == (0, 2)
+    assert loser == {"mode": "offline", "status": "revision_conflict", "permitted_effects": []}
+    assert [p.read_bytes() for p in drafts] == before
+    assert _call(folder, "plan-head")[1]["base"] == winner["base"]
+    assert hashlib.sha256((folder / winner["file"]).read_bytes()).hexdigest() == winner["sha256"]
+    assert winner["revision"] == 2
+    original = folder / start["file"]
+    code, restored = _advance(folder, original, winner["base"])
+    assert code == 0 and restored["sha256"] == start["sha256"]
+    assert restored["base"] != start["base"]
+    assert _advance(folder, first, start["base"])[0] == 2
+    assert len(list(folder.glob("*.json"))) == 3
+    assert (folder / restored["file"]).read_bytes() == original.read_bytes()
+
+
+def test_invalid_sequence(tmp_path: Path) -> None:
+    """Reject gaps, unsequenced data, links, changed candidates and corrupt heads."""
+    folder = tmp_path / "plan"
+    assert _call(folder, "plan-head")[0] == 4
+    folder.mkdir()
+    (folder / "README").touch()
+    first = _draft(tmp_path / "draft", "Original")
+    assert (
+        _call(
+            folder,
+            "plan-advance",
+            *_pins(),
+            "--base",
+            "empty",
+            "--file",
+            str(first),
+            "--expect-sha256",
+            "0" * 64,
+        )[0]
+        == 4
+    )
+    assert not list(folder.glob("*.json"))
+    for name in (
+        "revision-00000000.json",
+        "revision-1.json",
+        "revision-00000002.json",
+        "other.json",
+        "revision-00000001.json",
+    ):
+        path = folder / name
+        path.write_text("{}")
+        assert _call(folder, "plan-head")[0] == 4
+        path.unlink()
+    (folder / "revision-00000001.json").symlink_to(first)
+    assert _advance(folder, first, "empty")[0] == 4
+    assert len(list(folder.glob("*.json"))) == 1
+
+
+def test_checked_history(tmp_path: Path) -> None:
+    """Never append a raw draft, a differently pinned file or an unresolved assignment."""
+    folder = tmp_path / "history"
+    folder.mkdir()
+    first = _draft(tmp_path / "candidate", "Original")
+
+    def refuse(path: Path, flags: list[str]) -> None:
+        code, report = _call(
+            folder,
+            "plan-advance",
+            "--base",
+            "empty",
+            "--file",
+            str(path),
+            "--expect-sha256",
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+            *flags,
+        )
+        assert code == 4 and report["status"] == "invalid_input"
+        assert not list(folder.iterdir())
+
+    refuse(first.with_suffix(".raw"), _pins())
+    altered = tmp_path / "formatted"
+    altered.write_bytes(first.read_bytes() + b" ")
+    refuse(altered, _pins())
+    for index in (3, 5):
+        flags = _pins()
+        flags[index] = "0" * 64
+        refuse(first, flags)
+    refuse(first, ["--closed-migration", *_pins()[1:]])
+    refuse(_draft(tmp_path / "other", "Other", "beta-engine"), _pins())
+    for name, key, value in (
+        ("lanes/ALPHA.json", "exclusive_seat_constraint", "private"),
+        ("repositories.json", "owner_resolution_needed", True),
+        ("repositories.json", "exclusive_seat_constraint", "private"),
+    ):
+        registry = tmp_path / (key + name.split("/")[0])
+        shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+        target = registry / name
+        data = json.loads(target.read_bytes())
+        data[name.split("/")[0].split(".")[0]][0][key] = value
+        target.write_text(json.dumps(data))
+        refuse(first, _pins(registry))
+
+
+def test_mismatched_vocabulary(tmp_path: Path) -> None:
+    """A correct digest cannot make a partial or extended class list compatible."""
+    folder = tmp_path / "history"
+    folder.mkdir()
+    draft = _draft(tmp_path / "candidate", "Same feature in both snapshots")
+    pin = hashlib.sha256(draft.read_bytes()).hexdigest()
+    registry = tmp_path / "registry"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path = registry / "classes.json"
+    document = json.loads(path.read_bytes())
+    classes = document["classes"]
+    assert json.loads(draft.read_bytes())[0]["class"] == "feature"
+    for rows in (
+        [row for row in classes if row["code"] != "release"],
+        [*classes, {**classes[0], "code": "other"}],
+        [None],
+        [{**classes[0], "code": []}, *classes[1:]],
+        [classes[0], *classes[:-1]],
+        classes[::-1],
+    ):
+        path.write_text(json.dumps({**document, "classes": rows}))
+        compatible = rows == classes[::-1]
+        flags = _pins(registry)
+        for mode, expected in (("--closed-plan", 0), ("--closed-migration", 2)):
+            stream = io.StringIO()
+            args = [
+                "review-drafts",
+                "--file",
+                str(draft),
+                "--expect-source-sha256",
+                pin,
+                mode,
+                *flags[1:],
+            ]
+            assert main(args, stdout=stream) == (expected if compatible else 4)
+            if not compatible:
+                assert json.loads(stream.getvalue())["status"] == "invalid_input"
+        code, _ = _call(
+            folder,
+            "plan-advance",
+            *flags,
+            "--base",
+            "empty",
+            "--file",
+            str(draft),
+            "--expect-sha256",
+            pin,
+        )
+        assert code == (0 if compatible else 4)
+        assert len(list(folder.iterdir())) == int(compatible)
+    assert hashlib.sha256(draft.read_bytes()).hexdigest() == pin

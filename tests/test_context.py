@@ -145,6 +145,55 @@ def test_skill_catalogue(tmp_path: Path) -> None:
     assert _call(path, *args[:-1], jcs_sha256(entries), code=4)["status"] == "invalid_input"
 
 
+def test_skill_aliases_and_streaming(tmp_path: Path) -> None:
+    """Preserve all names and verify even the last byte again on the next brief."""
+    import os
+
+    from ordinantia.records import INTAKE_LIMIT
+
+    bundle = tmp_path / "bundle"
+    bundle.write_text(json.dumps({"items": [json.loads(ITEM.read_text())]}))
+    index = tmp_path / "catalogue"
+    data = b"x" * (INTAKE_LIMIT + 1)
+    digest = hashlib.sha256(data).hexdigest()
+    body = tmp_path / digest
+    body.write_bytes(data)
+    entry = dict(
+        status="reviewed", runtimes=["local"], classes=["feature"], version="1", sha256=digest
+    )
+    entries = {"second": entry, "first": entry}
+    index.write_text(json.dumps(entries))
+    args = [
+        "--catalogue",
+        str(index),
+        "--runtime",
+        "local",
+        "--catalogue-digest",
+        jcs_sha256(entries),
+    ]
+    result = _call(bundle, *args)
+    assert result["snapshot"]["skills"] == [
+        {"name": name, "version": "1", "sha256": digest} for name in ("first", "second")
+    ]
+    with body.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        stream.write(b"y")
+    assert _call(bundle, *args, code=4)["status"] == "invalid_input"
+    copy = tmp_path / "copy"
+    copy.write_bytes(data)
+    body.unlink()
+    body.symlink_to(copy)
+    assert _call(bundle, *args, code=4)["status"] == "invalid_input"
+    body.unlink()
+    os.mkfifo(body)
+    assert _call(bundle, *args, code=4)["status"] == "invalid_input"
+    body.unlink()
+    body.mkdir()
+    before = len(os.listdir("/proc/self/fd"))
+    assert _call(bundle, *args, code=4)["status"] == "invalid_input"
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
 def test_scoped_graph(tmp_path: Path) -> None:
     """Emit exact, reproducible graph files after budget checks only."""
     task = json.loads(ITEM.read_text())

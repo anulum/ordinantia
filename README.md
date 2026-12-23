@@ -155,15 +155,53 @@ ordinantia review-drafts --file plan.json --closed-plan "$registry" \
   --expect-work-schema-sha256 "$schema_sha256"
 ```
 
+Give each non-container at least one acceptance gate for closed review.
+Every gate needs an ID of its own within the item. Use the same ID in
+different items only when the checks are intentionally shared. If a
+condition names `binding.item`, bind it to that item. Keep the scope
+digest in the condition consistent with the gate specification.
+Closed review checks the definitions. It never records a passing result
+for a gate. An unfinished draft can be stored before closure.
+
 Supply independently reviewed pins. Require exit zero, `closed_plan: true`,
 empty findings and no `closure_skipped`. Review missing targets with the
 owning project. Include the prerequisite in the reviewed scope when appropriate.
 Do not remove a dependency to pass. Findings identify one-based positions
 and can include consumers blocked by earlier errors.
 
+For an assigned ID, the prefix before the hyphen must match the task's
+`owner_group`. Both closed reviews flag a mismatch as `namespace_mismatch`.
+Check the assignment with the namespace owner. Keep draft UUIDs unchanged
+during editing. A dependency can target work owned by another namespace.
+
 Use `--closed-migration` separately when the entire batch must carry migration
 intake. Only that mode reports `closed_migration`. Both checks are offline
 and neither authorises execution or retirement of the source queue.
+
+Both closed checks and `plan-advance` require the same work classes in
+the registry and the schema. A missing, extra or repeated code stops the
+check even if no task uses it. Order does not matter. Check both snapshot
+versions before retrying. Use `validate --offline --migration-grades` to
+inspect individual class mismatches without appending a revision.
+
+### Repository scope of a lane
+
+Both closed reviews use the lane of the declared owner. A lane without
+`bound_repositories` allows any registered repository. When present,
+the field must be a nonempty array of distinct registered repository
+keys. A malformed binding invalidates the registry for closed review.
+Each item in that lane must name at least one repository and every
+named repository must be on that list.
+
+- `no_bound_target` means no permitted repository appears, including
+  when the item names none.
+- `additional_target` means at least one repository is permitted and
+  at least one is outside the list.
+
+Keep every real target in scope. For a handoff between repositories,
+create separate producer and consumer items with their own acceptance
+checks. Give the consumer a `depends_on` edge to the producer. Resolve
+unknown repository keys with the registry maintainer before review.
 
 ## Check a draft definition
 
@@ -205,6 +243,67 @@ at the measured revision. The check covers commit ancestry and the root
 tree. Reviewers still need to verify the actual evidence and working files.
 The offline CLI cannot resolve trusted pins from imported content.
 
+## Offline plans and task briefs
+
+Save native work items with `claimable` set to false. Use a fresh private
+output file for each revision. Keep the SHA-256 from the write receipt.
+
+```sh
+ordinantia plan-write --file draft.json --expect-sha256 "$draft_sha" --output v1.json
+ordinantia plan-read --file v1.json --expect-sha256 "$sha"
+ordinantia brief "$item" --plan v1.json --expect-sha256 "$sha"
+```
+
+For a new plan, add `--compose` to the write command to use local IDs
+such as `@build` in the draft. Use them for parents, edge targets and
+`binding.item` condition values. Inspect the saved definitions and retain
+their generated IDs on revision. Repeating the original composition creates
+different IDs. Text outside these references remains unchanged.
+
+For multiple authors on the same machine, dedicate an empty private
+directory to one plan. Keep input drafts outside it. Run `plan-head` and
+review the file at its reported digest before editing. Use the reported
+`base` token (`empty` initially). Save the edited array outside the
+directory with `plan-write`. Review that exact output and use its digest.
+Supply the registry directory and both independently reviewed digests.
+
+```sh
+ordinantia plan-head --directory "$directory"
+ordinantia plan-advance --directory "$directory" --base "$base" \
+  --file edited.json --expect-sha256 "$edited_sha" \
+  --closed-plan "$registry" --expect-registry-sha256 "$registry_sha256" \
+  --expect-work-schema-sha256 "$schema_sha256"
+```
+
+For an all-migration batch replace `--closed-plan` with `--closed-migration`.
+The append checks the complete graph and the exact bytes before linking
+a numbered revision. A task that needs a separate owner or restricted
+assignment decision stays in its private draft. Preserve every target.
+Use `review-drafts` for graph findings and confirm assignment rules with
+the responsible group. A successful link grants no execution authority.
+
+On exit 2 with `revision_conflict`, read the current head. Reconcile both
+drafts. A parser error can also exit 2. On any other error verify the
+head and the pinned inputs before retrying. Never retry
+with a new base without comparing the changes. Run the complete plan check
+on the new revision before sharing it. Restoring an earlier version means
+submitting its contents as another revision. This requires hard links and
+trusted writers who never change or remove numbered files. Separate copies
+of the directory do not coordinate with each other.
+
+The optional `brief_missing_severity` list in write and read receipts gives
+one-based positions in the plan. A draft can be stored before its severity
+is known. A brief checks the whole input bundle, so a single missing required
+severity can block every brief. Obtain the actual severity, edit a copy of
+the full definitions, omit the edited definitions' old digests and save a
+new revision. Other bundle rules still apply.
+
+A plan brief reports `plan_sha256` for the whole file and `digest` for the
+scoped snapshot. A child edit can leave its parent's snapshot unchanged.
+Compare the full file pin for plan freshness. Keep the full plan for editing.
+Use `--plan` only for reviewed private data. External material must go
+through held intake.
+
 ## Offline task briefs
 
 Run either entry point on a bundle already scoped to the reader. Both write
@@ -222,8 +321,10 @@ current rules, source evidence, approvals and lease before acting.
 
 For a delta, call `ordinantia.context.apply_delta(previous, delta,
 expected_digest=current_digest)` with parsed objects and a current digest
-obtained independently from the trusted producer. On mismatch fetch a fresh
-snapshot. Hashes identify content and confer no authority. Exit code 3 means
+obtained independently from the trusted producer. For a private plan also
+pass `expected_plan_sha256` from the reviewed current revision. The task digest
+can stay the same while another task changes. Never use the delta itself as
+the source of either expected digest. On mismatch fetch a fresh snapshot. Hashes identify content and confer no authority. Exit code 3 means
 the UTF-8 byte budget would be exceeded. Code 4 means invalid input. Discard
 the error response in either case. No partial task is returned.
 
@@ -232,7 +333,11 @@ reviewed RFC 8785 SHA-256 via `--catalogue-digest` and an exact `--runtime`.
 Map each skill name to a version, status, arrays of runtimes and classes, and
 a lowercase sha256 field. Store each procedure beside the index under its
 digest. Only matching reviewed entries with intact files produce references.
-Refresh the pin on withdrawal. The command neither runs nor transmits bodies.
+Use regular files in an operator-controlled directory. Each brief streams
+each distinct matching procedure once, checks its complete digest and
+keeps every matching name and version. A subsequent request verifies the
+files again. Refresh the pin on withdrawal. The command neither runs nor
+transmits bodies.
 
 For local retrieval add `--graph-dir` with a new directory in a private
 parent. The directory contains REMANENTIA-compatible `entities.jsonl` and

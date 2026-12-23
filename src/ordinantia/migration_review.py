@@ -14,6 +14,7 @@ from typing import cast
 from ordinantia.records import Record
 from ordinantia.registries import (
     RegistrySnapshot,
+    load_classes,
     load_lanes,
     load_namespaces,
     load_repositories,
@@ -26,10 +27,12 @@ from ordinantia.validator import (
     validate_work_bundle,
 )
 
+_Policy = tuple[str, frozenset[str]]
 
-def _lane_policies(registry: RegistrySnapshot) -> dict[tuple[str, str], str]:
+
+def _lane_policies(registry: RegistrySnapshot, keys: set[str]) -> dict[tuple[str, str], _Policy]:
     """Require a single unambiguous policy per declared namespace lane."""
-    policies: dict[tuple[str, str], str] = {}
+    policies: dict[tuple[str, str], _Policy] = {}
     for entry in cast(list[Record], load_namespaces(registry)["namespaces"]):
         owner = str(entry["code"])
         rows = load_lanes(owner, registry).get("lanes")
@@ -38,7 +41,7 @@ def _lane_policies(registry: RegistrySnapshot) -> dict[tuple[str, str], str]:
             raise ValueError("invalid lane roster")
         codes: set[str] = set()
         for row in rows:
-            code, policy = _lane_entry(row)
+            code, policy = _lane_entry(row, keys)
             codes.add(code)
             policies[owner, code] = policy
         if (
@@ -50,13 +53,28 @@ def _lane_policies(registry: RegistrySnapshot) -> dict[tuple[str, str], str]:
     return policies
 
 
-def _lane_entry(row: object) -> tuple[str, str]:
+def _binding(row: Record, keys: set[str]) -> frozenset[str]:
+    """Only absence means unrestricted. Reject ambiguous or stale registry entries."""
+    if "bound_repositories" not in row:
+        return frozenset()
+    values = row["bound_repositories"]
+    if not isinstance(values, list) or not values:
+        raise ValueError("invalid repository binding")
+    allowed: set[str] = set()
+    for key in values:
+        if not isinstance(key, str) or key not in keys or key in allowed:
+            raise ValueError("invalid repository binding")
+        allowed.add(key)
+    return frozenset(allowed)
+
+
+def _lane_entry(row: object, keys: set[str]) -> tuple[str, _Policy]:
     if not isinstance(row, dict):
         raise ValueError("invalid lane entry")
     code, policy = row.get("code"), row.get("lane_policy")
     if not isinstance(code, str) or policy not in ("standard", "security_non_openai"):
         raise ValueError("invalid lane policy")
-    return code, policy
+    return code, (policy, _binding(row, keys))
 
 
 def _target_checks(
@@ -64,19 +82,29 @@ def _target_checks(
 ) -> None:
     repos = cast(list[Record], load_repositories(registry)["repositories"])
     keys = {str(repo["repo_key"]) for repo in repos}
-    policies = _lane_policies(registry)
+    policies = _lane_policies(registry, keys)
     for item in items:
         local = issues[str(item["id"])]
-        if not keys.issuperset(cast(list[str], item["repositories"])):
+        targets = set(cast(list[str], item["repositories"]))
+        if not keys.issuperset(targets):
             local.add("unknown_repository")
         policy = policies.get((str(item["owner_group"]), str(item["lane"])))
         if policy is None:
             local.add("unknown_lane")
-        elif policy != item["lane_policy"]:
+            continue
+        expected, bound = policy
+        if expected != item["lane_policy"]:
             local.add("lane_policy_mismatch")
+        if bound and bound.isdisjoint(targets):
+            local.add("no_bound_target")
+        elif bound and not bound.issuperset(targets):
+            local.add("additional_target")
 
 
 def _local_checks(item: Record, ids: set[str], issues: set[str], *, migration: bool) -> None:
+    namespace = str(item["id"]).partition("-")[0]
+    if namespace != "draft" and namespace != item["owner_group"]:
+        issues.add("namespace_mismatch")
     if "definition_sha256" not in item:
         issues.add("missing_digest")
     if item["claimable"]:
@@ -121,6 +149,20 @@ def _cycle_holds(graph: dict[str, set[str]], ids: set[str]) -> set[str]:
     return set()
 
 
+def _check_classes(registry: RegistrySnapshot, schema: WorkItemSchema) -> None:
+    """Check the whole vocabulary even when all used names exist on both sides."""
+    rows = load_classes(registry).get("classes")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("code"), str) for row in rows
+    ):
+        raise ValueError("invalid class registry")
+    labels = [row.get("code") for row in rows]
+    properties = cast(dict[str, dict[str, list[str]]], schema.document()["properties"])
+    expected = properties["class"]["enum"]
+    if len(labels) != len(expected) or set(labels) != set(expected):
+        raise ValueError("incompatible work classes")
+
+
 def closed_review(
     items: list[Record],
     rows: list[Record],
@@ -132,6 +174,7 @@ def closed_review(
     """Report when invalid shapes prevent checking closure for the entire batch."""
     if validate_registries(registry):
         raise ValueError("invalid migration registries")
+    _check_classes(registry, schema)
     mode = "closed_migration" if migration else "closed_plan"
     metadata: Record = {mode: True, "registry_sha256": registry.sha256}
     if any("schema" in cast(list[str], row["issues"]) for row in rows):

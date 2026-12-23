@@ -459,11 +459,8 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
     """Emit a plan revision, an offline batch report or a single definition receipt."""
     from ordinantia.context import definition_receipt, review_drafts
     from ordinantia.jcs import rigor_json
-    from ordinantia.plans import plan_revision
 
-    if args.work_command in {"plan-write", "plan-read"}:
-        report = plan_revision(args.file, expected=args.expect_sha256, output=args.output)
-    elif args.work_command == "review-drafts":
+    if args.work_command == "review-drafts":
         report = review_drafts(
             args.file,
             expected=args.expect_source_sha256,
@@ -478,20 +475,80 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
     return 2 if report.get("findings") else 0
 
 
+def _plan_command(args: argparse.Namespace, stream: TextIO) -> int:
+    """Emit a private revision or a sequence receipt."""
+    from ordinantia.jcs import canonicalise_jcs, rigor_json
+
+    if args.work_command in {"plan-head", "plan-advance"}:
+        from ordinantia.plan_sequence import advance_plan, plan_head
+
+        receipt = (
+            plan_head(args.directory)
+            if args.work_command == "plan-head"
+            else advance_plan(
+                args.directory,
+                args.base,
+                args.file,
+                args.expect_sha256,
+                registry_dir=args.closed_plan or args.closed_migration,
+                registry_pin=args.expect_registry_sha256,
+                schema_pin=args.expect_work_schema_sha256,
+                migration=args.closed_migration is not None,
+            )
+        )
+        stream.write(canonicalise_jcs(receipt) + "\n")
+        return 2 if receipt.get("status") == "revision_conflict" else 0
+    from ordinantia.plans import plan_revision
+
+    result = plan_revision(
+        args.file, expected=args.expect_sha256, output=args.output, compose=args.compose
+    )
+    stream.write(rigor_json(result) + "\n")
+    return 0
+
+
+def _follow_up_command(args: argparse.Namespace, stream: TextIO) -> int:
+    """Validate the previous and current work bundles before projecting a delta."""
+    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.obligations import queue_projection
+    from ordinantia.records import read_record
+
+    bundle = read_record(args.bundle)
+    prior = read_record(args.since_bundle) if args.since_bundle else None
+    if prior is not None:
+        from ordinantia.validator import validate_work_bundle
+
+        if validate_work_bundle(prior) or validate_work_bundle(bundle):
+            raise ValueError("invalid work export")
+    payload = queue_projection(
+        bundle,
+        previous=prior,
+        smallest=args.smallest,
+        require_history=args.require_history,
+    )
+    stream.write(canonicalise_jcs(payload) + "\n")
+    return 0
+
+
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
     from ordinantia.context import (
         brief,
         intake,
         intake_events,
-        read_record,
         receive,
     )
     from ordinantia.jcs import canonicalise_jcs, rigor_json
-    from ordinantia.obligations import queue_projection
 
     try:
-        if args.work_command in {"plan-write", "plan-read", "review-drafts", "definition-digest"}:
+        if args.work_command in {
+            "plan-head",
+            "plan-advance",
+            "plan-write",
+            "plan-read",
+        }:
+            return _plan_command(args, stream)
+        if args.work_command in {"review-drafts", "definition-digest"}:
             return _native_definitions(args, stream)
         if args.work_command == "receive":
             received = receive(
@@ -506,6 +563,11 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
             receipt = intake_events(sys.stdin.buffer)
             stream.write(canonicalise_jcs(receipt) + "\n")
             return 0
+        if args.work_command == "brief" and (
+            (args.plan is None) != (args.expect_sha256 is None)
+            or (args.plan is not None and args.external)
+        ):
+            raise ValueError("only private plans accept and require a file pin")
         if args.work_command == "intake" or getattr(args, "external", False):
             receipt = intake(
                 Path(args.bundle),
@@ -515,24 +577,14 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
             stream.write(canonicalise_jcs(receipt) + "\n")
             return 0
         if args.work_command == "follow-up":
-            bundle = read_record(args.bundle)
-            prior = read_record(args.since_bundle) if args.since_bundle else None
-            if prior is not None:
-                from ordinantia.validator import validate_work_bundle
-
-                if validate_work_bundle(prior) or validate_work_bundle(bundle):
-                    raise ValueError("invalid work export")
-            payload = queue_projection(
-                bundle, previous=prior, smallest=args.smallest, require_history=args.require_history
-            )
-            stream.write(canonicalise_jcs(payload) + "\n")
-            return 0
+            return _follow_up_command(args, stream)
         if args.work_command == "why":
             code, payload = _offline_why(str(args.item_id), Path(args.bundle))
         else:
             code, payload = brief(
-                Path(args.bundle),
+                args.plan if args.plan is not None else Path(args.bundle),
                 args.item_id,
+                plan_sha256=args.expect_sha256,
                 limit=args.max_bytes,
                 previous=args.previous,
                 catalogue=args.catalogue,
@@ -626,6 +678,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _validate_args(args)
     elif subcmd in {
         "definition-digest",
+        "plan-head",
+        "plan-advance",
         "plan-read",
         "plan-write",
         "review-drafts",
@@ -755,9 +809,31 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         plan.add_argument("--file", type=Path, required=True)
         plan.add_argument("--expect-sha256", required=name == "plan-read", help="Input SHA-256")
         plan.add_argument("--json", action="store_true", default=True)
-        plan.set_defaults(output=None)
+        plan.set_defaults(output=None, compose=False)
         if name == "plan-write":
+            plan.add_argument(
+                "--compose",
+                action="store_true",
+                help="Resolve local @names and fill missing technical fields for new drafts.",
+            )
             plan.add_argument("--output", type=Path, required=True)
+
+    for name, description in (
+        ("plan-head", "Return the base token of a private local plan directory."),
+        ("plan-advance", "Append a native plan using the reviewed base token."),
+    ):
+        seq = sub.add_parser(name, help=description)
+        seq.add_argument("--directory", type=Path, required=True)
+        seq.add_argument("--json", action="store_true", default=True)
+        if name == "plan-advance":
+            check = seq.add_mutually_exclusive_group(required=True)
+            check.add_argument("--closed-plan", type=Path)
+            check.add_argument("--closed-migration", type=Path)
+            seq.add_argument("--expect-registry-sha256", required=True)
+            seq.add_argument("--expect-work-schema-sha256", required=True)
+            seq.add_argument("--base", required=True)
+            seq.add_argument("--file", type=Path, required=True)
+            seq.add_argument("--expect-sha256", required=True)
 
     review = sub.add_parser(
         "review-drafts", help="Check an offline JSON array of up to 1000 definitions for gaps."
@@ -801,7 +877,10 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
     brief_cmd.add_argument("item_id")
-    brief_cmd.add_argument("--bundle", required=True)
+    source = brief_cmd.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bundle")
+    source.add_argument("--plan", type=Path, help="Read a saved private plan by file digest.")
+    brief_cmd.add_argument("--expect-sha256", help="Required with --plan only.")
     brief_cmd.add_argument("--external", action="store_true", help="Return only a held receipt.")
     brief_cmd.add_argument("--previous", type=Path, help="Prior full JSON snapshot.")
     brief_cmd.add_argument("--max-bytes", type=int, default=8192)

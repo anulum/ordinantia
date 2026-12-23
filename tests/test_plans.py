@@ -13,7 +13,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ordinantia.cli import main
+from ordinantia.context import apply_delta
 from ordinantia.jcs import jcs_sha256
 from ordinantia.records import INTAKE_LIMIT
 
@@ -138,3 +141,205 @@ def test_delta_carries_a_changed_number_type(tmp_path: Path) -> None:
     delta = answer(1.0, "--previous", str(older))
     assert delta["status"] == "delta"
     assert '"weight": 1.0' in json.dumps(delta["replace"])
+
+
+def _brief(path: Path, *args: str, code: int = 0) -> dict[str, Any]:
+    stream = io.StringIO()
+    argv = ["brief", "AGENTIC-42", "--plan", str(path), *args]
+    assert main(argv, stdout=stream) == code, stream.getvalue()
+    return dict(json.loads(stream.getvalue()))
+
+
+def test_plan_severity_positions(tmp_path: Path) -> None:
+    """Storage never invents severity or hides other rows that block a brief."""
+    src, target = tmp_path / "draft", tmp_path / "plan"
+    item = _item()
+    item["edges"] = []
+    missing = {**item, "id": "AGENTIC-43"}
+    del missing["severity"]
+    rows = [
+        item,
+        missing,
+        {**missing, "id": "AGENTIC-44", "kind": "container"},
+        {**missing, "id": "AGENTIC-45", "severity": None},
+    ]
+    src.write_bytes(_compact(rows))
+    write = _run(src, "--output", str(target))
+    assert write["brief_missing_severity"] == [2, 4]
+    assert "Čas" not in str(write)
+    pin = ("--expect-sha256", write["sha256"])
+    read = _run(target, *pin)
+    assert read["brief_missing_severity"] == [2, 4]
+    assert "severity" not in read["plan"][1]
+    assert read["plan"][3]["severity"] is None
+    assert _brief(target, *pin, code=4)["status"] == "invalid_input"
+
+
+def test_pinned_plan_briefs(tmp_path: Path) -> None:
+    """Both native shapes project the same task while preserving distinct full pins."""
+    src = tmp_path / "draft"
+    item = _item()
+    item["edges"] = []
+    previous = tmp_path / "snapshot"
+    target, pin, current = tmp_path, ("", ""), dict[str, Any]()
+    for index, value in enumerate((item, [item])):
+        target = tmp_path / str(index)
+        src.write_text(json.dumps(value))
+        write = _run(src, "--output", str(target))
+        assert "brief_missing_severity" not in write
+        pin = ("--expect-sha256", write["sha256"])
+        current = _brief(target, *pin)
+        assert current["plan_sha256"] == write["sha256"]
+        assert current["permitted_effects"] == []
+        if index == 0:
+            previous.write_text(json.dumps(current))
+        else:
+            old = json.loads(previous.read_bytes())
+            assert current["digest"] == old["digest"]
+            assert current["plan_sha256"] != old["plan_sha256"]
+            delta = _brief(target, *pin, "--previous", str(previous))
+            assert delta["plan_sha256"] == write["sha256"]
+            assert delta["replace"] == {} and delta["remove"] == []
+            assert (
+                apply_delta(
+                    old,
+                    delta,
+                    expected_digest=current["digest"],
+                    expected_plan_sha256=write["sha256"],
+                )
+                == current
+            )
+            stripped = dict(delta)
+            del stripped["plan_sha256"]
+            for patch, expected in (
+                (delta, None),
+                (delta, old["plan_sha256"]),
+                (stripped, None),
+                (stripped, write["sha256"]),
+                (dict(delta, plan_sha256="bad"), "bad"),
+                (dict(delta, plan_sha256=old["plan_sha256"]), write["sha256"]),
+            ):
+                with pytest.raises(ValueError, match="independent plan digest"):
+                    apply_delta(
+                        old, patch, expected_digest=current["digest"], expected_plan_sha256=expected
+                    )
+    graph = tmp_path / "private"
+    for flags in ((), ("--expect-sha256", "0" * 64), (*pin, "--external")):
+        result = _brief(target, *flags, "--graph-dir", str(graph), code=4)
+        assert result == {"command": "brief", "mode": "offline", "status": "invalid_input"}
+    size = len(_compact([current])) - 2 + 1
+    assert _brief(target, *pin, "--max-bytes", str(size - 1), code=3)["status"] == "budget_exceeded"
+    assert not graph.exists()
+
+
+def test_private_plan_task_fidelity(tmp_path: Path) -> None:
+    """Keep the whole selected definition without leaking unrelated rows or changing bundles."""
+    draft, plan = tmp_path / "draft", tmp_path / "plan"
+    task = _item()
+    task.update(edges=[], legacy_ids=["NOTE-42"])
+    other = {
+        **task,
+        "id": "AGENTIC-43",
+        "obligations": [],
+        "shards": [],
+        "legacy_ids": ["NOTE-43"],
+        "title": "Unrelated private title",
+    }
+    draft.write_bytes(_compact([task, other]))
+    pin = _run(draft, "--output", str(plan))["sha256"]
+    read = _run(plan, "--expect-sha256", pin)
+    result = _brief(plan, "--expect-sha256", pin)
+    assert other["title"] not in json.dumps(result)
+    assert result["snapshot"]["task"] == read["plan"][0]
+    assert result["snapshot"]["task"]["claimable"] is False
+    assert result["permitted_effects"] == []
+    bundle = tmp_path / "bundle"
+    bundle.write_text(json.dumps({"items": read["plan"]}))
+    stream = io.StringIO()
+    assert main(["brief", task["id"], "--bundle", str(bundle)], stdout=stream) == 0
+    assert "legacy_ids" not in json.loads(stream.getvalue())["snapshot"]["task"]
+
+
+def test_closed_acceptance(tmp_path: Path) -> None:
+    """Drafts remain editable. A complete plan requires unambiguous checks bound to its task."""
+    from ordinantia.condition_dsl import ConditionExpression
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    fixture = _item()
+    fixture.update(
+        id="ALPHA-1",
+        owner_group="ALPHA",
+        lane="CORE",
+        repositories=["alpha-core"],
+        legacy_ids=[],
+        obligations=[],
+        edges=[],
+    )
+    fixture["intake"]["source"] = "request"
+    gate = fixture["acceptance"][0]
+    other = {**fixture, "id": "ALPHA-2", "edges": [{"kind": "depends_on", "target": "ALPHA-1"}]}
+    wrong = ConditionExpression.build("eq", reference="binding.item", value="ALPHA-2")
+    scope = ConditionExpression.build("eq", reference="binding.scope_sha256", value="a" * 64)
+    draft = tmp_path / "draft"
+    for index, (gates, issue, positions) in enumerate(
+        [
+            ([gate], None, []),
+            (
+                [{**gate, "condition": scope.to_dict(), "spec": {"scope_sha256": "a" * 64}}],
+                None,
+                [],
+            ),
+            ([], "missing_acceptance", []),
+            (
+                [gate, {**gate, "spec": {"criterion": "Other evidence"}}],
+                "ambiguous_gate_id",
+                [1, 2],
+            ),
+            ([{**gate, "gate_id": "  "}], "ambiguous_gate_id", [1]),
+            ([{**gate, "condition": wrong.to_dict()}], "invalid_gate_condition", [1]),
+            ([{**gate, "condition": scope.to_dict()}], "invalid_gate_condition", [1]),
+        ]
+    ):
+        target = tmp_path / str(index)
+        draft.write_text(json.dumps([{**fixture, "acceptance": gates}, other]))
+        receipt = _run(draft, "--output", str(target))
+        saved = target.read_bytes()
+        assert _run(target, "--expect-sha256", receipt["sha256"])["plan"][0]["acceptance"] == gates
+        out = io.StringIO()
+        code = main(
+            ["review-drafts", "--file", str(target), "--closed-plan", str(SYNTHETIC_REGISTRY_DIR)],
+            stdout=out,
+        )
+        assert code == (2 if issue else 0), out.getvalue()
+        report = json.loads(out.getvalue())
+        assert report["findings"] == (
+            [
+                {"position": 1, "issues": [issue], "incomplete_gates": positions},
+                {"position": 2, "issues": ["blocked_dependency"], "incomplete_gates": []},
+            ]
+            if issue
+            else []
+        )
+        assert report["permitted_effects"] == [] and target.read_bytes() == saved
+        assert "ALPHA-" not in out.getvalue() and gate["gate_id"] not in out.getvalue()
+
+    container = {**fixture, "kind": "container", "acceptance": []}
+    container["intake"] = {**fixture["intake"], "source": "migration"}
+    draft.write_text(json.dumps([container]))
+    target = tmp_path / "container"
+    _run(draft, "--output", str(target))
+    out = io.StringIO()
+    assert (
+        main(
+            [
+                "review-drafts",
+                "--file",
+                str(target),
+                "--closed-migration",
+                str(SYNTHETIC_REGISTRY_DIR),
+            ],
+            stdout=out,
+        )
+        == 0
+    ), out.getvalue()
+    assert json.loads(out.getvalue())["findings"] == []

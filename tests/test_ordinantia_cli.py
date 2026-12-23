@@ -363,6 +363,19 @@ def test_closed_migration(tmp_path: Path) -> None:
     second = draft(2)
     third = draft(3, ("needs_artifact", 2))
     assert run([third, second, first], 0) == {}
+    for uid, mismatch in (
+        ("BETA-2", True),
+        ("draft-00000000-0000-7000-8000-000000000002", False),
+    ):
+        producer = {**draft(2), "id": uid}
+        consumer = {**draft(3), "edges": [{"kind": "depends_on", "target": uid}]}
+        for record in (producer, consumer):
+            del record["definition_sha256"]
+            record["definition_sha256"] = jcs_sha256(record)
+        expected_issues = {1: ["namespace_mismatch"], 2: ["blocked_dependency"]}
+        assert run([producer, consumer], 2 if mismatch else 0) == (
+            expected_issues if mismatch else {}
+        )
     catalog = io.StringIO()
     assert main(["schema-catalog", "--json"], stdout=catalog) == 0
     expected = json.loads(catalog.getvalue())["schemas"]["work_item.v1.schema.json"]
@@ -510,6 +523,32 @@ def test_closed_migration(tmp_path: Path) -> None:
     original = lane_file.read_bytes()
     lanes = json.loads(original)
     core, sec = lanes["lanes"]
+
+    def bind(value: object) -> None:
+        rows = [{**core, "bound_repositories": value}, sec]
+        lane_file.write_text(json.dumps({**lanes, "lanes": rows}))
+
+    invalid_binding: object
+    for invalid_binding in (None, [], "alpha-core", [{}], ["unknown"], ["alpha-core"] * 2):
+        bind(invalid_binding)
+        run([draft(2)], 4)
+    bind(["alpha-core", "beta-engine"])
+    assert run([draft(2)], 0) == {}
+    bind(["alpha-core"])
+    for targets, finding in (
+        ([], "no_bound_target"),
+        (["beta-engine"], "no_bound_target"),
+        (["alpha-core", "beta-engine"], "additional_target"),
+        (["alpha-core"], ""),
+    ):
+        revised = draft(2)
+        del revised["definition_sha256"]
+        revised["repositories"] = targets
+        revised["definition_sha256"] = jcs_sha256(revised)
+        assert run([revised], 2 if finding else 0) == ({1: [finding]} if finding else {})
+    lane_file.write_bytes(original)
+    assert run([draft(2)], 0) == {}
+
     for invalid in (None, [None], [core], [core, sec, sec], [core, {"code": "SEC"}]):
         lane_file.write_text(json.dumps({**lanes, "lanes": invalid}))
         run([draft(2)], 4)
@@ -620,6 +659,22 @@ def test_closed_native_plan(tmp_path: Path) -> None:
     migration = check("review-drafts", *flags, "--closed-migration", registry, code=2)
     assert "not_migration" in str(migration["findings"])
     assert plan.read_bytes() == saved
+    restricted = tmp_path / "restricted"
+    shutil.copytree(registry, restricted)
+    roster = restricted / "lanes/ALPHA.json"
+    lanes = json.loads(roster.read_bytes())
+    lanes["lanes"][0]["bound_repositories"] = ["alpha-core"]
+    roster.write_text(json.dumps(lanes))
+    bound_mode = ("--closed-plan", str(restricted))
+    assert check("review-drafts", *flags, *bound_mode)["findings"] == []
+    source.write_text(json.dumps([{**first, "repositories": []}, second]))
+    held = tmp_path / "held.json"
+    check("plan-write", "--file", str(source), "--output", str(held))
+    blocked = check("review-drafts", "--file", str(held), *bound_mode, code=2)
+    assert blocked["findings"] == [
+        {"position": 1, "issues": ["no_bound_target"], "incomplete_gates": []},
+        {"position": 2, "issues": ["blocked_dependency"], "incomplete_gates": []},
+    ]
     first.update(
         lane="UNKNOWN",
         repositories=["unknown"],

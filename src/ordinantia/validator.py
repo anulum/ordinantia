@@ -315,6 +315,11 @@ def _landings_ok(rows: object, required: dict[str, HistoryPin]) -> bool:
     return not pending
 
 
+def requires_severity(kind: str) -> bool:
+    """Apply VAL-13's severity rule consistently to drafts and work bundles."""
+    return kind not in ("container", "review")
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
@@ -438,7 +443,7 @@ def _check_item_rules(
     # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
     if kind != "container":
         required_keys = ["owner_group", "class", "estimate_hours", "intake"]
-        if kind != "review":
+        if requires_severity(kind):
             required_keys.append("severity")
         for req_k in required_keys:
             if (_estimate(item) if req_k == "estimate_hours" else item.get(req_k)) is None:
