@@ -25,18 +25,49 @@ containers =
     ordinantia
 exhaustive = true
 layers =
-    cli | dry_run | service | service_store | publication_host
+    cli | dry_run | regeneration | operator_recovery | service_runtime
+    operator_issuer
+    operator_provider
+    core_transport
+    service_host
+    service | index_recovery | publication_host | witness_recovery
+    listing | witness_resolution | witness_policy
+    service_store | witness_ledger | witness_destinations
+    witness_outbox
+    witness_range
     publication | completion | writer | blind | submission | verification | paired_release | maintenance
     plan_admission | receipts | conformance | storage
     landing | admission | work_graph
     seats | context
-    delivery
+    delivery | migration_review
     board
     recovery | witness
     generators | validator | importers | crypto
+    registries
     journal | records | obligations
     scanner | practices
     standard_packs
     condition_dsl
-    jcs | schema_validation | registries | publication_gate | model_check | leases | history
+    jcs | schema_validation | publication_gate | model_check | leases | history
     schema_documents
+
+[importlinter:contract:entrypoints]
+name = Offline commands and service entry points remain independent
+type = independence
+modules =
+    ordinantia.cli
+    ordinantia.dry_run
+    ordinantia.service
+    ordinantia.publication_host
+
+[importlinter:contract:store]
+name = Commands and services use the store through their domain adapters
+type = forbidden
+source_modules =
+    ordinantia.cli
+    ordinantia.service
+    ordinantia.dry_run
+    ordinantia.publication_host
+forbidden_modules =
+    ordinantia.service_store
+allow_indirect_imports = true
