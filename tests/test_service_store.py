@@ -191,7 +191,11 @@ def volume_root() -> Path:
 
 @pytest.fixture
 def service_path() -> Iterator[Path]:
-    """Use a disposable directory on storage accepted by the actual service policy."""
+    """Use a disposable directory on storage accepted by the actual service policy.
+
+    The volume may forbid execution. A namespace repository needs its push refusal to run, so tests
+    keep such a repository elsewhere, as a host does.
+    """
     root = volume_root()
     root = importers.validate_non_root_scratch_root(root, allowed_scratch_roots=(root,))
     with TemporaryDirectory(dir=root, prefix=".ordinantia-service-") as directory:
@@ -1549,7 +1553,7 @@ def test_reader_generation_handoff(service_path: Path, route: str) -> None:
         assert len(list(journal.verified_digests(writer))) == 1
 
 
-def test_signed_reader_recovery(service_path: Path) -> None:
+def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
     """Rebuild from signed namespace commits and withdraw on independent authority loss."""
     import asyncio
     import hashlib
@@ -1574,7 +1578,7 @@ def test_signed_reader_recovery(service_path: Path) -> None:
     key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
     graph = {"ABC-1": definition("ABC-1"), "DEF-1": definition("DEF-1", parent="ABC-1")}
     heads = {
-        uid[:3]: publish(service_path / uid[:3], json.dumps(row).encode(), uid)
+        uid[:3]: publish(tmp_path / uid[:3], json.dumps(row).encode(), uid)
         for uid, row in graph.items()
     }
     pins = {uid: str(row["definition_sha256"]) for uid, row in graph.items()}
@@ -1664,7 +1668,7 @@ def test_signed_reader_recovery(service_path: Path) -> None:
             await task
         assert feed() is None
         active = update
-        publish(service_path / "DEF", b"{}", "DEF-1")
+        publish(heads["DEF"].repository, b"{}", "DEF-1")
         with pytest.raises(PermissionError, match="namespace head"):
             await feed.follow_signed(once(update), publication=publication, current=current)
         assert feed() is None
@@ -1802,7 +1806,7 @@ def test_signed_reader_recovery(service_path: Path) -> None:
         assert capture_restart(writer) == raw
 
 
-def test_offline_index_operator(service_path: Path) -> None:
+def test_offline_index_operator(service_path: Path, tmp_path: Path) -> None:
     """Restore a private projection from a real signed graph without touching execution state."""
     import hashlib
     import io
@@ -1826,7 +1830,7 @@ def test_offline_index_operator(service_path: Path) -> None:
     key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
     graph = {"ABC-1": definition("ABC-1"), "DEF-1": definition("DEF-1", parent="ABC-1")}
     heads = {
-        uid[:3]: publish(service_path / uid[:3], json.dumps(row).encode(), uid)
+        uid[:3]: publish(tmp_path / uid[:3], json.dumps(row).encode(), uid)
         for uid, row in graph.items()
     }
     source = Snapshot("local", heads, jcs_sha256(graph))
