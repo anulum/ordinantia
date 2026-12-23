@@ -260,3 +260,48 @@ def test_mismatched_vocabulary(tmp_path: Path) -> None:
         assert code == (0 if compatible else 4)
         assert len(list(folder.iterdir())) == int(compatible)
     assert hashlib.sha256(draft.read_bytes()).hexdigest() == pin
+
+
+def test_unresolved_answers_hold_the_revision(tmp_path: Path) -> None:
+    """Keep diagnostics positional and allow descriptive uses of TODO in titles."""
+    history = tmp_path / "history"
+    history.mkdir()
+    good = _draft(tmp_path / "good", "Check the TODO export")
+    code, receipt = _advance(history, good, "empty")
+    assert code == 0
+    prior = history / receipt["file"]
+    before = prior.read_bytes()
+    rows = json.loads(before)
+    row = rows[0]
+    del row["definition_sha256"]
+    row.update(title="  ＴＢＤ  ", outcome="   ")
+    row["intake"]["record_ref"] = "UnKnown"
+    gate = row["acceptance"][0]
+    gate.update(gate_id="TBC", spec={"criterion": "fixme"})
+    raw = tmp_path / "raw"
+    raw.write_text(json.dumps(rows))
+    draft = tmp_path / "changed"
+    plan_revision(raw, expected=None, output=draft)
+    out = io.StringIO()
+    args = [
+        "review-drafts",
+        "--file",
+        str(draft),
+        "--expect-source-sha256",
+        hashlib.sha256(draft.read_bytes()).hexdigest(),
+        *_pins(),
+    ]
+    assert main(args, stdout=out) == 2
+    (finding,) = json.loads(out.getvalue())["findings"]
+    assert finding["position"] == 1
+    assert finding["issues"] == [
+        "unresolved_criterion_1",
+        "unresolved_gate_id_1",
+        "unresolved_outcome",
+        "unresolved_record_ref",
+        "unresolved_title",
+    ]
+    assert "UnKnown" not in out.getvalue()
+    base = _call(history, "plan-head")[1]["base"]
+    assert _advance(history, draft, base)[0] == 4
+    assert list(history.iterdir()) == [prior] and prior.read_bytes() == before

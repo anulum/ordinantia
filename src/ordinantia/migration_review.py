@@ -7,6 +7,7 @@
 # ORDINANTIA — offline migration batch review
 """Check a self-contained draft set without disclosing or changing its contents."""
 
+import unicodedata
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 from typing import cast
@@ -101,6 +102,32 @@ def _target_checks(
             local.add("additional_target")
 
 
+def _unresolved(value: str) -> bool:
+    """Compare the whole answer only. Never rewrite the source or a pinned value."""
+    visible = "".join(ch for ch in value if unicodedata.category(ch) not in {"Cc", "Cf"})
+    answer = unicodedata.normalize("NFKC", visible).strip().casefold()
+    return answer in {"", "tbd", "todo", "fixme", "tbc", "unknown", "to be determined"}
+
+
+def _answer_checks(item: Record, issues: set[str]) -> None:
+    """Check explicit answers after schema validation, including gate positions."""
+    for field in ("title", "outcome"):
+        if _unresolved(str(item[field])):
+            issues.add(f"unresolved_{field}")
+    if _unresolved(str(cast(Record, item["intake"])["record_ref"])):
+        issues.add("unresolved_record_ref")
+    for pos, gate in enumerate(cast(list[Record], item["acceptance"]), 1):
+        if str(gate["gate_id"]).strip() and _unresolved(str(gate["gate_id"])):
+            issues.add(f"unresolved_gate_id_{pos}")
+        spec = cast(Record, gate.get("spec", {}))
+        if (
+            "criterion" in spec
+            and isinstance(spec["criterion"], str)
+            and _unresolved(spec["criterion"])
+        ):
+            issues.add(f"unresolved_criterion_{pos}")
+
+
 def _local_checks(item: Record, ids: set[str], issues: set[str], *, migration: bool) -> None:
     namespace = str(item["id"]).partition("-")[0]
     if namespace != "draft" and namespace != item["owner_group"]:
@@ -187,6 +214,7 @@ def closed_review(
     for position, item in enumerate(items, 1):
         local = issues[str(item["id"])]
         _local_checks(item, ids, local, migration=migration)
+        _answer_checks(item, local)
         if position in by_position:
             local.update(cast(list[str], by_position[position]["issues"]))
     bundle: Record = {"items": items}
