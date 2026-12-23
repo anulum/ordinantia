@@ -11,18 +11,24 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
 from collections import namedtuple
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
 import pytest
 
-from ordinantia import importers
+from ordinantia import __version__, importers
 from ordinantia.cli import main
 from ordinantia.importers import (
     RAMFS_MAGIC,
@@ -40,6 +46,39 @@ _EXT4_MAGIC = 0xEF53
 
 def _fake_persistent_fs(_path: Path) -> int:
     return _EXT4_MAGIC
+
+
+@contextmanager
+def _swapping(path: Path, versions: Sequence[bytes]) -> Iterator[None]:
+    """Replace a real file by one version after the other while the block runs."""
+    stop = threading.Event()
+    stage = path.with_name("stage")
+
+    def swap() -> None:
+        for data in itertools.cycle(versions):
+            if stop.is_set():
+                return
+            stage.write_bytes(data)
+            stage.replace(path)
+
+    writer = threading.Thread(target=swap)
+    writer.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        writer.join()
+
+
+def _scan_until_refused(message: str, *, plans: list[Path]) -> None:
+    """Repeat a scan until a swap falls into the moment that the refusal names."""
+    for _ in range(10_000):
+        try:
+            import_namespace_readonly("LAB", planning_files=plans)
+        except RuntimeError as refusal:
+            if message in str(refusal):
+                return
+    pytest.fail(f"no swap met the scan: {message}")
 
 
 def _create_sample_sqlite(db_path: Path, *, wal: bool = False, quoted_cols: bool = False) -> None:
@@ -689,9 +728,7 @@ def test_source_identity_and_missing_input_boundaries(tmp_path: Path) -> None:
         import_namespace_readonly("LAB", planning_files=[b])
 
 
-def test_programme_obligations_keep_distinct_occurrences(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_programme_obligations_keep_distinct_occurrences(tmp_path: Path) -> None:
     """Identical task names never collapse different scopes or historical pins."""
     table = tmp_path / "owners.tsv"
     first = "LAB-INT01\tA"
@@ -709,10 +746,10 @@ def test_programme_obligations_keep_distinct_occurrences(
         table.write_text(bad)
         with pytest.raises(ValueError, match="TSV"):
             import_namespace_readonly("LAB", planning_files=[table])
-    versions = iter([b"task\nLAB-1", b"task\nLAB-2"])
-    monkeypatch.setattr(Path, "read_bytes", lambda _: next(versions))
-    with pytest.raises(RuntimeError, match="read-only"):
-        import_namespace_readonly("LAB", planning_files=[table])
+    rows_of = [b"task\n" + b"LAB-%d\n" % number * 300 for number in (1, 2)]
+    table.write_bytes(rows_of[0])
+    with _swapping(table, rows_of):
+        _scan_until_refused("read-only", plans=[table])
 
 
 def test_review_table_preserves_work_dependencies_and_gates(tmp_path: Path) -> None:
@@ -738,7 +775,7 @@ def test_review_table_preserves_work_dependencies_and_gates(tmp_path: Path) -> N
     assert "acceptance" in cast(list[str], b["missing_fields"])
 
 
-def test_reviewed_snapshot_rejects_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reviewed_snapshot_rejects_drift(tmp_path: Path) -> None:
     """A change to an early same-name source invalidates review even with unchanged counts."""
     a, b = [tmp_path / k / "TODO.md" for k in ("a", "b")]
     for p in (a, b):
@@ -764,16 +801,9 @@ def test_reviewed_snapshot_rejects_drift(tmp_path: Path, monkeypatch: pytest.Mon
     assert main(args, stdout=output) == 2
     refusal = json.loads(output.getvalue())
     assert "stale changeset" in refusal["error"] and "changeset" not in refusal
-    original = Path.read_bytes
-
-    def edit_first(path: Path) -> bytes:
-        if path == b:
-            a.write_text("- [ ] Another edit\n")
-        return original(path)
-
-    monkeypatch.setattr(Path, "read_bytes", edit_first)
-    with pytest.raises(RuntimeError, match="changed during scan"):
-        import_namespace_readonly("LAB", planning_files=[a, b])
+    b.write_text("- [ ] Item\n" * 300)
+    with _swapping(a, [b"- [ ] Another edit\n", b"- [ ] Edited item\n"]):
+        _scan_until_refused("changed during scan", plans=[a, b])
 
 
 def test_tsv_only_projects_known_evidence_fields(tmp_path: Path) -> None:
@@ -1019,7 +1049,29 @@ def test_register_conflicts_remain_reviewable_without_fragments(tmp_path: Path) 
     assert reasons["9"] == "continuation_of:8"
 
 
-def test_import_receipt_binds_full_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _run_other_version(folder: Path, args: list[str]) -> tuple[int, str]:
+    """Run the command of a copied package that states another version."""
+    package = folder / "ordinantia"
+    if not package.exists():
+        ignored = shutil.ignore_patterns("__pycache__")
+        shutil.copytree(Path(importers.__file__).parent, package, ignore=ignored)
+        source = package / "__init__.py"
+        text = source.read_text(encoding="utf-8")
+        assert text.count(f'"{__version__}"') == 1
+        source.write_text(text.replace(f'"{__version__}"', '"9.9.9"'), encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-B", "-m", "ordinantia.cli", *args],
+        cwd=folder,
+        env={**os.environ, "PYTHONPATH": str(folder)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.stderr == ""
+    return run.returncode, run.stdout
+
+
+def test_import_receipt_binds_full_output(tmp_path: Path) -> None:
     """A change outside the changeset still invalidates the reviewed report."""
     path = tmp_path / "private-plan.md"
     path.write_text("- [ ] Private label Ω\n- [ ] Private label Ω\n", encoding="utf-8")
@@ -1038,12 +1090,10 @@ def test_import_receipt_binds_full_output(tmp_path: Path, monkeypatch: pytest.Mo
         assert receipt["changeset_id"] == ident and receipt["source_count"] == 1
         assert receipt["total_candidates"] == 2
         assert "private" not in output.getvalue().lower()
-    monkeypatch.setattr("ordinantia.cli.__version__", "changed")
-    assert main(args, stdout=io.StringIO()) == 0
-    output = io.StringIO()
-    assert main([*args, *pin], stdout=output) == 2
-    assert json.loads(output.getvalue())["error"] == "import report digest mismatch"
-    assert "private" not in output.getvalue().lower()
+    assert _run_other_version(tmp_path / "other", args)[0] == 0
+    code, text = _run_other_version(tmp_path / "other", [*args, *pin])
+    assert code == 2 and json.loads(text)["error"] == "import report digest mismatch"
+    assert "private" not in text.lower()
     path.unlink()
     for scan in (args, args[:3]):
         output = io.StringIO()
@@ -1052,7 +1102,7 @@ def test_import_receipt_binds_full_output(tmp_path: Path, monkeypatch: pytest.Mo
         assert "private" not in output.getvalue().lower()
 
 
-def test_attach_evidence_to_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_attach_evidence_to_review(tmp_path: Path) -> None:
     """Preserve two obligations even when their target and control are identical."""
     root = tmp_path / "bundle"
     root.mkdir()
@@ -1096,16 +1146,12 @@ def test_attach_evidence_to_review(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     holds.write_text('{"LAB-42":[{"comparison":2,"check":"offset"}]}')
     for check in (pin, reviewed):
         assert main(args + one + two + check, stdout=io.StringIO()) == 2
-    original = Path.read_bytes
-
-    def change_during_scan(path: Path) -> bytes:
-        if path == plan:
-            holds.write_bytes(b"changed")
-        return original(path)
-
-    monkeypatch.setattr(Path, "read_bytes", change_during_scan)
-    output = io.StringIO()
-    assert main(args + two + ["--json"], stdout=output) == 2
+    plan.write_text("task\tscope\n" + "LAB-42\tindexed\n" * 300)
+    with _swapping(holds, [b"changed", b"changed again"]):
+        for _ in range(10_000):
+            output = io.StringIO()
+            if main(args + two + ["--json"], stdout=output) == 2:
+                break
     assert json.loads(output.getvalue())["error"] == "evidence changed during scan"
 
 

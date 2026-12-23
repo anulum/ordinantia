@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from dataclasses import replace
 from graphlib import CycleError
@@ -233,14 +235,27 @@ def test_namespace_push_refusal(tmp_path: Path) -> None:
         source.check_heads()
 
 
-def test_configuration_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_configuration_pass(tmp_path: Path) -> None:
+    """Run the passes in a process that starts with its own shared configuration."""
+    (tmp_path / "extra").write_text("[user]\n name = test\n")
+    (tmp_path / "shared").write_text("[include]\n path = extra\n")
+    code = "import sys; from tests.test_work_graph import check_passes; check_passes(sys.argv[1])"
+    subprocess.run(
+        [sys.executable, "-B", "-c", code, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "shared"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+        check=True,
+    )
+
+
+def check_passes(folder: str) -> None:
     """Reload shared includes and worktree restrictions on every pass."""
-    shared = tmp_path / "shared"
+    tmp_path = Path(folder)
     extra = tmp_path / "extra"
-    extra.write_text("[user]\n name = test\n")
-    shared.write_text("[include]\n path = extra\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(shared))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     heads = {
         name: publish(tmp_path / name, json.dumps(definition(name + "-1")).encode(), name + "-1")
         for name in ("ABC", "DEF")
