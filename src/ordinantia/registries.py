@@ -15,6 +15,7 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import cast
 
 from jsonschema import Draft202012Validator
 
@@ -29,6 +30,7 @@ _REPO_ROW_SCHEMA_PATH = (
     Path(__file__).resolve().parent / "schemas" / "registry_repository.v1.schema.json"
 )
 
+_DEFAULT_LANE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{1,23}$")
 _NAMESPACE_CODE_RE = re.compile(r"^[A-Z][A-Z0-9]{1,7}$")
 _VENDOR_SEAT_RE = re.compile(r"\b(?:claude|gemini|codex|grok|kimi)-[0-9a-f]{4,}\b", re.IGNORECASE)
 
@@ -201,7 +203,9 @@ def _repository_row_validator() -> Draft202012Validator:
 
 
 def _validate_namespace_entries(
-    ns_doc: dict[str, object], registry_dir: RegistrySource
+    ns_doc: dict[str, object],
+    registry_dir: RegistrySource,
+    scopes: dict[str, tuple[object, object]],
 ) -> tuple[set[str], list[str]]:
     """Validate namespaces.json entries, VAL-02 safety, lanes files and role neutrality."""
     raw_namespaces = ns_doc.get("namespaces")
@@ -230,6 +234,7 @@ def _validate_namespace_entries(
         except FileNotFoundError:
             errors.append(f"VAL-02: missing lanes file for namespace {code!r}")
             continue
+        scopes[code] = (entry.get("lanes"), lane.get("lanes"))
         if lane.get("namespace") != code:
             errors.append(f"VAL-02: lanes/{code}.json namespace mismatch")
     return known_ns, errors
@@ -310,10 +315,50 @@ def _validate_repository_entries(repos_doc: dict[str, object], known_ns: set[str
     return errors
 
 
+def _allows_default(row: dict[str, object], key: str, keys: set[str]) -> bool:
+    """Only a missing binding is unrestricted."""
+    if row.get("lane_policy") not in ("standard", "security_non_openai"):
+        return False
+    if "bound_repositories" not in row:
+        return True
+    bound = row["bound_repositories"]
+    return (
+        isinstance(bound, list)
+        and key in bound
+        and all(isinstance(target, str) and target in keys for target in bound)
+        and len(bound) == len(set(bound))
+    )
+
+
+def _default_available(lane: str, key: str, keys: set[str], scope: tuple[object, object]) -> bool:
+    if not _DEFAULT_LANE_RE.fullmatch(lane):
+        return False
+    declared, rows = scope
+    if not isinstance(declared, list) or declared.count(lane) != 1 or not isinstance(rows, list):
+        return False
+    matches = [row for row in rows if isinstance(row, dict) and row.get("code") == lane]
+    return len(matches) == 1 and _allows_default(matches[0], key, keys)
+
+
+def _default_errors(doc: dict[str, object], scopes: dict[str, tuple[object, object]]) -> list[str]:
+    """Use only already validated repository identities and the same lane reads."""
+    rows = cast(list[dict[str, str]], doc["repositories"])
+    keys = {r["repo_key"] for r in rows}
+    return [
+        f"VAL-13: unavailable default lane at repository row[{idx}]"
+        for idx, row in enumerate(rows)
+        if "default_lane" in row
+        and not _default_available(
+            row["default_lane"], row["repo_key"], keys, scopes[row["owner_group"]]
+        )
+    ]
+
+
 def validate_registries(registry_dir: RegistrySource) -> tuple[str, ...]:
     """Validate cross-registry invariants (VAL-02, VAL-13, VAL-22, R1, R8)."""
     ns_doc = load_namespaces(registry_dir)
-    known_ns, errors = _validate_namespace_entries(ns_doc, registry_dir)
+    scopes: dict[str, tuple[object, object]] = {}
+    known_ns, errors = _validate_namespace_entries(ns_doc, registry_dir, scopes)
     if not known_ns:
         return tuple(errors)
 
@@ -323,6 +368,8 @@ def validate_registries(registry_dir: RegistrySource) -> tuple[str, ...]:
         errors.append("VAL-13: invalid repository registry input")
     else:
         errors.extend(_validate_repository_entries(repositories, known_ns))
+        if not errors:
+            errors.extend(_default_errors(repositories, scopes))
 
     for name, doc in load_policy_registries(registry_dir).items():
         serialised = json.dumps(doc, sort_keys=True).lower()

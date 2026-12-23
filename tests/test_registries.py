@@ -370,3 +370,72 @@ def test_registry_snapshot_namespace_shape(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="invalid"):
             RegistrySnapshot(root)
     assert any("must match" in issue for issue in validate_registries(root))
+
+
+def test_repository_default_lane(tmp_path: Path) -> None:
+    """A default must resolve once in the owner's roster and permit this repository."""
+    from ordinantia.registries import RegistrySnapshot
+
+    root = tmp_path / "registry"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, root)
+    repos = root / "repositories.json"
+    catalog = json.loads(repos.read_bytes())
+    row = catalog["repositories"][0]
+    assert row["repo_key"] == "alpha-core"
+    row["default_lane"] = "CORE"
+    repos.write_text(json.dumps(catalog))
+    lanes = root / "lanes/ALPHA.json"
+    doc = json.loads(lanes.read_bytes())
+    core, sec = doc["lanes"]
+    assert validate_registries(root) == ()
+    frozen = RegistrySnapshot(root)
+    refusal = ("VAL-13: unavailable default lane at repository row[0]",)
+    for values in (
+        [sec],
+        [core, core],
+        None,
+        [None],
+        [{**core, "lane_policy": "custom"}],
+        [{**core, "bound_repositories": "alpha-core"}],
+        [{**core, "bound_repositories": []}],
+        [{**core, "bound_repositories": ["alpha-site"]}],
+        [{**core, "bound_repositories": ["alpha-core", "alpha-core"]}],
+        [{**core, "bound_repositories": ["alpha-core", None]}],
+    ):
+        lanes.write_text(json.dumps({**doc, "lanes": values}))
+        assert validate_registries(RegistrySnapshot(root)) == refusal
+    core["bound_repositories"] = ["alpha-site", "alpha-core"]
+    lanes.write_text(json.dumps(doc))
+    assert validate_registries(root) == ()
+    namespaces = root / "namespaces.json"
+    groups = json.loads(namespaces.read_bytes())
+    for roster in (None, ["SEC"], ["CORE", "CORE"]):
+        groups["namespaces"][0]["lanes"] = roster
+        namespaces.write_text(json.dumps(groups))
+        assert validate_registries(root) == refusal
+    assert validate_registries(frozen) == ()
+
+
+def test_default_lane_matches_task_vocabulary(tmp_path: Path) -> None:
+    """Matching documents cannot make a lane eligible that no task may name."""
+    from ordinantia.schema_validation import validate_instance
+
+    item = Path(__file__).parent / "fixtures" / "positive" / "work_item.v1.json"
+    task = json.loads(item.read_bytes())
+    seen = set()
+    for index, lane in enumerate(
+        ("CORE", "A1", "9A", "A_B-C", "A" * 24, "A" * 25, "A", "-A", "core", "bad lane")
+    ):
+        root = tmp_path / str(index)
+        shutil.copytree(SYNTHETIC_REGISTRY_DIR, root)
+        for relative in ("namespaces.json", "lanes/ALPHA.json"):
+            path = root / relative
+            path.write_text(path.read_text().replace('"CORE"', json.dumps(lane)))
+        repos = root / "repositories.json"
+        catalog = json.loads(repos.read_bytes())
+        catalog["repositories"][0]["default_lane"] = lane
+        repos.write_text(json.dumps(catalog))
+        usable = not validate_instance("work_item.v1", {**task, "lane": lane})
+        assert (validate_registries(root) == ()) is usable, lane
+        seen.add(usable)
+    assert seen == {True, False}
