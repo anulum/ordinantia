@@ -178,10 +178,21 @@ def test_volume_policy_precedes_any_sqlite_write(tmp_path: Path) -> None:
     assert not (tmp_path / "uwg.sqlite").exists()
 
 
+def volume_root() -> Path:
+    """Return a folder on persistent storage that the repository checks and Git pass over.
+
+    Another test may copy or check the whole repository at the same time.
+    """
+    own = os.environ.get("ORDINANTIA_TEST_VOLUME")
+    root = Path(own) if own else Path(__file__).resolve().parents[1] / ".tool-cache"
+    root.mkdir(exist_ok=True)
+    return root
+
+
 @pytest.fixture
 def service_path() -> Iterator[Path]:
     """Use a disposable directory on storage accepted by the actual service policy."""
-    root = Path(os.environ.get("ORDINANTIA_TEST_VOLUME", Path(__file__).resolve().parents[1]))
+    root = volume_root()
     root = importers.validate_non_root_scratch_root(root, allowed_scratch_roots=(root,))
     with TemporaryDirectory(dir=root, prefix=".ordinantia-service-") as directory:
         yield Path(directory)

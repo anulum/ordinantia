@@ -13,7 +13,6 @@ import asyncio
 import base64
 import hashlib
 import json
-import os
 import socket as net
 import sqlite3
 import ssl
@@ -55,7 +54,7 @@ from ordinantia.witness_resolution import (
     install,
 )
 from tests.test_journal import claim, initialise
-from tests.test_service_store import _append
+from tests.test_service_store import _append, volume_root
 from tests.test_witness import PIN, START
 from tests.test_witness_ledger import _ledger
 from tests.test_witness_range import LEDGER, Issuer
@@ -687,9 +686,8 @@ def test_tls_operator(tmp_path: Path) -> None:
                 with pytest.raises(sqlite3.ProgrammingError):
                     conn.execute("SELECT 1")
 
-    root = Path(os.environ.get("ORDINANTIA_TEST_VOLUME", Path(__file__).resolve().parents[1]))
     with (
-        TemporaryDirectory(dir=root) as folder,
+        TemporaryDirectory(dir=volume_root()) as folder,
         closing(sqlite3.connect(tmp_path / "journal.sqlite")) as db,
     ):
         path = Path(folder)
