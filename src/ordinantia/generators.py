@@ -963,7 +963,7 @@ def generate_conformance_attestation(
     predicate: dict[str, object] = {
         "schema_version": "conformance_predicate.v1",
         "repository": str(profile["repository"]).lower(),
-        "release_version": str(profile.get("release_version", "0.1.0")),
+        "release_version": profile.get("release_version"),
         "effective_profile_lock_sha256": lock_sha,
         "generated_at_utc": generated_at_utc,
         "standards": [

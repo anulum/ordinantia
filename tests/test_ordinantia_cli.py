@@ -26,10 +26,10 @@ from ordinantia import __version__
 from ordinantia.cli import add_synapse_parsers, main
 
 
-def test_cli_version_and_invalid_invocation() -> None:
+def test_cli_version_and_invalid_invocation(capsys: pytest.CaptureFixture[str]) -> None:
     """Version exits cleanly and unknown flags fail with exit code 4."""
-    assert __version__ == "0.1.0"
     assert main(["--version"]) == 0
+    assert capsys.readouterr().out.strip().endswith(__version__)
     assert main(["--unknown-flag"]) == 4
     assert main([]) == 4
 

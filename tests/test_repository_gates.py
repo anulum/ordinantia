@@ -43,6 +43,7 @@ from check_source_provenance import main as prov_main
 from check_workflow_policy import main as wf_main
 from check_workflow_policy import validate_workflow_policy
 from normalize_wheel import normalize
+from ordinantia import __version__
 from preflight import main as preflight_main
 from preflight import run_preflight
 
@@ -227,6 +228,24 @@ def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
     assert "version_mismatch" in codes3
     assert meta_main(["--root", str(repo3)], stdout=io.StringIO()) == 2
     assert preflight_main(["--root", str(repo3)], stdout=io.StringIO()) == 2
+
+
+@pytest.mark.parametrize(
+    "carrier", [".zenodo.json", "CITATION.cff", "codemeta.json", "src/ordinantia/__init__.py"]
+)
+def test_metadata_gate_names_a_carrier_with_another_version(tmp_path: Path, carrier: str) -> None:
+    """Every file that states the version states the one of the package metadata."""
+    repo = _copy_repo(tmp_path)
+    path = repo / carrier
+    text = path.read_text(encoding="utf-8")
+    assert text.count(__version__) == 1
+    path.write_text(text.replace(__version__, f"{__version__}1"), encoding="utf-8")
+    mismatched = [
+        issue.path
+        for issue in validate_repository_metadata(repo)
+        if issue.code == "version_mismatch"
+    ]
+    assert mismatched == [carrier]
 
 
 def test_metadata_gate_refuses_a_fragment_missing_from_the_release_notes(tmp_path: Path) -> None:

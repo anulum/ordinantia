@@ -672,6 +672,14 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
             generated_at_utc="not-a-timestamp",
             internal_preview=True,
         )
+    unversioned = {key: value for key, value in base_prof.items() if key != "release_version"}
+    with pytest.raises(ValueError, match="release_version"):
+        generate_conformance_attestation(
+            unversioned,
+            signer=signer,
+            generated_at_utc="2026-12-07T04:00:00Z",
+            internal_preview=True,
+        )
 
     # 7. Validation failures: invalid status, R41 missing evidence, E1 omnibus reuse,
     #    E2 framework without mapping / openssf without badge, E3 unsigned planned, VAL-30 leak

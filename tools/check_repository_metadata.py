@@ -107,6 +107,11 @@ EXCLUDED_WALK_DIRS = frozenset(
 # The default types of towncrier; pyproject.toml configures none of its own. A fragment
 # of any other type is left out of the release notes without a message.
 FRAGMENT_NAME = re.compile(r"[^.]+\.(?:bugfix|doc|feature|misc|removal)\.md")
+# The text files that state the version of the package, with the line that states it.
+VERSION_LINES = (
+    ("CITATION.cff", "version: {}"),
+    ("src/ordinantia/__init__.py", '__version__ = "{}"'),
+)
 FORBIDDEN_WORKGRAPH_DIRS = frozenset({"work.git", "uwg_runtime"})
 FORBIDDEN_WORKGRAPH_SUFFIXES = frozenset(
     {".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".db"}
@@ -154,6 +159,16 @@ def _fragment_issues(root: Path) -> list[MetadataIssue]:
     ]
 
 
+def _version_issues(root: Path, version: str) -> list[MetadataIssue]:
+    """Name every text file that states another version than the package metadata."""
+    issues = []
+    for rel, line in VERSION_LINES:
+        path = root / rel
+        if path.is_file() and line.format(version) not in path.read_text("utf-8").splitlines():
+            issues.append(MetadataIssue(rel, "version_mismatch"))
+    return issues
+
+
 def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
     """Validate identity, licence parity, domain descriptor and tree boundaries."""
     issues = _fragment_issues(root)
@@ -191,6 +206,8 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
                 version = str(proj.get("version", ""))
                 if not version:
                     issues.append(MetadataIssue("pyproject.toml", "missing_version"))
+                else:
+                    issues.extend(_version_issues(root, version))
                 if proj.get("license") != SPDX_LICENCE:
                     issues.append(MetadataIssue("pyproject.toml", "wrong_licence"))
                 if not proj.get("requires-python"):
@@ -209,8 +226,6 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         cit = citation_path.read_text(encoding="utf-8")
         if f"license: {SPDX_LICENCE}" not in cit:
             issues.append(MetadataIssue("CITATION.cff", "wrong_licence"))
-        if version and f"version: {version}" not in cit:
-            issues.append(MetadataIssue("CITATION.cff", "version_mismatch"))
 
     for rel, expected_lic, check_repo in (
         (".zenodo.json", SPDX_LICENCE, False),
