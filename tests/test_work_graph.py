@@ -286,9 +286,10 @@ def test_nonblocking_references_in_signed_snapshot(tmp_path: Path) -> None:
     pq = MLDSA65PrivateKey.generate()
     key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
 
-    def read(constraint: str, remedy: str) -> dict[str, Document]:
+    def read(constraint: str, remedy: str, parent: str | None = None) -> dict[str, Document]:
+        limit = [{"kind": "constrains_only", "target": constraint}]
         rows = {
-            "ABC-1": definition("ABC-1", edges=[{"kind": "constrains_only", "target": constraint}]),
+            "ABC-1": definition("ABC-1", edges=limit, parent=parent),
             "DEF-1": definition("DEF-1", edges=[{"kind": "remediates", "target": remedy}]),
         }
         heads = {
@@ -300,7 +301,10 @@ def test_nonblocking_references_in_signed_snapshot(tmp_path: Path) -> None:
         return snapshot.read(proof, key)
 
     assert set(read("DEF-1", "ABC-1")) == {"ABC-1", "DEF-1"}
-    with pytest.raises(PermissionError, match="unresolved graph"):
+    with pytest.raises(PermissionError, match="unresolved graph reference"):
         read("draft-019a2f00-1111-7222-8333-444455556666", "ABC-1")
-    with pytest.raises(PermissionError, match="unresolved graph"):
+    with pytest.raises(PermissionError, match="unresolved graph reference"):
         read("DEF-1", "XYZ-1")
+    assert set(read("DEF-1", "ABC-1", parent="DEF-1")) == {"ABC-1", "DEF-1"}
+    with pytest.raises(PermissionError, match="unresolved graph dependency"):
+        read("DEF-1", "ABC-1", parent="ABC-2")

@@ -98,6 +98,12 @@ def _validator(name: str, raw: bytes) -> Draft202012Validator:
     return Draft202012Validator(parse_document(raw, name), format_checker=_UTC_FORMAT_CHECKER)
 
 
+def _accepts(name: str, raw: bytes, record: object) -> bool:
+    """Check one record against exact contract bytes. Both contracts describe a JSON object."""
+    validator = _validator(name, raw)
+    return isinstance(record, dict) and bool(validator.is_valid(record))
+
+
 @dataclass(frozen=True)
 class WorkItemSchema:
     """Capture one work contract for item validation and migration grades."""
@@ -113,7 +119,7 @@ class WorkItemSchema:
 
     def accepts(self, item: dict[str, object]) -> bool:
         """Use the validator bound to this exact document."""
-        return bool(_validator("work_item.v1", self._raw).is_valid(item))
+        return _accepts("work_item.v1", self._raw, item)
 
     def document(self) -> dict[str, object]:
         """Give the grade checker a private copy of the same contract."""
@@ -136,4 +142,4 @@ def validate_instance(name: str, instance: object) -> tuple[str, ...]:
 def valid_event(event: object) -> bool:
     """Check journal envelopes against the current packaged event contract."""
     name = "event.v1"
-    return bool(_validator(name, _schema_bytes(name)).is_valid(event))
+    return _accepts(name, _schema_bytes(name), event)

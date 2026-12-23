@@ -79,13 +79,13 @@ class WorkHost:
                     ),
                     queue=self.pressure,
                 )
-                if self.settlement is not None:
-                    evidence = self.settlement()
+                evidence = None if self.settlement is None else self.settlement()
+                if evidence is not None:
                     evidence.verify(db, raw, pin)
 
                 def build() -> ExecutionService:
                     # The peer handshake awaited network I/O. Reuse the pins, never the verdict.
-                    if self.settlement is not None:
+                    if evidence is not None:
                         evidence.verify(db, raw, pin)
                         peer.lease.require_binding(peer, self.namespace)
                     return self._service(monitor)

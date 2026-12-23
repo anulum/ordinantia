@@ -175,8 +175,8 @@ def _verify(
         raise ValueError(_REFUSED)
     namespaces = _check_policy(policy, changeset)
     # Each check uses the same chain. A single gate must cover every namespace.
-    for scope in sorted(set(policy.namespace_scopes.values())):
-        gate = verify_delegation_chain(
+    *_, gate = (
+        verify_delegation_chain(
             policy.root,
             chain,
             leaf_role="rigor_gate",
@@ -184,6 +184,8 @@ def _verify(
             anchored_time=policy.anchor,
             revocation_lists=[(policy.revocations, ())],
         )
+        for scope in sorted(set(policy.namespace_scopes.values()))
+    )
     payload = _verify_signatures(_canonical(envelope_bytes), gate)
     expires = _check_statement(policy, changeset, payload, compute_key_stem(gate), namespaces)
     verify_window(policy.root, policy.revocations, chain, policy.anchor, expires)

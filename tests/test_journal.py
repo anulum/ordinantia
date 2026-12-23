@@ -647,14 +647,15 @@ def test_reject_inconsistent_notification() -> None:
         delivery.SessionIdentity(DEST, " ", "operator")
     session = delivery.SessionIdentity(DEST, "test-key", "operator")
     mark = Watermark(1, "a" * 64)
-    payload = {"type": "work.event_published", "uwgseq": 1, "event_sha256": mark.event_sha256}
-    for bad in (
-        dict(payload, type="chat"),
-        dict(payload, uwgseq=True),
-        dict(payload, event_sha256="b" * 64),
-    ):
+    good = {"type": "work.event_published", "uwgseq": 1, "event_sha256": mark.event_sha256}
+    changes: list[dict[str, object]] = [
+        {"type": "chat"},
+        {"uwgseq": True},
+        {"event_sha256": "b" * 64},
+    ]
+    for change in changes:
         with pytest.raises(ValueError, match="notification"):
-            delivery.prepare_attempt(session, "work.event_published", mark, bad)
+            delivery.prepare_attempt(session, "work.event_published", mark, {**good, **change})
 
 
 def test_session_reconnect_and_supersession() -> None:
