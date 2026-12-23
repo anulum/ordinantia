@@ -14,7 +14,7 @@ import json
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
@@ -68,6 +68,30 @@ def test_golden_positive_and_pinned_single_rule_negative_fixtures(name: str) -> 
     errors = validate_instance(name, neg)
     assert len(errors) == 1, (name, errors)
     assert EXPECTED_NEGATIVE_ERRORS[name] in errors[0]
+
+
+def _with_suffix(value: object, suffix: str) -> Iterator[object]:
+    """Yield one copy of a record for every text in it, with the suffix after that text."""
+    if isinstance(value, str):
+        yield value + suffix
+    elif isinstance(value, dict):
+        for key, entry in value.items():
+            for changed in _with_suffix(entry, suffix):
+                yield {**value, key: changed}
+    elif isinstance(value, list):
+        for index, entry in enumerate(value):
+            for changed in _with_suffix(entry, suffix):
+                yield [*value[:index], changed, *value[index + 1 :]]
+
+
+@pytest.mark.parametrize("name", SCHEMA_NAMES)
+def test_a_line_break_after_a_closed_text_is_refused(name: str) -> None:
+    """An identity followed by a line break is another text and no valid identity."""
+    record = json.loads((FIXTURES / "positive" / f"{name}.json").read_text(encoding="utf-8"))
+    spaced = [bool(validate_instance(name, row)) for row in _with_suffix(record, " ")]
+    broken = [bool(validate_instance(name, row)) for row in _with_suffix(record, "\n")]
+    assert True in spaced
+    assert broken == spaced
 
 
 def test_schema_loader_and_datetime_format_checker_edge_cases() -> None:

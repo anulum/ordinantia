@@ -10,10 +10,45 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Final, Protocol, cast
 
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import SchemaError, ValidationError
+from jsonschema.validators import extend
+
+
+class ContractValidator(Protocol):
+    """Check of records against one packaged contract."""
+
+    def is_valid(self, instance: object) -> bool:
+        """Tell whether the record meets the contract."""
+        ...
+
+    def iter_errors(self, instance: object) -> Iterator[ValidationError]:
+        """Name every place where the record leaves the contract."""
+        ...
+
+
+def _matches(
+    _validator: object, pattern: str, value: object, _schema: object
+) -> Iterator[ValidationError]:
+    """Read a closing dollar sign as the end of the text, as JSON Schema defines it.
+
+    Python also lets it match before a last line break. An identity and the same identity with a
+    line break after it would then both pass.
+    """
+    closed = pattern.removesuffix("$") + r"\Z" if pattern.endswith("$") else pattern
+    if isinstance(value, str) and re.search(closed, value) is None:
+        yield ValidationError(f"{value!r} does not match {pattern!r}")
+
+
+CONTRACT_VALIDATOR: Final = cast(Callable[..., Callable[..., ContractValidator]], extend)(
+    Draft202012Validator, {"pattern": _matches}
+)
+"""Class that checks records against the packaged contracts."""
 
 
 class SchemaIdentityError(ValueError):

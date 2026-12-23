@@ -16,10 +16,16 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import FormatChecker
 from jsonschema.exceptions import SchemaError
 
-from .schema_documents import SchemaIdentityError, parse_document, read_document
+from .schema_documents import (
+    CONTRACT_VALIDATOR,
+    ContractValidator,
+    SchemaIdentityError,
+    parse_document,
+    read_document,
+)
 
 SCHEMA_NAMES = (
     "work_item.v1",
@@ -93,9 +99,9 @@ def load_schema(name: str) -> dict[str, object]:
 
 
 @lru_cache(maxsize=len(SCHEMA_NAMES))
-def _validator(name: str, raw: bytes) -> Draft202012Validator:
+def _validator(name: str, raw: bytes) -> ContractValidator:
     """Keep checked contracts private and bind the bytes to the requested identity."""
-    return Draft202012Validator(parse_document(raw, name), format_checker=_UTC_FORMAT_CHECKER)
+    return CONTRACT_VALIDATOR(parse_document(raw, name), format_checker=_UTC_FORMAT_CHECKER)
 
 
 def _accepts(name: str, raw: bytes, record: object) -> bool:

@@ -17,11 +17,9 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import cast
 
-from jsonschema import Draft202012Validator
-
 from .jcs import jcs_sha256
 from .records import INTAKE_LIMIT, bounded_bytes, decode_record
-from .schema_documents import read_document
+from .schema_documents import CONTRACT_VALIDATOR, ContractValidator, read_document
 
 #: Packaged purely synthetic example registry for tests and documentation only.
 SYNTHETIC_REGISTRY_DIR = Path(__file__).resolve().parent / "examples" / "synthetic_registries"
@@ -196,10 +194,10 @@ def load_owners(registry_dir: RegistrySource) -> dict[str, object]:
     return _read_json_object(registry_dir, "OWNERS")
 
 
-def _repository_row_validator() -> Draft202012Validator:
+def _repository_row_validator() -> ContractValidator:
     """Load and check the Draft 2020-12 repository-row schema."""
     _, schema = read_document(_REPO_ROW_SCHEMA_PATH, "registry_repository.v1")
-    return Draft202012Validator(schema)
+    return CONTRACT_VALIDATOR(schema)
 
 
 def _validate_namespace_entries(
