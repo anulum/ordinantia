@@ -753,3 +753,47 @@ def test_migration_grade_cli(tmp_path: Path) -> None:
     for rows in ([], [None], [{"code": "feature"}] * 2):
         (registry / "classes.json").write_text(json.dumps({"classes": rows}), encoding="utf-8")
         assert any(i["rule"] == "VAL-00" for i in check(2))
+
+
+def test_completed_gate_observations() -> None:
+    """Missing data stays unknown under negation and cannot stand in for another item."""
+    build = ConditionExpression.build
+    known = build("eq", reference="checks.passed", value=True)
+    missing = build("exists", reference="checks.missing")
+    negated = build("not", children=(missing,))
+    invalid = build("gt", reference="checks.count", value=0)
+    supplied = {"checks": {"passed": True}}
+    bound = build("eq", reference="binding.item", value="ALPHA-1")
+    wrong = build("eq", reference="binding.item", value="ALPHA-2")
+
+    def check(condition: ConditionExpression, observed: object, passes: bool) -> None:
+        bundle = _clean_bundle()
+        row = cast(list[dict[str, object]], bundle["items"])[0]
+        row["gate_context"] = observed
+        row["acceptance"] = [{"gate_id": "g1", "condition": condition.to_dict()}]
+        assert [finding.rule for finding in validate_work_bundle(bundle)] == (
+            [] if passes else ["VAL-03"]
+        )
+
+    check(negated, {}, False)
+    check(build("not", children=(known,)), {"checks": {"passed": False}}, True)
+    check(build("any", children=(known, missing)), supplied, True)
+    check(build("all", children=(known, missing)), supplied, False)
+    check(build("all", children=(known, missing)), {"checks": {"passed": False}}, False)
+    check(build("any", children=(known, missing)), {"checks": {"passed": False}}, False)
+    check(
+        build("all", children=(known, missing)), {"checks": {"passed": True, "missing": None}}, True
+    )
+    check(
+        build("any", children=(known, invalid)), {"checks": {"passed": True, "count": "bad"}}, False
+    )
+    check(build("any", children=(known, invalid)), {"checks": {"passed": False, "count": 0}}, False)
+    check(
+        build("contains", reference="checks.tags", value="ok"), {"checks": {"tags": ["ok"]}}, True
+    )
+    check(known, {"checks": False}, False)
+    check(known, None, False)
+    check(negated, {"checks": {"missing": {"state": "unknown"}}}, False)
+    check(bound, {"binding": {"item": "ALPHA-1"}}, True)
+    check(bound, {}, False)
+    check(wrong, {"binding": {"item": "ALPHA-2"}}, False)

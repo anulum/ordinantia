@@ -16,7 +16,7 @@ from datetime import datetime
 from graphlib import CycleError, TopologicalSorter
 from typing import Final, cast
 
-from ordinantia.condition_dsl import ConditionExpression
+from ordinantia.condition_dsl import ConditionExpression, require_json_scalar
 from ordinantia.history import HistoryPin, history_available, valid_oid
 from ordinantia.jcs import jcs_sha256
 from ordinantia.journal import check_envelope
@@ -320,6 +320,52 @@ def requires_severity(kind: str) -> bool:
     return kind not in ("container", "review")
 
 
+def _observed_leaf(expr: ConditionExpression, context: dict[str, object]) -> bool | None:
+    """Missing evidence is unknown. A supplied null is a known value."""
+    cursor: object = context
+    for part in expr.reference.split("."):
+        if not isinstance(cursor, dict):
+            raise ValueError("invalid observation path")
+        if part not in cursor:
+            return None
+        cursor = cursor[part]
+    values = cursor if isinstance(cursor, (list, tuple)) else (cursor,)
+    try:
+        for value in values:
+            require_json_scalar(value, "condition observation")
+    except OverflowError:
+        raise ValueError("condition observation must be finite") from None
+    return expr.evaluate(context)
+
+
+def _observed_truth(expr: ConditionExpression, context: dict[str, object]) -> bool | None:
+    """Fold every child before deciding, including operands after a decisive sibling."""
+    if expr.operator == "not":
+        child = _observed_truth(expr.children[0], context)
+        return None if child is None else not child
+    if expr.operator in ("all", "any"):
+        results = tuple(_observed_truth(child, context) for child in expr.children)
+        decisive = expr.operator == "any"
+        if decisive in results:
+            return decisive
+        return None if None in results else not decisive
+    return _observed_leaf(expr, context)
+
+
+def _gate_passed(expr: ConditionExpression, context: object, item_id: str) -> bool:
+    """Enforce an explicit task binding independently of the expression result."""
+    if not isinstance(context, dict):
+        raise ValueError("invalid observation context")
+    if "binding.item" in expr.references:
+        binding = context.get("binding")
+        if not isinstance(binding, dict) or binding.get("item") != item_id:
+            raise ValueError("missing or wrong item binding")
+    result = _observed_truth(expr, context)
+    if result is None:
+        raise ValueError("unresolved condition observation")
+    return result
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
@@ -341,13 +387,13 @@ def _check_item_rules(
     if claimable and not gates:
         out.append(ValidationFinding("VAL-03", item_id, "claimable item lacks acceptance gate"))
     # Evaluate any attached RIGOR v1.1 condition fail-closed
-    gate_ctx = cast(dict[str, object], item.get("gate_context", {}))
+    gate_ctx = item.get("gate_context", {})
     for gate in gates:
         raw_cond = gate.get("condition")
         if raw_cond is not None:
             try:
                 expr = ConditionExpression.from_dict(raw_cond)
-                if state == "done" and not expr.evaluate(gate_ctx):
+                if state == "done" and not _gate_passed(expr, gate_ctx, item_id):
                     out.append(ValidationFinding("VAL-03", item_id, "acceptance condition false"))
             except ValueError as exc:
                 out.append(ValidationFinding("VAL-03", item_id, f"fail-closed condition: {exc}"))
