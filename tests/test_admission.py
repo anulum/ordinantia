@@ -495,7 +495,7 @@ def test_pair(tmp_path: Path) -> None:
     contract = json.loads(record)
     row = contract["capability_support"][0]
     pending = dict(row, status="pending-core-release", released_core_version=None)
-    local = dict(
+    local: dict[str, object] = dict(
         row,
         owner="fleet",
         promotion_gate="fleet-source",

@@ -190,6 +190,7 @@ def test_offline_history_from_live_rows() -> None:
     assert validate_work_bundle({"events": events}) == ()
     first, second, third = events
     legacy = {"id": "legacy", "uwgseq": 1}
+    bad: object
     for bad in (
         None,
         [None],

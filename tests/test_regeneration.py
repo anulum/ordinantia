@@ -281,7 +281,7 @@ def test_refusal_before_signing() -> None:
     reject(replace(snap, inventory=b'{"entries":[],"entries":[]}'))
     other: object
     for other in ("elsewhere/omega-complete", "different", "omega-complete/", None, []):
-        foreign = dict(json.loads(snap.inventory), repository=other)
+        foreign: dict[str, object] = dict(json.loads(snap.inventory), repository=other)
         reject(replace(snap, inventory=json.dumps(foreign).encode()))
     wrong = json.loads(snap.inventory)
     wrong["entries"][0]["sha256"] = "d" * 64

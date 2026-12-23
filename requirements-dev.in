@@ -11,19 +11,19 @@
 # licensing, dependency security and source inventories. No domain dependencies.
 bandit==1.9.4
 check-wheel-contents==0.6.3
-coverage==7.17.3
-cyclonedx-bom==9.0.0
+coverage==7.18.0
+cyclonedx-bom==9.0.2
 defusedxml==0.7.1
 deptry==0.25.1
 dulwich==1.2.22
 import-linter==2.17
-inline-snapshot==0.37.1
+inline-snapshot==0.38.0
 jsonschema==4.26.0
 markdown==3.11.4
 mkdocs==1.6.1
-mkdocs-material==9.8.1
-mkdocstrings-python==2.0.10
-mypy==2.4.1
+mkdocs-material==9.8.2
+mkdocstrings-python==2.0.11
+mypy==2.5.0
 packaging==26.4
 pip-audit==2.10.1
 pre-commit==4.7.0
@@ -31,26 +31,26 @@ pydoclint==0.12.0
 pytest==9.2.0
 pytest-cov==7.1.0
 pytest-randomly==5.1.0
-PyYAML==6.0.4
+PyYAML==6.0.5
 reuse==6.3.0
 ruff==0.17.7
 twine==7.0.0
 typeguard==4.7.0
 types-defusedxml==0.7.0.20260504
 types-jsonschema==4.26.0.20261006
-types-Markdown==3.10.2.20260712
-types-PyYAML==6.0.12.20261206
-uv==0.13.8
+types-Markdown==3.11.4.20261216
+types-PyYAML==6.0.12.20261216
+uv==0.13.17
 validate-pyproject==0.27
 vulture==2.16
 yamllint==1.38.0
-zizmor==1.30.1
+zizmor==1.33.1
 
 # Required verified-source wheel builder for REUSE on Python 3.13.
 poetry-core==2.5.0
 
 # Parallel execution for the real public-boundary test suite.
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
 
 # Build release wheels inside the locked validation environment.
 setuptools==84.2.1
