@@ -19,6 +19,43 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  signed-commits:
+    name: Signed commits
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner egress
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Every commit is signed by a key that main lists
+        env:
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          FIRST_SIGNED_SHA: 0e213d3ddec5a5bd57c81af2a4c4bc6feb84808f
+        run: |
+          set -euo pipefail
+          list=.github/allowed_signers
+          signers="$RUNNER_TEMP/allowed_signers"
+          # The list from before the push decides, so that no push admits its own key.
+          # Only the push that brings the first list is checked against that list.
+          git show "HEAD:$list" > "$signers"
+          if git cat-file -e "$PUSH_BEFORE_SHA:$list"; then
+            git show "$PUSH_BEFORE_SHA:$list" > "$signers"
+          fi
+          # The whole signed history is read, as a newer push cancels the run of an older one.
+          git -c gpg.ssh.allowedSignersFile="$signers" log --format='%G? %H %GS' \
+            "$FIRST_SIGNED_SHA^..HEAD" > "$RUNNER_TEMP/signatures"
+          wc -l "$RUNNER_TEMP/signatures"
+          if grep -v '^G ' "$RUNNER_TEMP/signatures"; then
+            echo "::error::The commits above are not signed by a key that main lists."
+            exit 1
+          fi
   validation:
     name: Correctness (Python ${{ matrix.python-version }})
     runs-on: ubuntu-24.04

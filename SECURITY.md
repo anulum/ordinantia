@@ -13,3 +13,16 @@ ORDINANTIA — repository foundation
 Report suspected security vulnerabilities privately to `protoscience@anulum.li`.
 Do not file public issues for unpatched vulnerabilities.
 See `SECURITY-INSIGHTS.yml` for structured security metadata.
+
+## Signed commits
+
+Every commit since 13 December 2026 is signed, and `.github/allowed_signers`
+lists the key. To verify the history of a clone, run:
+
+```sh
+git -c gpg.ssh.allowedSignersFile=.github/allowed_signers log --show-signature
+```
+
+After each push to `main`, a hosted job checks the whole signed history against
+the list that was on `main` before the push. A push therefore cannot admit its
+own key. The job reports after the push and does not prevent it.
