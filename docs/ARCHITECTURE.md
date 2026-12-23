@@ -319,7 +319,7 @@ grant decisions independent of the stream as described above.
 The service starts supervision after authenticated prefix registration.
 An update for another hub, even if correctly signed, cannot activate.
 Before every replacement the session withdraws the previous pool.
-For a rejected update, record_failure receives only the exception
+For a rejected update, `record_failure` receives only the exception
 class name. The session waits for the next host notification. It never
 rereads the failed update automatically. Send a newly verified decision
 after correcting the inputs. Sending a gap withdraws the view immediately
@@ -404,7 +404,7 @@ endpoint = provider.install(
 Pass the endpoint to `WorkHost`. Both bundles must authorize the exact
 sender with the same public key and key ID. Supply an immutable set of
 `(prefix, sender, key_id)` tuples including the exact `work` grant.
-The earliest of both key expiries and the issuer deadline applies.
+The earliest of both key expiry times and the issuer deadline applies.
 Use stable Core key records. Replacing even an equivalent record in
 either mapping retires the lease at its next check.
 
@@ -496,7 +496,7 @@ the pin again before certificate rotation.
 
 The host's `dial` opens a fresh dedicated WSS socket with certificate
 chain and hostname checks, bounded frames, connect and close timeouts
-and keepalives. Use the approved endpoint directly. Keep credentials out
+and keep-alive pings. Use the approved endpoint directly. Keep credentials out
 of URLs, proxies, redirects and handshake headers. Pass
 `websockets.exceptions.ConnectionClosed` as `closed`. The connector
 checks the TLS peer before calling `registration`. The ten-second opening
@@ -551,7 +551,7 @@ provider's withdrawal or expiry notification to `endpoint.lease.revoke`
 on that event loop. From another thread schedule that call with
 `loop.call_soon_threadsafe`. Withdrawal is permanent for this lease.
 It cancels idle host tasks and retry sleeps. Await shutdown before
-replacing the endpoint and its signing callbacks. A dataclass copy
+replacing the endpoint and its signing callbacks. A copy of the endpoint
 shares the old lease unless given a fresh `OperatorLease()`.
 
 For time-limited credentials pass `lease=OperatorLease(expires_at=expiry)`
@@ -584,7 +584,7 @@ same volume for its optional `ReaderSession`. The synchronous
 registration. Only inspect or await the event. Clear any cached access
 decisions on disconnect. Cancel and await the host task on shutdown.
 
-On local Linux storage the host holds a nonblocking advisory lock on the
+On local Linux storage the host holds a non-blocking advisory lock on the
 service directory through all retries and cleanup. A competing host
 raises `BlockingIOError`. The offline `rebuild-index` command uses the
 same lock and returns a refusal while the service owns it. Stop the host
@@ -606,7 +606,7 @@ independent of the task's pre-transition state. A fresh write evaluates
 it under the journal lock both before the transition and after inserting
 the receipt. Reserve resources in the transition itself.
 
-At the final check the service revalidates the binding and registration
+At the final check the service validates the binding and registration again
 against the current clock. A new execution or review lease must still
 belong to the same seat at the granted epoch and remain unexpired.
 Publication also checks its original time window. Failure rolls back
@@ -645,7 +645,7 @@ RIGOR standards lock identify different objects.
 
 Supply a verified `owner/repository` in `Snapshot.repository`. For the
 RIGOR surface audit use the exact short repository name in the inventory
-and the exact audited commit. ORDINANTIA signs the full subject and the
+and the exact audited commit. The regeneration signs the full subject and the
 digest of the original inventory bytes. A short name carries no evidence
 of ownership. Verify the owner independently before signing.
 
@@ -759,11 +759,11 @@ owner with durable commits and no enclosing transaction.
 Construct `WitnessLedger` with that connection, the commissioned ID,
 the current witness-only RIGOR roster and two trusted callbacks.
 
-* `authorize(record)` checks the authenticated caller, exact binding,
+- `authorize(record)` checks the authenticated caller, exact binding,
   current authority and policy under a host-held fence. It runs locally
   and synchronously. Receipt metadata is public and proves no caller
   identity. Only an authenticated dispatcher may submit a delivery.
-* `sign(schema, statement)` receives canonical statement bytes after
+- `sign(schema, statement)` receives canonical statement bytes after
   the entry has committed. Return a complete canonical registration or
   delivery envelope signed using the RIGOR v1 domain and digest framing.
   The key stays outside this module. The ledger verifies the result
@@ -906,8 +906,8 @@ the journal separately. Never retry by removing the factory. Omitting it
 selects the original rehearsal path without witness verification. Neither
 path provides production activation or ongoing authorization after startup.
 
-During the settlement check, `RestartEvidence.verify` preserves a
-resolver's existing `Hold`. It reports loss of the external fence as
+During the settlement check, `RestartEvidence.verify` preserves the
+existing `Hold` of a resolver. It reports loss of the external fence as
 `stale_fence`, a conflicting ledger tip as `stale_witness`, and missing
 ledger entries or SQLite access failures as `missing_evidence`. Other
 invalid or untrusted inputs yield `untrusted_proof`. Keep the chained
