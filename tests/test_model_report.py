@@ -10,8 +10,9 @@
 import io
 import json
 
-from inline_snapshot import snapshot
+from inline_snapshot import Is, snapshot
 
+from ordinantia import __version__
 from ordinantia.cli import main
 
 
@@ -31,7 +32,7 @@ def test_offline_model_report() -> None:
             "tlc_status": "pending_pinned_tla2tools_jar",
             "transitions_explored": 19816,
             "verification_engine": "python_exhaustive_bfs_mirror",
-            "version": "0.1.0",
+            "version": Is(__version__),
             "violated_invariant": None,
         }
     )

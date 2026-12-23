@@ -8,7 +8,7 @@
 cff-version: 1.2.0
 message: Cite this repository when referencing Ordinantia schemas or offline validation rules.
 title: Ordinantia
-version: 0.1.0
+version: 0.2.0.dev1
 authors:
   - family-names: Šotek
     given-names: Miroslav
