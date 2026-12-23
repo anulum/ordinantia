@@ -466,6 +466,7 @@ def _review_definitions(args: argparse.Namespace, stream: TextIO) -> int:
             expected=args.expect_source_sha256,
             closed_migration=args.closed_migration,
             expected_registry=args.expect_registry_sha256,
+            expected_work_schema=args.expect_work_schema_sha256,
         )
     else:
         report = definition_receipt(args.file, expected=args.expect_sha256)
@@ -756,6 +757,10 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     review.add_argument(
         "--expect-registry-sha256", help="Require this exact closed migration registry snapshot."
+    )
+    review.add_argument(
+        "--expect-work-schema-sha256",
+        help="Require this exact work_item.v1 schema digest from the reviewed catalogue.",
     )
     review.set_defaults(json=True)
 

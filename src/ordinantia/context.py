@@ -31,7 +31,7 @@ from ordinantia.records import (
 )
 from ordinantia.records import Record as Record
 from ordinantia.records import read_record as read_record
-from ordinantia.schema_validation import validate_instance
+from ordinantia.schema_validation import WorkItemSchema, validate_instance
 from ordinantia.validator import dependency_graph, explain_priority, validate_work_bundle
 
 
@@ -111,13 +111,13 @@ def intake_events(source: BinaryIO) -> Record:
     }
 
 
-def _draft_gaps(item: Record) -> list[str]:
+def _draft_gaps(item: Record, schema: WorkItemSchema) -> list[str]:
     """Check the projected definition without supplying an estimate."""
     digest = jcs_sha256({k: v for k, v in item.items() if k != "definition_sha256"})
     gaps: list[str] = []
     if item.get("definition_sha256", digest) != digest:
         gaps.append("digest_mismatch")
-    if validate_instance("work_item.v1", {**item, "definition_sha256": digest}):
+    if not schema.accepts({**item, "definition_sha256": digest}):
         gaps.append("schema")
     requires = item.get("requires")
     if not isinstance(requires, dict) or "estimate_hours" not in requires:
@@ -189,22 +189,8 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     return incomplete
 
 
-def review_drafts(
-    path: Path,
-    *,
-    expected: str | None = None,
-    closed_migration: Path | None = None,
-    expected_registry: str | None = None,
-) -> Record:
-    """Report draft gaps by one-based position, without disclosing source values."""
-    data = bounded_bytes(path)
-    pin = hashlib.sha256(data).hexdigest()
-    if expected is not None and pin != expected:
-        raise ValueError("draft source changed")
-    items = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
-    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
-        raise ValueError("expected a bounded array of work items")
-    check_text(items)
+def _draft_findings(items: list[Record], schema: WorkItemSchema) -> list[Record]:
+    """Check every item against the same schema before computing closure."""
     seen: set[str] = set()
     rows: list[Record] = []
     for index, item in enumerate(items, 1):
@@ -214,10 +200,34 @@ def review_drafts(
         if not isinstance(uid, str) or not uid or uid in seen:
             raise ValueError("missing or duplicate identity")
         seen.add(uid)
-        gaps = _draft_gaps(item)
+        gaps = _draft_gaps(item, schema)
         incomplete = _review_acceptance(item, gaps)
         if gaps:
             rows.append({"position": index, "issues": gaps, "incomplete_gates": incomplete})
+    return rows
+
+
+def review_drafts(
+    path: Path,
+    *,
+    expected: str | None = None,
+    closed_migration: Path | None = None,
+    expected_registry: str | None = None,
+    expected_work_schema: str | None = None,
+) -> Record:
+    """Report draft gaps by one-based position, without disclosing source values."""
+    data = bounded_bytes(path)
+    pin = hashlib.sha256(data).hexdigest()
+    if expected is not None and pin != expected:
+        raise ValueError("draft source changed")
+    schema = WorkItemSchema()
+    if expected_work_schema is not None and schema.sha256 != expected_work_schema:
+        raise ValueError("work item schema changed")
+    items = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+    if not isinstance(items, list) or not 1 <= len(items) <= 1000:
+        raise ValueError("expected a bounded array of work items")
+    check_text(items)
+    rows = _draft_findings(items, schema)
     metadata: Record = {}
     if closed_migration is not None:
         from ordinantia.migration_review import closed_review
@@ -226,9 +236,11 @@ def review_drafts(
         snapshot = RegistrySnapshot(closed_migration)
         if expected_registry is not None and expected_registry != snapshot.sha256:
             raise ValueError("registry snapshot changed")
-        rows, metadata = closed_review(items, rows, snapshot)
+        rows, metadata = closed_review(items, rows, snapshot, schema)
     elif expected_registry is not None:
         raise ValueError("registry pin requires closed migration")
+    if expected_work_schema is not None:
+        metadata["work_schema_sha256"] = schema.sha256
     return {
         **metadata,
         "command": "review-drafts",

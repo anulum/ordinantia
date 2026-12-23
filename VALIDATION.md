@@ -280,14 +280,22 @@ work. All drafts remain offline with no permitted effects.
 ### Replaying registry inputs
 
 The closed review returns `registry_sha256` alongside `source_sha256`.
-For reproducible review, obtain both expected digests independently and
-use them together. A digest computed only from an untrusted submission
+For reproducible review, obtain all three expected digests independently.
+Use the `work_item.v1.schema.json` entry of the reviewed `schema-catalog --json`
+output. A class shared by two releases can pass with the wrong schema.
+A digest computed only from an untrusted submission
 cannot establish approval.
 
 ```sh
 ordinantia review-drafts --file "$batch" --expect-source-sha256 "$pin" \
-  --closed-migration "$registries" --expect-registry-sha256 "$registry_pin"
+  --closed-migration "$registries" --expect-registry-sha256 "$registry_pin" \
+  --expect-work-schema-sha256 "$schema_pin"
 ```
+
+The optional schema pin binds item validation and migration grades to one
+copy of the contract. A mismatch returns exit code 4. With the pin, reports
+include `work_schema_sha256` even for held items. Without it the report
+format is unchanged. Never drop the pin to retry on an older client.
 
 The class list comes from `classes.json`. Run
 `ORDINANTIA_TEST_REGISTRY_DIR="$registries" pytest tests/test_validator_and_tla.py::test_work_classes_match_registry`

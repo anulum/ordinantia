@@ -363,6 +363,21 @@ def test_closed_migration(tmp_path: Path) -> None:
     second = draft(2)
     third = draft(3, ("needs_artifact", 2))
     assert run([third, second, first], 0) == {}
+    catalog = io.StringIO()
+    assert main(["schema-catalog", "--json"], stdout=catalog) == 0
+    expected = json.loads(catalog.getvalue())["schemas"]["work_item.v1.schema.json"]
+    args = [
+        "review-drafts",
+        "--file",
+        str(path),
+        "--closed-migration",
+        str(registry),
+        "--expect-work-schema-sha256",
+        expected,
+    ]
+    output = io.StringIO()
+    assert main(args, stdout=output) == 0
+    assert json.loads(output.getvalue())["work_schema_sha256"] == expected
     # A fresh definition digest cannot turn the previous subject into the current one.
     bound = Expr.build("eq", reference="binding.item", value="ALPHA-2")
     wrong = Expr.build("eq", reference="binding.item", value="ALPHA-1")
@@ -484,6 +499,25 @@ def test_closed_registry_pin(tmp_path: Path) -> None:
     pin = ["--expect-registry-sha256", report["registry_sha256"]]
     assert main([*closed, *pin], stdout=io.StringIO()) == 2
     assert main([*common, *pin], stdout=io.StringIO()) == 4
+    assert "work_schema_sha256" not in report
+    catalog = io.StringIO()
+    assert main(["schema-catalog", "--json"], stdout=catalog) == 0
+    schema = json.loads(catalog.getvalue())["schemas"]["work_item.v1.schema.json"]
+    args = [
+        *closed,
+        *pin,
+        "--expect-source-sha256",
+        report["source_sha256"],
+        "--expect-work-schema-sha256",
+    ]
+    output = io.StringIO()
+    assert main([*args, schema], stdout=output) == 2
+    assert json.loads(output.getvalue()) == {**report, "work_schema_sha256": schema}
+    for wrong in ("0" * 64, "malformed-schema-digest"):
+        output = io.StringIO()
+        assert main([*args, wrong], stdout=output) == 4
+        assert json.loads(output.getvalue())["status"] == "invalid_input"
+        assert wrong not in output.getvalue() and schema not in output.getvalue()
     policy = root / "priority_policy.json"
     policy.write_bytes(policy.read_bytes() + b" ")
     output = io.StringIO()

@@ -29,6 +29,7 @@ from ordinantia.registries import (
     load_repositories,
     validate_namespace_hook_safety,
 )
+from ordinantia.schema_validation import WorkItemSchema
 
 _REF_RE = re.compile(r"^(item|repo|commit|seat|transcript|record|artifact):[^\s]+$")
 _UTC_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")
@@ -901,11 +902,9 @@ def validate_work_bundle(
 
 
 def migration_grade_findings(
-    bundle: dict[str, object], registry_dir: RegistrySource
+    bundle: dict[str, object], registry_dir: RegistrySource, *, schema: WorkItemSchema | None = None
 ) -> tuple[ValidationFinding, ...]:
     """Check migration vocabulary without translating source grades or priority bands."""
-    from ordinantia.schema_validation import load_schema
-
     rows = load_classes(registry_dir).get("classes")
     items = bundle.get("items")
     if not isinstance(rows, list) or not rows or not isinstance(items, list) or not items:
@@ -916,7 +915,9 @@ def migration_grade_findings(
         if not isinstance(code, str) or not code.strip() or code in registered:
             raise ValueError("invalid or duplicate class")
         registered.add(code)
-    properties = cast(dict[str, dict[str, list[object]]], load_schema("work_item.v1")["properties"])
+
+    contract = schema or WorkItemSchema()
+    properties = cast(dict[str, dict[str, list[object]]], contract.document()["properties"])
     classes = properties["class"]["enum"]
     grades = properties["severity"]["enum"]
     findings: list[ValidationFinding] = []

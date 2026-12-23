@@ -19,6 +19,7 @@ from ordinantia.registries import (
     load_repositories,
     validate_registries,
 )
+from ordinantia.schema_validation import WorkItemSchema
 from ordinantia.validator import (
     migration_grade_findings,
     snapshot_dependencies,
@@ -121,7 +122,7 @@ def _cycle_holds(graph: dict[str, set[str]], ids: set[str]) -> set[str]:
 
 
 def closed_review(
-    items: list[Record], rows: list[Record], registry: RegistrySnapshot
+    items: list[Record], rows: list[Record], registry: RegistrySnapshot, schema: WorkItemSchema
 ) -> tuple[list[Record], Record]:
     """Report when invalid shapes prevent checking closure for the entire batch."""
     if validate_registries(registry):
@@ -140,7 +141,7 @@ def closed_review(
             local.update(cast(list[str], by_position[position]["issues"]))
     bundle: Record = {"items": items}
     for finding in validate_work_bundle(bundle, registry_dir=registry) + migration_grade_findings(
-        bundle, registry
+        bundle, registry, schema=schema
     ):
         if finding.subject not in ids:
             raise ValueError("unattributed migration finding")

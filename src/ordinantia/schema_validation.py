@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -95,6 +96,28 @@ def load_schema(name: str) -> dict[str, object]:
 def _validator(name: str, raw: bytes) -> Draft202012Validator:
     """Keep checked contracts private and bind the bytes to the requested identity."""
     return Draft202012Validator(parse_document(raw, name), format_checker=_UTC_FORMAT_CHECKER)
+
+
+@dataclass(frozen=True)
+class WorkItemSchema:
+    """Capture one work contract for item validation and migration grades."""
+
+    _raw: bytes = field(
+        init=False, repr=False, default_factory=lambda: _schema_bytes("work_item.v1")
+    )
+
+    @property
+    def sha256(self) -> str:
+        """Identify the bytes used through the entire review."""
+        return hashlib.sha256(self._raw).hexdigest()
+
+    def accepts(self, item: dict[str, object]) -> bool:
+        """Use the validator bound to this exact document."""
+        return bool(_validator("work_item.v1", self._raw).is_valid(item))
+
+    def document(self) -> dict[str, object]:
+        """Give the grade checker a private copy of the same contract."""
+        return parse_document(self._raw, "work_item.v1")
 
 
 def validate_instance(name: str, instance: object) -> tuple[str, ...]:
