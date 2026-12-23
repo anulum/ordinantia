@@ -455,12 +455,15 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
         stream.write(f"ordinantia {payload['command']} ({payload['mode']}): {payload['status']}\n")
 
 
-def _review_definitions(args: argparse.Namespace, stream: TextIO) -> int:
-    """Emit an offline batch report or a single definition receipt."""
+def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
+    """Emit a plan revision, an offline batch report or a single definition receipt."""
     from ordinantia.context import definition_receipt, review_drafts
     from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.plans import plan_revision
 
-    if args.work_command == "review-drafts":
+    if args.work_command in {"plan-write", "plan-read"}:
+        report = plan_revision(args.file, expected=args.expect_sha256, output=args.output)
+    elif args.work_command == "review-drafts":
         report = review_drafts(
             args.file,
             expected=args.expect_source_sha256,
@@ -487,14 +490,8 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.obligations import queue_projection
 
     try:
-        if args.work_command in {"plan-write", "plan-read"}:
-            from ordinantia.plans import plan_revision
-
-            result = plan_revision(args.file, expected=args.expect_sha256, output=args.output)
-            stream.write(canonicalise_jcs(result) + "\n")
-            return 0
-        if args.work_command in {"review-drafts", "definition-digest"}:
-            return _review_definitions(args, stream)
+        if args.work_command in {"plan-write", "plan-read", "review-drafts", "definition-digest"}:
+            return _native_definitions(args, stream)
         if args.work_command == "receive":
             received = receive(
                 args.file if args.file is not None else sys.stdin.buffer,
