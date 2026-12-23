@@ -263,3 +263,29 @@ def test_configuration_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         source.check_heads()
     (repo / "config.worktree").write_text("")
     source.check_heads()
+
+
+def test_nonblocking_references_in_signed_snapshot(tmp_path: Path) -> None:
+    """Resolve every reference without imposing an order on nonblocking links."""
+    ed = Ed25519PrivateKey.generate()
+    pq = MLDSA65PrivateKey.generate()
+    key = build_key_bundle("uwg_service", 1, ed.public_key(), pq.public_key())
+
+    def read(constraint: str, remedy: str) -> dict[str, Document]:
+        rows = {
+            "ABC-1": definition("ABC-1", edges=[{"kind": "constrains_only", "target": constraint}]),
+            "DEF-1": definition("DEF-1", edges=[{"kind": "remediates", "target": remedy}]),
+        }
+        heads = {
+            name[:3]: publish(tmp_path / name[:3], json.dumps(row).encode(), name)
+            for name, row in rows.items()
+        }
+        snapshot = Snapshot("loop", heads, jcs_sha256(rows))
+        proof = sign_hybrid_dsse(DOMAIN, snapshot.statement(), key, ed, pq)
+        return snapshot.read(proof, key)
+
+    assert set(read("DEF-1", "ABC-1")) == {"ABC-1", "DEF-1"}
+    with pytest.raises(PermissionError, match="unresolved graph"):
+        read("draft-019a2f00-1111-7222-8333-444455556666", "ABC-1")
+    with pytest.raises(PermissionError, match="unresolved graph"):
+        read("DEF-1", "XYZ-1")

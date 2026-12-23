@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
+from typing import cast
 
 from dulwich.config import Config, StackedConfig
 from dulwich.objects import Blob, Commit, ObjectID, Tree
@@ -162,6 +163,13 @@ class Snapshot:
                 _read(repo, name, pin.commit, graph)
         if not graph or jcs_sha256(graph) != self.graph_sha256:
             raise PermissionError("incomplete graph snapshot")
+        # Nonblocking links still name items in this complete snapshot.
+        if any(
+            edge["target"] not in graph
+            for row in graph.values()
+            for edge in cast(list[Document], row["edges"])
+        ):
+            raise PermissionError("unresolved graph reference")
         deps = snapshot_dependencies(list(graph.values()))
         known = graph.keys()
         if deps.keys() != known or any(not targets <= known for targets in deps.values()):
