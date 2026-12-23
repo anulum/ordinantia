@@ -1202,7 +1202,7 @@ def test_public_bundle_profile(request: pytest.FixtureRequest) -> None:
 
 
 def test_witness_bundle_has_no_signing_authority() -> None:
-    """Recognize both witness identifiers without enabling signatures or review."""
+    """Recognise both witness identifiers without enabling signatures or review."""
     witness = _make_identity("uwg_witness")
     service = _make_identity("uwg_service")
     assert witness.stem.startswith("gotm:key:uwg_witness:e1:")

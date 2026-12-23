@@ -54,7 +54,7 @@ from ordinantia.witness_resolution import (
     commission_review,
     install,
 )
-from tests.test_journal import claim, initialize
+from tests.test_journal import claim, initialise
 from tests.test_service_store import _append
 from tests.test_witness import PIN, START
 from tests.test_witness_ledger import _ledger
@@ -698,7 +698,7 @@ def test_tls_operator(tmp_path: Path) -> None:
         with volume.open(provision=True) as writer:
             _append(writer, "initial")
             raw_checkpoint = capture_restart(writer)
-        initialize(db)
+        initialise(db)
         asyncio.run(exercise())
 
 

@@ -9,7 +9,7 @@
 
 The host stages immutable definitions, independently authenticates the manager's
 approval of the exact changeset and resolves both delegated keys. Its guard must
-serialize changes to those decisions and namespace heads through journal commit.
+serialise changes to those decisions and namespace heads through journal commit.
 No RPC field can supply a path, key, approval or graph. Cross-store plans and
 partial patches require a separate coordinator and are refused here.
 """

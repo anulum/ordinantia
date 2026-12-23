@@ -234,7 +234,7 @@ def _snapshot(log: sqlite3.Connection, journal_instance: str) -> tuple[dict[str,
 def rehearse_attempt(log: sqlite3.Connection, draft: Draft, *, tick: int, available: bool) -> str:
     """Record one simulated outcome for a locally reconstructed draft in a separate log.
 
-    Use a dedicated rehearsal database initialized once with RETRY_SCHEMA.
+    Use a dedicated rehearsal database initialised once with RETRY_SCHEMA.
     Supply elapsed whole seconds on the same timeline after reopening.
     This performs no I/O to a witness. A held journal cannot be reset here.
     """

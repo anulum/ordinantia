@@ -206,7 +206,7 @@ takes ownership. Cancellation waits for outstanding operations to finish
 and cleanup to run. Keep the executor available until shutdown completes.
 Direct ReaderHost refresh stays synchronous. Reader checkpoints use a
 deferred WAL read transaction to avoid reserving the service writer
-during verification. The service journal still serializes mutations.
+during verification. The service journal still serialises mutations.
 
 The host stages all initial seat ranges in a single transaction on the
 private index. Other connections cannot see a partial generation. A failed
@@ -615,7 +615,7 @@ rollback needs current authority. A committed receipt requires current
 admission on replay and never recreates or extends a lease.
 
 The final check samples the host's current decision. Coordinate external
-authority changes with the writer when they must be serialized through
+authority changes with the writer when they must be serialised through
 the actual SQLite commit. Revoke future access separately from handling
 already committed effects.
 
@@ -720,7 +720,7 @@ clear a pending attempt, permit a retry or release a checkpoint.
 ## Reserve an offline witness handoff
 
 Use `ordinantia.witness_outbox` on a dedicated, durable SQLite retry log.
-Initialize a new log with `witness.RETRY_SCHEMA` and call `provision` once.
+Initialise a new log with `witness.RETRY_SCHEMA` and call `provision` once.
 Do not run setup during recovery or adopt a previous simulator database.
 Keep the retry log separate from the independent witness account.
 
@@ -808,7 +808,7 @@ original entry. Already retained receipts replay byte for byte. A
 repeated consumption request always fails.
 
 Use `with ledger.read(record, floor) as proof` with the independently
-retained resolution floor. The witness serializes updates during this
+retained resolution floor. The witness serialises updates during this
 scope. Check `proof.snapshot.check()` immediately before the local
 decision commits, inside the scope. Never reuse the snapshot afterwards.
 Bound the range to local resources. The returned proof neither advances
@@ -821,7 +821,7 @@ Before the first reservation, call `witness_resolution.install(log)` after
 outbox provisioning. Commission the floor and restricted review databases
 once with `commission_floor(floor, ledger_id)` and
 `commission_review(review)`. Give each store separate custody. Pin
-`Writer.ledger_id` to the commissioned ledger. Never initialize an empty
+`Writer.ledger_id` to the commissioned ledger. Never initialise an empty
 replacement to recover from a missing store.
 
 The host must fence earlier writers and hold exclusive authority throughout
@@ -956,7 +956,7 @@ identity. Never silently rewrite an enrolled bundle.
 ### Compare a witness public bundle offline
 
 The public role registry and the two role enumerations in the bundle
-and delegation schemas recognize `uwg_witness` for rehearsal. Its public
+and delegation schemas recognise `uwg_witness` for rehearsal. Its public
 algorithm pair is `["ed25519", "ml-dsa-65"]`. Compare the canonical bundle
 digest, full stem and both component identifiers with the Core rehearsal
 output. Older readers that lack this role reject it. Never relabel it

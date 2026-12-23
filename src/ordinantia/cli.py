@@ -443,7 +443,7 @@ def _offline_generate_profile_aggregate(
 
 
 def _json_text(payload: dict[str, object]) -> str:
-    """Serialize the full CLI report identically for output and offline review."""
+    """Serialise the full CLI report identically for output and offline review."""
     return json.dumps(payload, sort_keys=True, indent=2) + "\n"
 
 

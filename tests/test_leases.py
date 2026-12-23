@@ -33,8 +33,8 @@ END = NOW + timedelta(hours=1)
 BUILD = Lease("work-1", "exec", "seat-a", "vendor-a", "build", END)
 
 
-def initialize(db: sqlite3.Connection) -> None:
-    """Initialize one admitted item in a fresh database."""
+def initialise(db: sqlite3.Connection) -> None:
+    """Initialise one admitted item in a fresh database."""
     configure(db)
     db.executescript(SCHEMA)
     with transaction(db):
@@ -50,7 +50,7 @@ def test_competing_writers_and_recovery(tmp_path: Path) -> None:
     path = tmp_path / "tasks.sqlite"
     with closing(sqlite3.connect(path)) as a, closing(sqlite3.connect(path, timeout=0)) as b:
         a.execute("PRAGMA journal_mode=WAL")
-        initialize(a)
+        initialise(a)
         configure(b)
         with transaction(a):
             assert grant(a, BUILD, NOW) == 1
@@ -79,7 +79,7 @@ def test_competing_writers_and_recovery(tmp_path: Path) -> None:
 def test_expiration_and_late_sweeper() -> None:
     """Reject expired tokens and prevent delayed cleanup from evicting a successor."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with transaction(db):
             grant(db, BUILD, NOW)
             assert not expire(db, BUILD.item, BUILD.kind, 1, NOW)
@@ -95,7 +95,7 @@ def test_expiration_and_late_sweeper() -> None:
 def test_structural_guards() -> None:
     """Keep identities and grants immutable even without optional connection pragmas."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         db.execute("PRAGMA foreign_keys=OFF")
         db.execute("PRAGMA recursive_triggers=OFF")
         with transaction(db):
@@ -122,7 +122,7 @@ def test_structural_guards() -> None:
 def test_failed_grants() -> None:
     """Reject malformed requests and roll back the increment when insertion fails."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with pytest.raises(RuntimeError, match="transaction required"):
             require_holder(db, BUILD.item, BUILD.kind, BUILD.seat, 1, NOW)
         with pytest.raises(ValueError, match="transaction"):
@@ -148,7 +148,7 @@ def test_failed_grants() -> None:
 def test_engine_rollback_preserves_original_error() -> None:
     """Handle a constraint that aborts the entire transaction inside SQLite."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"), transaction(db):
             grant(db, BUILD, NOW)
             db.execute("UPDATE OR ROLLBACK uwg_items SET state=NULL")

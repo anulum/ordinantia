@@ -102,7 +102,7 @@ class Registration:
 
 
 def provision(log: sqlite3.Connection) -> None:
-    """Explicitly initialize a dedicated empty retry log once, never on recovery."""
+    """Explicitly initialise a dedicated empty retry log once, never on recovery."""
     with transaction(log):
         if log.execute("SELECT 1 FROM witness_attempts LIMIT 1").fetchone() or _pending_schema(log):
             raise PendingAttempt("existing attempt log requires review")

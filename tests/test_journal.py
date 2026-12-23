@@ -42,7 +42,7 @@ NOW = datetime(2026, 12, 15, tzinfo=UTC)
 REQ = Request("worker-a", "first", "ABC", "ABC-1", "work.claim_exec", {"a": 1, "b": 2})
 
 
-def initialize(db: sqlite3.Connection) -> None:
+def initialise(db: sqlite3.Connection) -> None:
     """Prepare admitted tasks in two namespaces."""
     leases.configure(db)
     db.executescript(leases.SCHEMA + journal.SCHEMA)
@@ -70,7 +70,7 @@ def test_lost_response(tmp_path: Path) -> None:
     path = tmp_path / "events.sqlite"
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        initialize(db)
+        initialise(db)
         first = commit(db, REQ, NOW, claim)
         assert not first.replayed
     with closing(sqlite3.connect(path)) as db:
@@ -95,7 +95,7 @@ def test_lost_response(tmp_path: Path) -> None:
 def test_namespace_links() -> None:
     """Validate interleaved namespace chains and caller-scoped keys."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         commit(db, replace(REQ, caller="worker-b", namespace="DEF", subject="DEF-1"), NOW, claim)
         commit(db, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
@@ -118,7 +118,7 @@ def test_namespace_links() -> None:
 def test_atomic_failure() -> None:
     """A rejected receipt must roll back even an already inserted event."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with pytest.raises(ValueError, match="missing request"):
             commit(db, replace(REQ, key=" "), NOW, claim)
         with pytest.raises(ValueError, match="timezone"):
@@ -145,7 +145,7 @@ def test_atomic_failure() -> None:
 def test_corrupt_envelope(field: str) -> None:
     """Detect damaged stored records even after recomputation of the outer digest."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         db.execute("DROP TRIGGER immutable_events")
         event = json.loads(db.execute("SELECT payload_jcs FROM uwg_events").fetchone()[0])
@@ -161,7 +161,7 @@ def test_corrupt_envelope(field: str) -> None:
 def test_bounded_pruning() -> None:
     """Age a backlog of committed claims and clean it in bounded batches."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with leases.transaction(db):
             db.executemany(
                 "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
@@ -179,7 +179,7 @@ def test_bounded_pruning() -> None:
 def test_offline_history_from_live_rows() -> None:
     """Check an interleaved export through the public offline validator."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         commit(db, replace(REQ, caller="b", namespace="DEF", subject="DEF-1"), NOW, claim)
         commit(db, replace(REQ, key="third", subject="ABC-2"), NOW, claim)
@@ -214,7 +214,7 @@ def test_recovery_from_pinned_ranges(tmp_path: Path) -> None:
     path = tmp_path / "recovery.sqlite"
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        initialize(db)
+        initialise(db)
         with pytest.raises(ValueError, match="no new"):
             capture_dry_run(db)
         with pytest.raises(ValueError, match="boundary"):
@@ -254,7 +254,7 @@ def test_truncation_and_alternate_history() -> None:
         closing(sqlite3.connect(":memory:")) as restored,
     ):
         for db in (original, restored):
-            initialize(db)
+            initialise(db)
         commit(original, REQ, NOW, claim)
         original.backup(restored)
         commit(original, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
@@ -274,7 +274,7 @@ def test_cumulative_heads_exclude_tail_and_require_verified_intervals() -> None:
     from ordinantia.crypto import generate_consistency_proof, verify_consistency_proof
 
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with leases.transaction(db):
             db.executemany(
                 "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
@@ -313,7 +313,7 @@ def test_cumulative_heads_exclude_tail_and_require_verified_intervals() -> None:
 def test_streaming_roots_match_reference() -> None:
     """Compare uneven and power-of-two interval roots to the existing crypto implementation."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         with leases.transaction(db):
             db.executemany(
                 "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256) "
@@ -335,7 +335,7 @@ def test_notification_replay_after_restart(tmp_path: Path) -> None:
     path = tmp_path / "notify.sqlite"
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         checkpoint = capture_dry_run(db)
         pin = manifest_digest([checkpoint])
@@ -391,7 +391,7 @@ def test_notification_replay_after_restart(tmp_path: Path) -> None:
 def test_notification_batch_requires_valid_suffix() -> None:
     """Never return even a valid first page if a later interval fails verification."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         first = capture_dry_run(db)
         commit(db, replace(REQ, key="next", subject="ABC-2"), NOW, claim)
@@ -412,7 +412,7 @@ def test_durable_notification_progress(tmp_path: Path) -> None:
     path = tmp_path / "progress.sqlite"
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         commit(db, replace(REQ, key="second", subject="ABC-2"), NOW, claim)
@@ -473,7 +473,7 @@ def test_durable_notification_progress(tmp_path: Path) -> None:
 def test_invalid_delivery_progress(request: pytest.FixtureRequest) -> None:
     """Reject unknown references and preserve evidence of damaged stored progress."""
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
@@ -526,7 +526,7 @@ def test_destination_bound_restarts(tmp_path: Path) -> None:
     other = replace(DEST, receiver="seat-b")
     moved = replace(DEST, hub="other-hub")
     with closing(sqlite3.connect(path)) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
         pin = manifest_digest([cp])
@@ -583,7 +583,7 @@ def test_forwarded_ack_binding() -> None:
     """Reject cross-session, cross-topic and stale replies before persisting progress."""
     session = delivery.SessionIdentity(DEST, "test-key", "operator")
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
@@ -663,7 +663,7 @@ def test_session_reconnect_and_supersession() -> None:
     with pytest.raises(ValueError, match="nonce"):
         delivery.DeliverySession(identity, " ")
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
@@ -725,7 +725,7 @@ def test_session_retry_after_rollback() -> None:
     identity = delivery.SessionIdentity(DEST, "key", "operator")
     session = delivery.DeliverySession(identity, "session")
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         mark = Watermark(1, audit(db)["ABC"])
@@ -764,7 +764,7 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
     path = tmp_path / "delayed.sqlite"
     topic: delivery.Topic = "work.event_published"
     with closing(sqlite3.connect(path)) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         cp = capture_dry_run(db)
@@ -815,7 +815,7 @@ def test_committed_top_board() -> None:
     from ordinantia.validator import explain_priority
 
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         items: list[dict[str, object]] = [
             {
                 "id": f"ABC-{n}",
@@ -922,7 +922,7 @@ def test_board_admission_lifetime() -> None:
     from ordinantia.board import BoardAdmission, project_admitted_board
 
     with closing(sqlite3.connect(":memory:")) as db:
-        initialize(db)
+        initialise(db)
         items: list[dict[str, object]] = [
             {
                 "id": "ABC-2",
@@ -983,7 +983,7 @@ def test_board_channel_receipts(tmp_path: Path) -> None:
     path = tmp_path / "journal.sqlite"
     identity = delivery.SessionIdentity(DEST, "operator-key", "operator")
     with closing(sqlite3.connect(path)) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         mark = Watermark(1, audit(db)["ABC"])
@@ -1115,7 +1115,7 @@ def test_deferred_board_delivery(tmp_path: Path) -> None:
     from ordinantia.board import BoardAdmission
 
     with closing(sqlite3.connect(tmp_path / "queue.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         mark = Watermark(1, audit(db)["ABC"])
@@ -1208,7 +1208,7 @@ def test_signed_withdrawal_between_board_destinations(tmp_path: Path) -> None:
     )
     path = tmp_path / "delivery.sqlite"
     with closing(sqlite3.connect(path)) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(delivery.SCHEMA)
         commit(db, REQ, NOW, claim)
         mark = Watermark(1, audit(db)["ABC"])
@@ -1291,7 +1291,7 @@ def test_guarded_storage_admission(tmp_path: Path) -> None:
     with closing(sqlite3.connect(index)) as idx:
         idx.execute("CREATE TABLE idx (id TEXT)")
     with closing(sqlite3.connect(tmp_path / "uwg.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         actual = measure(db, index, critical_bytes=0)
         assert actual.index_bytes == index.stat().st_size
         assert actual.journal_bytes == (tmp_path / "uwg.sqlite").stat().st_size
@@ -1409,7 +1409,7 @@ def test_pressure_queue_after_transaction(tmp_path: Path) -> None:
     )
 
     with closing(sqlite3.connect(tmp_path / "pressure.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         usage = Capacity(30, 20, 100, 0)
         calls: list[tuple[str, int]] = []
         accepted = False
@@ -1518,7 +1518,7 @@ def test_monitor_restart_and_idle_recovery(tmp_path: Path) -> None:
         )
 
     with closing(sqlite3.connect(store)) as db:
-        initialize(db)
+        initialise(db)
         first = start(db)
         assert first.startup.level == "critical"
         assert first.startup.pending == ("compact_cold",)
@@ -1633,7 +1633,7 @@ def test_monitored_writer_lifecycle(tmp_path: Path) -> None:
             assert len(list(journal.verified_digests(db))) == 1
 
     with closing(sqlite3.connect(tmp_path / "monitored.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         asyncio.run(exercise(db))
 
 
@@ -1786,7 +1786,7 @@ def test_registration_subject_replay(tmp_path: Path) -> None:
     from ordinantia.schema_validation import valid_event
 
     with closing(sqlite3.connect(tmp_path / "replay.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         commit(db, REQ, NOW, claim)
         event = json.loads(db.execute("SELECT payload_jcs FROM uwg_events").fetchone()[0])
         event["type"] = "li.anulum.uwg.work.register_seat"
@@ -3170,7 +3170,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             ).fetchone()
 
     with closing(sqlite3.connect(tmp_path / "shared.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(SCHEMA)
         asyncio.run(exercise(db))
 
@@ -3221,7 +3221,7 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
     async def exercise() -> None:
         nonlocal now, free
         with closing(sqlite3.connect(path)) as db:
-            initialize(db)
+            initialise(db)
             db.executescript(leases.CLEANUP_SCHEMA)
             for item, state in (
                 ("ABC-1", "claimed"),
@@ -3457,6 +3457,6 @@ def test_operator_reconnect(tmp_path: Path) -> None:
             await task
 
     with closing(sqlite3.connect(tmp_path / "reconnect.sqlite")) as db:
-        initialize(db)
+        initialise(db)
         db.executescript(SCHEMA)
         asyncio.run(exercise(db))

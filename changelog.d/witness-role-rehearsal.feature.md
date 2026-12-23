@@ -7,4 +7,4 @@ ORCID: 0009-0009-3560-0851
 Contact: www.anulum.li | protoscience@anulum.li
 ORDINANTIA — witness public bundle rehearsal
 -->
-Recognize public uwg_witness bundles and key identifiers for offline comparison. Refuse witness signing, envelope verification, delegated authority and author or reviewer attribution.
+Recognise public uwg_witness bundles and key identifiers for offline comparison. Refuse witness signing, envelope verification, delegated authority and author or reviewer attribution.

@@ -19,7 +19,7 @@ import pytest
 
 from ordinantia import journal, witness
 from ordinantia.jcs import jcs_sha256
-from tests.test_journal import NOW, REQ, claim, initialize
+from tests.test_journal import NOW, REQ, claim, initialise
 
 PIN = "a" * 64
 START = witness.genesis("test", 1)
@@ -27,7 +27,7 @@ START = witness.genesis("test", 1)
 
 def pair(db: sqlite3.Connection) -> tuple[witness.Draft, witness.Draft]:
     """Build a real three-event journal with unequal intervals."""
-    initialize(db)
+    initialise(db)
     for i, item in enumerate(("ABC-1", "DEF-1", "ABC-2")):
         journal.commit(
             db, replace(REQ, key=f"req{i}", namespace=item[:3], subject=item), NOW, claim

@@ -195,10 +195,10 @@ def test_stale(journals: tuple[DB, DB, DB]) -> None:
 def test_lagging(journals: tuple[DB, DB, DB]) -> None:
     """Refuse a receiver missing committed events even with the correct roster."""
     source, left, right = journals
-    from tests.test_journal import initialize
+    from tests.test_journal import initialise
 
     with closing(sqlite3.connect(":memory:")) as lagging:
-        initialize(lagging)
+        initialise(lagging)
         lagging.backup(right)
     with (
         pytest.raises(ValueError, match="incomplete witness interval"),
@@ -219,11 +219,11 @@ def test_lagging(journals: tuple[DB, DB, DB]) -> None:
 def test_divergent(journals: tuple[DB, DB, DB]) -> None:
     """A valid journal of equal length cannot substitute different events."""
     from ordinantia import journal
-    from tests.test_journal import NOW, REQ, claim, initialize
+    from tests.test_journal import NOW, REQ, claim, initialise
 
     source, left, _ = journals
     with closing(sqlite3.connect(":memory:")) as other:
-        initialize(other)
+        initialise(other)
         for i, item in enumerate(("ABC-1", "DEF-1", "ABC-2")):
             journal.commit(
                 other,

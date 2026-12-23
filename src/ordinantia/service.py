@@ -119,8 +119,8 @@ class BuildPermit:
 
 
 def _vendor(name: str) -> str:
-    normalized = name.strip().casefold()
-    return "openai" if normalized == "codex" else normalized
+    normalised = name.strip().casefold()
+    return "openai" if normalised == "codex" else normalised
 
 
 def _check_lane(lane: str, verified: bool, vendor: str) -> None:

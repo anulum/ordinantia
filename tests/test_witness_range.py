@@ -107,7 +107,7 @@ class Issuer:
         return True
 
     def evidence(self) -> bytes:
-        """Serialize the complete range starting at genesis."""
+        """Serialise the complete range starting at genesis."""
         return encode(
             dict(
                 schema="uwg.witness.range.v1",

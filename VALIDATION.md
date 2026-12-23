@@ -334,7 +334,7 @@ requires no registries.
 
 ## Owning task registers
 
-The Markdown scanner recognizes five additional table layouts. The first
+The Markdown scanner recognises five additional table layouts. The first
 cell supplies the draft identifier and its preview when there is no
 separate title. Review the original row using the source and row digests.
 

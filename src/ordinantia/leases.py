@@ -254,7 +254,7 @@ def _utc(value: datetime) -> str:
 
 @contextmanager
 def transaction(db: sqlite3.Connection) -> Iterator[None]:
-    """Serialize writers and roll back failed transitions including failed commits."""
+    """Serialise writers and roll back failed transitions including failed commits."""
     db.execute("BEGIN IMMEDIATE")
     try:
         yield
