@@ -8,11 +8,16 @@
 ---
 version: 2
 updates:
+  # Dependabot resolves the lock without the test extra and drops the digest of pip, so an
+  # installation with required digests refuses it. The lock is raised by hand, with uv.
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+    rebase-strategy: disabled
   - package-ecosystem: github-actions
     directory: /
     schedule:
