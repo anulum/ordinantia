@@ -214,7 +214,8 @@ def test_oscal_catalog_namespace_and_resolved_licence_decisions(tmp_path: Path) 
     assert total_controls == len(entries)
 
     # Missing coord_root and flat coord_root handling in sealed_owner_decision_digests
-    assert sealed_owner_decision_digests(tmp_path / "absent") == frozenset()
+    with pytest.raises(FileNotFoundError):
+        sealed_owner_decision_digests(tmp_path / "absent")
     flat_root = tmp_path / "flat"
     (flat_root / "sub").mkdir(parents=True)
     flat_rec = flat_root / "sub" / "OWNER_DECISION_flat.md"

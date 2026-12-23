@@ -414,7 +414,8 @@ def test_generators_e1_e2_e3_p10_readme_badges_r2_citations_and_od5_aggregate(
     dateless_sha = hashlib.sha256(dateless.read_bytes()).hexdigest()
     (coord / "handovers" / "ALPHA" / "OWNER_DECISION_dir.md").mkdir()
     assert sealed_owner_decision_dates(coord) == {dec_sha: "2026-12-07"}
-    assert sealed_owner_decision_dates(tmp_path / "missing_coord") == {}
+    with pytest.raises(FileNotFoundError):
+        sealed_owner_decision_dates(tmp_path / "missing_coord")
     flat_coord = tmp_path / "flat_coord"
     (flat_coord / "SUB").mkdir(parents=True)
     flat_dec = flat_coord / "SUB" / "OWNER_DECISION_2026-12-07_flat.md"
@@ -2075,3 +2076,62 @@ def test_profile_authority_flags(tmp_path: Path) -> None:
         )
         assert json.loads(out.getvalue())["status"] == "refused"
         assert not target.exists()
+
+
+def test_current_decision_discovery(tmp_path: Path) -> None:
+    """Check current seals, owner and status before rendering a dated citation."""
+    coord = tmp_path / "coord"
+    project = coord / "decisions" / "GROUP" / "PROJECT"
+    project.mkdir(parents=True)
+    with pytest.raises(ValueError, match="no sealed"):
+        sealed_owner_decision_dates(coord)
+    header = (
+        "---\nrecord_type: decision\ndecided_by: owner\ngroup: GROUP\nproject: PROJECT\n"
+        "written: '2026-12-23T02:09:04Z'\nstatus: approved\n---\n"
+    )
+    scope = "- **Repository:** `alpha-core`\n- **Licence Identifier:** `Apache-2.0`\n"
+
+    def seal(name: str, body: str, stamp: str = "2026-12-23T020904Z") -> str:
+        path = project / f"DECISION_{stamp}_{name}.md"
+        path.write_bytes(body.encode())
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        path.with_suffix(".md.sha256").write_bytes(f"{digest}  {path.name}\n".encode())
+        return digest
+
+    digest = seal("current", header + scope)
+    unrelated = seal("other", header + "# Scheduling\n")
+    archived = seal(
+        "archive",
+        "<!-- record -->\n# Owner Decision Record: exception\n"
+        "- **Rights Holder:** Example\n- **Date Recorded (UTC):** `2026-12-23T02:09:04Z`\n" + scope,
+    )
+    seal("ambiguous", header.replace("status:", "status: proposed\nstatus:") + scope)
+    seal("no_such_month", header + scope, "2026-13-23T020904Z")
+    seal("bad_date", header.replace("02:09:04", "03:00:01") + scope)
+    seal("proposal", header.replace("approved", "proposed") + scope)
+    seal("peer", header.replace("owner", "agent") + scope)
+    seal("wrong", header.replace("GROUP", "OTHER") + scope)
+    seal("tampered", header + scope)
+    next(project.glob("*tampered.md")).write_bytes((header + scope + "edited").encode())
+    (project / "DECISION_2026-12-23T020904Z_unsealed.md").write_bytes(header.encode())
+    assert sealed_owner_decision_dates(coord) == dict.fromkeys(
+        [digest, unrelated, archived], "2026-12-23"
+    )
+
+    def render(key: str, repo: str = "alpha-core") -> str:
+        profile = _sample_profile(
+            repository=repo, licence="Apache-2.0", hybrid_ref=f"Decision record: sha256:{key}"
+        )
+        return generate_compliance_md(
+            profile,
+            coord_root=coord,
+            internal_preview=True,
+            reuse_toml_text='SPDX-License-Identifier = "Apache-2.0"\n',
+        )
+
+    assert f"(2026-12-23). Decision record: sha256:{digest}" in render(digest)
+    assert f"sha256:{archived}" in render(archived)
+    with pytest.raises(ValueError, match="V04-NOTE-06"):
+        render(unrelated)
+    with pytest.raises(ValueError, match="V04-NOTE-06"):
+        render(digest, "other-repo")

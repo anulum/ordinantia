@@ -15,6 +15,7 @@ import re
 import uuid
 from abc import abstractmethod
 from collections.abc import Set as AbstractSet
+from datetime import datetime
 from pathlib import Path
 from typing import Final, Protocol, cast, runtime_checkable
 
@@ -79,38 +80,115 @@ class PackSigner(Protocol):
 
 
 def _iter_owner_decision_files(coord_root: Path) -> list[Path]:
-    """Return all ``OWNER_DECISION_*.md`` files under ``coord_root``."""
+    """Find current group/project records and legacy owner-only layouts."""
     if not coord_root.is_dir():
-        return []
+        raise FileNotFoundError("decision root unavailable")
     roots = [sub for name in ("planning", "handovers") if (sub := coord_root / name).is_dir()]
     patterns = ("OWNER_DECISION_*.md", "*/OWNER_DECISION_*.md", "*/*/OWNER_DECISION_*.md")
-    candidates: list[Path] = [p for sub in roots for pat in patterns for p in sub.glob(pat)]
-    candidates.extend(coord_root.glob("OWNER_DECISION_*.md"))
-    if not roots:
+    candidates = [p for sub in roots for pat in patterns for p in sub.glob(pat)]
+    candidates.extend(coord_root.glob(patterns[0]))
+    current = coord_root / "decisions"
+    candidates.extend(current.glob("*/*/DECISION_*.md"))
+    if not roots and not current.is_dir():
         candidates.extend(p for pat in patterns[1:] for p in coord_root.glob(pat))
-    return [p for p in candidates if p.is_file()]
+    return [
+        p
+        for p in candidates
+        if p.is_file()
+        and not any(
+            part.is_symlink() for part in (p, *p.parents) if part.is_relative_to(coord_root)
+        )
+    ]
 
 
-def sealed_owner_decision_dates(coord_root: Path) -> dict[str, str]:
-    """Return ``{sha256_hex: 'YYYY-MM-DD'}`` for sealed ``OWNER_DECISION_*.md`` files."""
+def _approved_header(path: Path, text: str, stamp: datetime) -> bool:
+    """Read only the writer's unambiguous top-level decision fields."""
+    header, end, _ = text.partition("\n---\n")
+    if not header.startswith("---\n") or not end:
+        return (
+            text.startswith("<!--")
+            and "\n# Owner Decision Record: " in text
+            and "\n- **Rights Holder:** " in text
+            and f"- **Date Recorded (UTC):** `{stamp.isoformat()}Z`" in text
+        )
+    required = {
+        "record_type": "decision",
+        "decided_by": "owner",
+        "status": "approved",
+        "group": path.parent.parent.name,
+        "project": path.parent.name,
+        "written": stamp.strftime("'%Y-%m-%dT%H:%M:%SZ'"),
+    }
+    for key, value in required.items():
+        values = [line for line in header.splitlines() if line.startswith(key + ":")]
+        if values != [f"{key}: {value}"]:
+            return False
+    return True
+
+
+def _modern_date(path: Path, digest: str, text: str) -> str | None:
+    """Verify the companion seal, exact basename and calendar timestamp."""
+    seal = path.with_suffix(".md.sha256")
+    if seal.is_symlink() or not seal.is_file():
+        return None
+    if seal.read_bytes() != f"{digest}  {path.name}\n".encode():
+        return None
+    try:
+        stamp = datetime.strptime(path.name.split("_")[1], "%Y-%m-%dT%H%M%SZ")
+    except ValueError:
+        return None
+    if not _approved_header(path, text, stamp):
+        return None
+    return stamp.date().isoformat()
+
+
+def _matches_licence(text: str, licence: str, repository: str | None) -> bool:
+    """Require explicit licence scope instead of accepting unrelated owner decisions."""
+    licences = re.findall(r"^- \*\*Licence Identifier:\*\* `([^`\n]+)`$", text, re.MULTILINE)
+    repos = re.findall(r"^- \*\*Repository:\*\* `([^`\n]+)`", text, re.MULTILINE)
+    return (
+        licences == [licence]
+        and len(repos) == 1
+        and repository is not None
+        and repos[0].casefold() == repository.casefold()
+    )
+
+
+def _decision_index(
+    coord_root: Path, licence: str | None = None, repository: str | None = None
+) -> dict[str, str]:
+    """Index one byte snapshot per record. Legacy records can lack a date."""
     dates: dict[str, str] = {}
     for path in _iter_owner_decision_files(coord_root):
         raw = path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
-        match = _DECISION_DATE_RE.search(path.name) or _DECISION_DATE_RE.search(
-            raw.decode("utf-8", errors="replace")[:2048]
-        )
-        if match is not None:
-            dates[digest] = f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+        text = raw.decode("utf-8", errors="replace")
+        if path.name.startswith("DECISION_"):
+            date = _modern_date(path, digest, text)
+            if not date or (
+                licence is not None and not _matches_licence(text, licence, repository)
+            ):
+                continue
+            dates[digest] = date
+        else:
+            match = _DECISION_DATE_RE.search(path.name) or _DECISION_DATE_RE.search(text[:2048])
+            dates[digest] = "-".join(match.groups()) if match else ""
+    if not dates:
+        raise ValueError("V04-NOTE-06: no sealed owner decisions matched")
     return dates
 
 
+def sealed_owner_decision_dates(coord_root: Path) -> dict[str, str]:
+    """Return decision dates by digest and refuse an empty dated index."""
+    dated = {key: value for key, value in _decision_index(coord_root).items() if value}
+    if not dated:
+        raise ValueError("no sealed owner decisions with a date")
+    return dated
+
+
 def sealed_owner_decision_digests(coord_root: Path) -> frozenset[str]:
-    """Return SHA-256 hex digests of every sealed ``OWNER_DECISION_*.md`` under ``coord_root``."""
-    return frozenset(
-        hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in _iter_owner_decision_files(coord_root)
-    )
+    """Return digests for approved current decisions and legacy owner records."""
+    return frozenset(_decision_index(coord_root))
 
 
 def _source_identifiers(raw: dict[str, object]) -> dict[str, frozenset[str]]:
@@ -280,6 +358,7 @@ def _build_control(pack_id: str, entry: dict[str, object]) -> dict[str, object]:
 def validate_pack_licence(
     licence: str,
     *,
+    repository: str | None = None,
     hybrid_owner_decision_ref: str | None = None,
     coord_root: Path | None = None,
     sealed_decision_digests: AbstractSet[str] | None = None,
@@ -298,7 +377,11 @@ def validate_pack_licence(
     digests = (
         frozenset(sealed_decision_digests)
         if sealed_decision_digests is not None
-        else (sealed_owner_decision_digests(coord_root) if coord_root is not None else frozenset())
+        else (
+            frozenset(_decision_index(coord_root, licence, repository))
+            if coord_root is not None
+            else frozenset()
+        )
     )
     if digest not in digests:
         raise ValueError(

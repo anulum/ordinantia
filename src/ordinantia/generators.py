@@ -632,6 +632,7 @@ def _format_licensing_lines(
         effective_digests = frozenset(sealed_decision_dates.keys())
     validate_pack_licence(
         licence,
+        repository=str(profile["repository"]),
         hybrid_owner_decision_ref=decision_ref,
         coord_root=coord_root,
         sealed_decision_digests=effective_digests,
