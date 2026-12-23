@@ -143,21 +143,39 @@ def _affirmative(expr: ConditionExpression) -> bool:
     return expr.value is True
 
 
-def _matches_subject(expr: ConditionExpression, subject: str) -> bool:
-    """Require an exact subject when a migration condition names binding.item."""
+def _matches_binding(expr: ConditionExpression, key: str, expected: str) -> bool:
+    """Reject alternative branches and conflicting values for a named binding."""
     if expr.operator == "all":
-        return all(_matches_subject(child, subject) for child in expr.children)
-    if expr.reference == "binding.item":
-        return expr.operator == "eq" and expr.value == subject
-    return "binding.item" not in expr.references
+        return all(_matches_binding(child, key, expected) for child in expr.children)
+    if expr.reference == key:
+        return expr.operator == "eq" and expr.value == expected
+    return key not in expr.references
 
 
-def _valid_gate_condition(value: object, item: Record) -> bool:
+def _matches_scope(expr: ConditionExpression, spec: object) -> bool:
+    """Check declared scope consistency without opening a draft-supplied record path."""
+    key = "binding.scope_sha256"
+    if not isinstance(spec, dict) or "scope_sha256" not in spec:
+        return key not in expr.references
+    digest = spec["scope_sha256"]
+    return (
+        isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+        and key in expr.references
+        and _matches_binding(expr, key, digest)
+    )
+
+
+def _valid_gate_condition(gate: Record, item: Record) -> bool:
     try:
-        expr = ConditionExpression.from_dict(value)
+        expr = ConditionExpression.from_dict(gate["condition"])
         intake = item.get("intake")
-        migration = isinstance(intake, dict) and intake.get("source") == "migration"
-        return _affirmative(expr) and (not migration or _matches_subject(expr, str(item["id"])))
+        if isinstance(intake, dict) and intake.get("source") == "migration":
+            if not _matches_binding(expr, "binding.item", str(item["id"])):
+                return False
+            if not _matches_scope(expr, gate.get("spec")):
+                return False
+        return _affirmative(expr)
     except ValueError:
         return False
 
@@ -179,7 +197,7 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
         if not gate.get(field):
             missing = True
             incomplete.append(number)
-        elif field == "condition" and not _valid_gate_condition(gate[field], item):
+        elif field == "condition" and not _valid_gate_condition(gate, item):
             invalid = True
             incomplete.append(number)
     if invalid:

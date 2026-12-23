@@ -263,6 +263,14 @@ The respective findings are `unknown_repository`, `unknown_lane` and
 the registry for this check. These checks establish target identity only.
 They grant no permission to access a repository or claim a task.
 
+For migration conditions, declare the scope in both `spec.scope_sha256`
+and an equality on `binding.scope_sha256`, or omit both. Use the same
+64 lowercase hexadecimal digits. The equality may sit inside nested
+`all` groups. A mismatch or an optional branch produces
+`invalid_gate_condition`. Review checks consistency only. It never opens
+the supplied record path. Verify the referenced record, current criteria
+and definition digest independently before using any observation.
+
 A blocking edge, parent relationship or fulfilled obligation can propagate
 a hold. A parent depends on its children. A `blocks` edge holds its target
 when its source is held. The `constrains_only` and `remediates` links still

@@ -397,6 +397,30 @@ def test_closed_migration(tmp_path: Path) -> None:
         revised["definition_sha256"] = jcs_sha256(revised)
         assert run([revised, third], 2 if expected else 0) == expected
 
+    key = "binding.scope_sha256"
+    pin = "a" * 64
+    scope = Expr.build("eq", reference=key, value=pin)
+    other = Expr.build("eq", reference=key, value="b" * 64)
+    enough = Expr.build("gte", reference="observations.completed_paths", value=3)
+    nested = Expr.build("all", children=(scope, enough))
+    for spec, term, expected in (
+        ({"scope_sha256": pin}, nested, {}),
+        ({"scope_sha256": pin}, other, held_rows),
+        ({"scope_sha256": pin}, Expr.build("all", children=(scope, other)), held_rows),
+        ({"scope_sha256": pin}, Expr.build("any", children=(scope, enough)), held_rows),
+        ({"scope_sha256": pin}, Expr.build("exists", reference=key), held_rows),
+        ({"scope_sha256": pin}, enough, held_rows),
+        ({}, scope, held_rows),
+        ({"scope_sha256": "bad"}, Expr.build("eq", reference=key, value="bad"), held_rows),
+    ):
+        revised = draft(2)
+        del revised["definition_sha256"]
+        gate = cast(list[dict[str, object]], revised["acceptance"])[0]
+        gate["spec"] = spec
+        gate["condition"] = Expr.build("all", children=(bound, term)).to_dict()
+        revised["definition_sha256"] = jcs_sha256(revised)
+        assert run([revised, third], 2 if expected else 0) == expected
+
     for changes, issue in (
         ({"repositories": ["alpha-core", "unknown-repo"]}, "unknown_repository"),
         ({"lane": "ENGINE"}, "unknown_lane"),
