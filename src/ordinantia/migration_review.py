@@ -76,12 +76,12 @@ def _target_checks(
             local.add("lane_policy_mismatch")
 
 
-def _local_checks(item: Record, ids: set[str], issues: set[str]) -> None:
+def _local_checks(item: Record, ids: set[str], issues: set[str], *, migration: bool) -> None:
     if "definition_sha256" not in item:
         issues.add("missing_digest")
     if item["claimable"]:
         issues.add("claimable")
-    if cast(Record, item["intake"])["source"] != "migration":
+    if migration and cast(Record, item["intake"])["source"] != "migration":
         issues.add("not_migration")
     if item.get("parent") and item["parent"] not in ids:
         issues.add("missing_parent")
@@ -122,12 +122,18 @@ def _cycle_holds(graph: dict[str, set[str]], ids: set[str]) -> set[str]:
 
 
 def closed_review(
-    items: list[Record], rows: list[Record], registry: RegistrySnapshot, schema: WorkItemSchema
+    items: list[Record],
+    rows: list[Record],
+    registry: RegistrySnapshot,
+    schema: WorkItemSchema,
+    *,
+    migration: bool = True,
 ) -> tuple[list[Record], Record]:
     """Report when invalid shapes prevent checking closure for the entire batch."""
     if validate_registries(registry):
         raise ValueError("invalid migration registries")
-    metadata: Record = {"closed_migration": True, "registry_sha256": registry.sha256}
+    mode = "closed_migration" if migration else "closed_plan"
+    metadata: Record = {mode: True, "registry_sha256": registry.sha256}
     if any("schema" in cast(list[str], row["issues"]) for row in rows):
         return rows, {**metadata, "closure_skipped": "schema"}
     by_position = {cast(int, row["position"]): row for row in rows}
@@ -137,7 +143,7 @@ def closed_review(
     _target_checks(items, registry, issues)
     for position, item in enumerate(items, 1):
         local = issues[str(item["id"])]
-        _local_checks(item, ids, local)
+        _local_checks(item, ids, local, migration=migration)
         if position in by_position:
             local.update(cast(list[str], by_position[position]["issues"]))
     bundle: Record = {"items": items}

@@ -143,6 +143,28 @@ for unmatched lines, excluded examples, truncated previews and missing fields.
 Treat all source content as untrusted and keep the JSON private. A source
 status grants no authority. The scan never approves, assigns or retires work.
 
+## Check a complete private plan
+
+Save an array of items that nobody can claim yet with `plan-write`. Read it back
+with `plan-read` using the SHA-256 from the write receipt. For new work or a mixture of new
+and rewritten tasks, keep the original intake source of every item.
+
+```sh
+ordinantia review-drafts --file plan.json --closed-plan "$registry" \
+  --expect-source-sha256 "$plan_sha256" --expect-registry-sha256 "$registry_sha256" \
+  --expect-work-schema-sha256 "$schema_sha256"
+```
+
+Supply independently reviewed pins. Require exit zero, `closed_plan: true`,
+empty findings and no `closure_skipped`. Review missing targets with the
+owning project. Include the prerequisite in the reviewed scope when appropriate.
+Do not remove a dependency to pass. Findings identify one-based positions
+and can include consumers blocked by earlier errors.
+
+Use `--closed-migration` separately when the entire batch must carry migration
+intake. Only that mode reports `closed_migration`. Both checks are offline
+and neither authorises execution or retirement of the source queue.
+
 ## Check a draft definition
 
 Run `ordinantia definition-digest --file item.json` or

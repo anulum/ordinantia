@@ -468,6 +468,7 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
             args.file,
             expected=args.expect_source_sha256,
             closed_migration=args.closed_migration,
+            closed_plan=args.closed_plan,
             expected_registry=args.expect_registry_sha256,
             expected_work_schema=args.expect_work_schema_sha256,
         )
@@ -763,7 +764,14 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     review.add_argument("--file", type=Path, required=True)
     review.add_argument("--expect-source-sha256", help="Require this exact source file SHA-256.")
-    review.add_argument(
+    closure = review.add_mutually_exclusive_group()
+    closure.add_argument(
+        "--closed-plan",
+        type=Path,
+        metavar="REGISTRY_DIR",
+        help="Check a complete native plan against registries without requiring migration intake.",
+    )
+    closure.add_argument(
         "--closed-migration",
         type=Path,
         metavar="REGISTRY_DIR",
@@ -773,7 +781,8 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         ),
     )
     review.add_argument(
-        "--expect-registry-sha256", help="Require this exact closed migration registry snapshot."
+        "--expect-registry-sha256",
+        help="Require this exact registry snapshot for either closure check.",
     )
     review.add_argument(
         "--expect-work-schema-sha256",

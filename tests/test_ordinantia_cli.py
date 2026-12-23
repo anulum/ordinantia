@@ -571,3 +571,73 @@ def test_closed_registry_pin(tmp_path: Path) -> None:
     assert main([*closed, *pin], stdout=output) == 4
     assert json.loads(output.getvalue())["status"] == "invalid_input"
     assert report["registry_sha256"] not in output.getvalue()
+
+
+def test_closed_native_plan(tmp_path: Path) -> None:
+    """Check native and mixed graphs without ever issuing a migration receipt."""
+    from ordinantia.context import review_drafts
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    registry = str(SYNTHETIC_REGISTRY_DIR)
+    source = tmp_path / "native.json"
+    plan = tmp_path / "saved.json"
+    first = json.loads((Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes())
+    del first["definition_sha256"]
+    first.update(
+        id="ALPHA-1",
+        owner_group="ALPHA",
+        repositories=["alpha-core"],
+        lane="CORE",
+        claimable=False,
+        legacy_ids=[],
+        obligations=[],
+        edges=[],
+    )
+    first["intake"]["source"] = "request"
+    second = {
+        **first,
+        "id": "ALPHA-2",
+        "intake": {**first["intake"], "source": "migration"},
+        "edges": [{"kind": "depends_on", "target": "ALPHA-1"}],
+    }
+
+    def check(name: str, *extra: str, code: int = 0) -> dict[str, object]:
+        out = io.StringIO()
+        assert main([name, *extra], stdout=out) == code, out.getvalue()
+        assert "ALPHA-" not in out.getvalue()
+        return cast(dict[str, object], json.loads(out.getvalue()))
+
+    source.write_text(json.dumps([first, second]))
+    write = check("plan-write", "--file", str(source), "--output", str(plan))
+    saved = plan.read_bytes()
+    flags = ("--file", str(plan), "--expect-source-sha256", str(write["sha256"]))
+    mode = ("--closed-plan", registry)
+    report = check("review-drafts", *flags, *mode)
+    assert report["closed_plan"] is True and "closed_migration" not in report
+    assert report["findings"] == [] and report["permitted_effects"] == []
+    assert report["draft_only"] is True
+    check("review-drafts", *flags, *mode, "--expect-registry-sha256", "0" * 64, code=4)
+    migration = check("review-drafts", *flags, "--closed-migration", registry, code=2)
+    assert "not_migration" in str(migration["findings"])
+    assert plan.read_bytes() == saved
+    first.update(
+        lane="UNKNOWN",
+        repositories=["unknown"],
+        parent="ALPHA-99",
+        edges=[{"kind": "depends_on", "target": "ALPHA-98"}],
+    )
+    source.write_text(json.dumps([first, second]))
+    another = tmp_path / "another"
+    check("plan-write", "--file", str(source), "--output", str(another))
+    bad = check("review-drafts", "--file", str(another), *mode, code=2)
+    assert bad["findings"] == [
+        {
+            "position": 1,
+            "issues": ["missing_parent", "missing_target", "unknown_lane", "unknown_repository"],
+            "incomplete_gates": [],
+        },
+        {"position": 2, "issues": ["blocked_dependency"], "incomplete_gates": []},
+    ]
+    assert main(["review-drafts", *flags, *mode, "--closed-migration", registry]) == 4
+    with pytest.raises(ValueError, match="choose one closure check"):
+        review_drafts(plan, closed_plan=Path(registry), closed_migration=Path(registry))

@@ -230,6 +230,7 @@ def review_drafts(
     *,
     expected: str | None = None,
     closed_migration: Path | None = None,
+    closed_plan: Path | None = None,
     expected_registry: str | None = None,
     expected_work_schema: str | None = None,
 ) -> Record:
@@ -247,16 +248,21 @@ def review_drafts(
     check_text(items)
     rows = draft_findings(items, schema)
     metadata: Record = {}
-    if closed_migration is not None:
+    if closed_migration is not None and closed_plan is not None:
+        raise ValueError("choose one closure check")
+    registry = closed_migration if closed_migration is not None else closed_plan
+    if registry is not None:
         from ordinantia.migration_review import closed_review
         from ordinantia.registries import RegistrySnapshot
 
-        snapshot = RegistrySnapshot(closed_migration)
+        snapshot = RegistrySnapshot(registry)
         if expected_registry is not None and expected_registry != snapshot.sha256:
             raise ValueError("registry snapshot changed")
-        rows, metadata = closed_review(items, rows, snapshot, schema)
+        rows, metadata = closed_review(
+            items, rows, snapshot, schema, migration=closed_migration is not None
+        )
     elif expected_registry is not None:
-        raise ValueError("registry pin requires closed migration")
+        raise ValueError("registry pin requires a closure check")
     if expected_work_schema is not None:
         metadata["work_schema_sha256"] = schema.sha256
     return {
