@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Final, cast
 
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.practices import (
+    PRACTICE_CLAUSES,
+    counterpart_cell,
+    practice_is_met,
+    registry_practices,
+)
 from ordinantia.publication_gate import (
     APPROVED_DEVELOPMENT_STATEMENT as APPROVED_DEVELOPMENT_STATEMENT,
 )
@@ -79,170 +85,6 @@ _P12_TDM_HEADING_RE: Final = re.compile(
 )
 _HTTPS_URL_RE: Final = re.compile(r"^https://[^\s<>\"']+$")
 _P12_PLANNED_TOKEN_RE: Final = re.compile(r"\bplanned\b", re.IGNORECASE)
-_P12_PRACTICE_SPECS: Final[
-    tuple[tuple[str, tuple[str, ...], bool, dict[str, tuple[str, str]]], ...]
-] = (
-    (
-        "static_analysis_and_typing",
-        ("F04",),
-        False,
-        {
-            "en": (
-                "enforces strict static analysis and typing",
-                "enforce strict static analysis and typing",
-            ),
-            "de": (
-                "erzwingt strenge statische Analyse und Typprüfung",
-                "erzwingen strenge statische Analyse und Typprüfung",
-            ),
-            "sk": (
-                "vynucuje prísnu statickú analýzu a typovú kontrolu",
-                "vynucujú prísnu statickú analýzu a typovú kontrolu",
-            ),
-            "zh": (
-                "强制执行严格静态分析与类型检查",
-                "强制执行严格静态分析与类型检查",
-            ),
-            "ja": (
-                "厳格な静的解析および型検査を適用しています",
-                "厳格な静的解析および型検査を適用しています",
-            ),
-        },
-    ),
-    (
-        "reuse_provenance",
-        ("F38",),
-        False,
-        {
-            "en": (
-                "carries verified REUSE 3.3 and SPDX provenance headers",
-                "carry verified REUSE 3.3 and SPDX provenance headers",
-            ),
-            "de": (
-                "führt geprüfte REUSE-3.3- und SPDX-Herkunftsangaben",
-                "führen geprüfte REUSE-3.3- und SPDX-Herkunftsangaben",
-            ),
-            "sk": (
-                "nesie overené hlavičky pôvodu REUSE 3.3 a SPDX",
-                "nesú overené hlavičky pôvodu REUSE 3.3 a SPDX",
-            ),
-            "zh": (
-                "带有经核验的 REUSE 3.3 与 SPDX 溯源声明头",
-                "带有经核验的 REUSE 3.3 与 SPDX 溯源声明头",
-            ),
-            "ja": (
-                "検証済み REUSE 3.3 および SPDX 出所ヘッダを備えています",
-                "検証済み REUSE 3.3 および SPDX 出所ヘッダを備えています",
-            ),
-        },
-    ),
-    (
-        "pinned_ci_and_sbom",
-        ("F07", "F09"),
-        False,
-        {
-            "en": (
-                "runs pinned read-only CI with CycloneDX SBOM and OSV advisory checks",
-                "run pinned read-only CI with CycloneDX SBOM and OSV advisory checks",
-            ),
-            "de": (
-                "betreibt fest gepinnte Read-Only-CI mit CycloneDX-SBOM und OSV-Prüfung",
-                "betreiben fest gepinnte Read-Only-CI mit CycloneDX-SBOM und OSV-Prüfung",
-            ),
-            "sk": (
-                "prevádzkuje pripnutú CI iba na čítanie s CycloneDX SBOM a kontrolou OSV",
-                "prevádzkujú pripnutú CI iba na čítanie s CycloneDX SBOM a kontrolou OSV",
-            ),
-            "zh": (
-                "运行固定版本的只读 CI，并启用 CycloneDX SBOM 与 OSV 漏洞扫描",
-                "运行固定版本的只读 CI，并启用 CycloneDX SBOM 与 OSV 漏洞扫描",
-            ),
-            "ja": (
-                "固定版読み取り専用 CI と CycloneDX SBOM・OSV 検査を実行しています",
-                "固定版読み取り専用 CI と CycloneDX SBOM・OSV 検査を実行しています",
-            ),
-        },
-    ),
-    (
-        "property_testing",
-        ("C02",),
-        False,
-        {
-            "en": ("runs property-based tests", "run property-based tests"),
-            "de": (
-                "führt eigenschaftsbasierte Tests aus",
-                "führen eigenschaftsbasierte Tests aus",
-            ),
-            "sk": (
-                "spúšťa testy založené na vlastnostiach",
-                "spúšťajú testy založené na vlastnostiach",
-            ),
-            "zh": ("运行基于属性的测试", "运行基于属性的测试"),
-            "ja": (
-                "プロパティベーステストを実行しています",
-                "プロパティベーステストを実行しています",
-            ),
-        },
-    ),
-    (
-        "fuzzing",
-        ("C03",),
-        False,
-        {
-            "en": ("runs fuzz testing", "run fuzz testing"),
-            "de": ("führt Fuzzing-Tests aus", "führen Fuzzing-Tests aus"),
-            "sk": ("spúšťa fuzzingové testy", "spúšťajú fuzzingové testy"),
-            "zh": ("运行模糊测试", "运行模糊测试"),
-            "ja": ("ファジングテストを実行しています", "ファジングテストを実行しています"),
-        },
-    ),
-    (
-        "mutation_testing",
-        ("C05",),
-        False,
-        {
-            "en": ("runs mutation testing", "run mutation testing"),
-            "de": ("führt Mutationstests aus", "führen Mutationstests aus"),
-            "sk": ("spúšťa mutačné testovanie", "spúšťajú mutačné testovanie"),
-            "zh": ("运行变异测试", "运行变异测试"),
-            "ja": (
-                "ミューテーションテストを実行しています",
-                "ミューテーションテストを実行しています",
-            ),
-        },
-    ),
-    (
-        "signed_release_provenance",
-        ("R02",),
-        True,
-        {
-            "en": (
-                "publishes cryptographically signed release provenance (SLSA v1.0 / in-toto DSSE)",
-                "publish cryptographically signed release provenance (SLSA v1.0 / in-toto DSSE)",
-            ),
-            "de": (
-                "veröffentlicht kryptografisch signierte Release-Provenienz "
-                "(SLSA v1.0 / in-toto DSSE)",
-                "veröffentlichen kryptografisch signierte Release-Provenienz "
-                "(SLSA v1.0 / in-toto DSSE)",
-            ),
-            "sk": (
-                "zverejňuje kryptograficky podpísanú provenienciu vydaní "
-                "(SLSA v1.0 / in-toto DSSE)",
-                "zverejňujú kryptograficky podpísanú provenienciu vydaní "
-                "(SLSA v1.0 / in-toto DSSE)",
-            ),
-            "zh": (
-                "发布经密码学签名的发行溯源证明（SLSA v1.0 / in-toto DSSE）",
-                "发布经密码学签名的发行溯源证明（SLSA v1.0 / in-toto DSSE）",
-            ),
-            "ja": (
-                "暗号署名済みのリリース来歴（SLSA v1.0 / in-toto DSSE）を公開しています",
-                "暗号署名済みのリリース来歴（SLSA v1.0 / in-toto DSSE）を公開しています",
-            ),
-        },
-    ),
-)
 _P12_LOCALE_TEXT: Final[dict[str, dict[str, str]]] = {
     "en": {
         "heading": "Followed practices and standards",
@@ -942,19 +784,21 @@ def generate_practices_md(
             "",
             "## OpenSSF Best Practices and NIST SP 800-218 (SSDF v1.1) Mapping",
             "",
-            "| Practice | OpenSSF Best Practices | NIST SSDF v1.1 |",
-            "|---|---|---|",
-            "| Deterministic static analysis and strict typing "
-            "| `static_analysis` | `PW.7`, `PW.8` |",
-            "| Unit and branch coverage gates | `test`, `test_continuous_integration` | `PW.8` |",
-            "| Pinned read-only CI workflows | `build_repeatable` | `PO.3`, `PS.1` |",
-            "| REUSE 3.3 per-file licensing and SBOM export "
-            "| `license_location` | `PS.3`, `RV.1` |",
-            "| Independent cross-seat review and signed receipts "
-            "| `change_control` | `PW.7`, `PS.2` |",
-            "",
         ]
     )
+    met = [practice for practice in registry_practices() if practice_is_met(practice, profile)]
+    if met:
+        lines.extend(["| Practice | OpenSSF Best Practices | NIST SSDF v1.1 |", "|---|---|---|"])
+        for practice in met:
+            openssf, ssdf = (
+                counterpart_cell(cast(Mapping[str, object], practice[source]))
+                for source in ("openssf", "ssdf")
+            )
+            lines.append(f"| {practice['title']} | {openssf} | {ssdf} |")
+        lines.extend(["", "An identifier names the counterpart. It does not claim the criterion."])
+    else:
+        lines.append("The evidence of this repository proves no listed practice yet.")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1572,13 +1416,12 @@ def _render_p12_markdown_for_locale(
     lines.append(tr[scope_key].format(adopted=adopted_count, total=total_public, prep=sk_prep))
 
     if practice_counts:
-        clause_map = {pid: clauses[locale] for pid, _rows, _k2, clauses in _P12_PRACTICE_SPECS}
         lines.extend(["", f"**{tr['practices_label']}:**", ""])
         for p_row in practice_counts:
             pid = str(p_row["practice_id"])
             count = int(cast(int, p_row["repository_count"]))
             use_singular = (count not in {2, 3, 4}) if locale == "sk" else (count == 1)
-            clause = clause_map[pid][0 if use_singular else 1]
+            clause = PRACTICE_CLAUSES[pid][locale][0 if use_singular else 1]
             lines.append(
                 "- "
                 + tr["practice_line"].format(
@@ -1774,24 +1617,15 @@ def generate_p12_profile_aggregate(
         )
 
     practice_counts: list[dict[str, object]] = []
-    for practice_id, req_rows, requires_k2, _clauses in _P12_PRACTICE_SPECS:
+    for practice in registry_practices():
         matched = [
-            str(prof["repository"])
-            for prof in adopted_profiles
-            if all(
-                str(cast(Mapping[str, object], prof["checker_row_statuses"]).get(r, ""))
-                .strip()
-                .lower()
-                == "y"
-                for r in req_rows
-            )
-            and (not requires_k2 or prof.get("production_k2_release_attested") is True)
+            str(prof["repository"]) for prof in adopted_profiles if practice_is_met(practice, prof)
         ]
         if matched:
             practice_counts.append(
                 {
-                    "practice_id": practice_id,
-                    "required_checker_rows": list(req_rows),
+                    "practice_id": str(practice["practice_id"]),
+                    "required_checker_rows": list(cast(list[str], practice["checker_rows"])),
                     "repository_count": len(matched),
                     "total_public_repositories": total_public,
                     "repositories": sorted(matched),

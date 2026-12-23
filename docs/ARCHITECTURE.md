@@ -641,6 +641,30 @@ name case and every optional member when computing it. Case folding
 for repository lookup happens separately. A raw file digest and a
 RIGOR standards lock identify different objects.
 
+### Read the engineering practices of the registry
+
+`src/ordinantia/data/standards.json` holds two lists. `standards` has the 59
+standards that the scanner and `COMPLIANCE.md` read. `practices` has 30
+engineering practices, such as mutation testing or signed commits, and they
+form the pack `uwg-practices`. The scanner never treats a practice as a standard.
+
+A practice names the checker rows that prove it. `PRACTICES.md` and the profile
+aggregate print it only when every one of those rows has the status `y`.
+Signed releases also need a true `production_k2_release_attested`. Linting,
+automated tests and independent review have no checker row, so these two
+generators never print them. RIGOR can prove them from a CI job.
+
+Each practice also names its counterparts in the OpenSSF Best Practices
+criteria and in NIST SP 800-218, or the reason why there is none.
+`practice_sources` records the edition, the address, the SHA-256 and all
+identifiers of both documents. The registry does not load if a practice names
+an identifier that its source lacks. A counterpart shows which criterion a
+practice belongs to. It does not claim that the criterion is met.
+
+To add a practice, add its entry to the list and its sentences in five
+languages to `src/ordinantia/practices.py`. A test fails if one of the two
+is missing. RIGOR pins the SHA-256 of this file, so its pin moves with it.
+
 ### Bind a regeneration receipt to a RIGOR inventory
 
 Supply a verified `owner/repository` in `Snapshot.repository`. For the

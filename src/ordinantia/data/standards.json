@@ -1,5 +1,1751 @@
 {
   "catalog_version": "1.0.0",
+  "practice_sources": {
+    "openssf": {
+      "edition": "best-practices-badge 880f1cb943a815f4418980391360d47e707321fa of 2026-06-25",
+      "ids": [
+        "access_continuity",
+        "accessibility_best_practices",
+        "achieve_passing",
+        "achieve_silver",
+        "assurance_case",
+        "automated_integration_testing",
+        "build",
+        "build_common_tools",
+        "build_floss_tools",
+        "build_non_recursive",
+        "build_preserve_debug",
+        "build_repeatable",
+        "build_reproducible",
+        "build_standard_variables",
+        "bus_factor",
+        "code_of_conduct",
+        "code_review_standards",
+        "coding_standards",
+        "coding_standards_enforced",
+        "contribution",
+        "contribution_requirements",
+        "contributors_unassociated",
+        "copyright_per_file",
+        "crypto_algorithm_agility",
+        "crypto_call",
+        "crypto_certificate_verification",
+        "crypto_credential_agility",
+        "crypto_floss",
+        "crypto_keylength",
+        "crypto_password_storage",
+        "crypto_pfs",
+        "crypto_published",
+        "crypto_random",
+        "crypto_tls12",
+        "crypto_used_network",
+        "crypto_verification_private",
+        "crypto_weaknesses",
+        "crypto_working",
+        "dco",
+        "delivery_mitm",
+        "delivery_unsigned",
+        "dependency_monitoring",
+        "description_good",
+        "discussion",
+        "documentation_achievements",
+        "documentation_architecture",
+        "documentation_basics",
+        "documentation_current",
+        "documentation_interface",
+        "documentation_quick_start",
+        "documentation_roadmap",
+        "documentation_security",
+        "dynamic_analysis",
+        "dynamic_analysis_enable_assertions",
+        "dynamic_analysis_fixed",
+        "dynamic_analysis_unsafe",
+        "english",
+        "enhancement_responses",
+        "external_dependencies",
+        "floss_license",
+        "floss_license_osi",
+        "governance",
+        "hardened_site",
+        "hardening",
+        "implement_secure_design",
+        "input_validation",
+        "installation_common",
+        "installation_development_quick",
+        "installation_standard_variables",
+        "interact",
+        "interfaces_current",
+        "internationalization",
+        "know_common_errors",
+        "know_secure_design",
+        "license_location",
+        "license_per_file",
+        "maintained",
+        "maintenance_or_update",
+        "no_leaked_credentials",
+        "regression_tests_added50",
+        "release_notes",
+        "release_notes_vulns",
+        "repo_distributed",
+        "repo_interim",
+        "repo_public",
+        "repo_track",
+        "report_archive",
+        "report_process",
+        "report_responses",
+        "report_tracker",
+        "require_2FA",
+        "roles_responsibilities",
+        "secure_2FA",
+        "security_review",
+        "signed_releases",
+        "sites_https",
+        "sites_password_security",
+        "small_tasks",
+        "static_analysis",
+        "static_analysis_common_vulnerabilities",
+        "static_analysis_fixed",
+        "static_analysis_often",
+        "test",
+        "test_branch_coverage80",
+        "test_continuous_integration",
+        "test_invocation",
+        "test_most",
+        "test_policy",
+        "test_policy_mandated",
+        "test_statement_coverage80",
+        "test_statement_coverage90",
+        "tests_are_added",
+        "tests_documented_added",
+        "two_person_review",
+        "updateable_reused_components",
+        "version_semver",
+        "version_tags",
+        "version_tags_signed",
+        "version_unique",
+        "vulnerabilities_critical_fixed",
+        "vulnerabilities_fixed_60_days",
+        "vulnerability_report_credit",
+        "vulnerability_report_private",
+        "vulnerability_report_process",
+        "vulnerability_report_response",
+        "vulnerability_response_process",
+        "warnings",
+        "warnings_fixed",
+        "warnings_strict"
+      ],
+      "sha256": "ca39078ee02032152210f0816add8b096a78d5c6d2f31f90e1de948ec190b1b9",
+      "title": "OpenSSF Best Practices Badge criteria",
+      "url": "https://github.com/coreinfrastructure/best-practices-badge/tree/880f1cb943a815f4418980391360d47e707321fa/criteria"
+    },
+    "ssdf": {
+      "edition": "version 1.1 of February 2022",
+      "ids": [
+        "PO.1.1",
+        "PO.1.2",
+        "PO.1.3",
+        "PO.2.1",
+        "PO.2.2",
+        "PO.2.3",
+        "PO.3.1",
+        "PO.3.2",
+        "PO.3.3",
+        "PO.4.1",
+        "PO.4.2",
+        "PO.5.1",
+        "PO.5.2",
+        "PS.1.1",
+        "PS.2.1",
+        "PS.3.1",
+        "PS.3.2",
+        "PW.1.1",
+        "PW.1.2",
+        "PW.1.3",
+        "PW.2.1",
+        "PW.4.1",
+        "PW.4.2",
+        "PW.4.4",
+        "PW.5.1",
+        "PW.6.1",
+        "PW.6.2",
+        "PW.7.1",
+        "PW.7.2",
+        "PW.8.1",
+        "PW.8.2",
+        "PW.9.1",
+        "PW.9.2",
+        "RV.1.1",
+        "RV.1.2",
+        "RV.1.3",
+        "RV.2.1",
+        "RV.2.2",
+        "RV.3.1",
+        "RV.3.2",
+        "RV.3.3",
+        "RV.3.4"
+      ],
+      "sha256": "617746e553a9e2da49bfbd4eef0dfc3094758a39b869314e4173ac36605cde22",
+      "title": "NIST SP 800-218 Secure Software Development Framework",
+      "url": "https://doi.org/10.6028/NIST.SP.800-218"
+    }
+  },
+  "practices": [
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "F04"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-strict-static-typing",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "static_analysis"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "strict-static-typing",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-strict-static-typing"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-strict-static-typing"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.7.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Strict static typing"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-linting-and-formatting",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "coding_standards_enforced",
+          "warnings"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "linting-and-formatting",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-linting-and-formatting"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-linting-and-formatting"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [
+          "PW.5.1"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Linting and formatting"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-automated-tests",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "automated_integration_testing",
+          "test",
+          "test_continuous_integration"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "automated-tests",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-automated-tests"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-automated-tests"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.8.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Automated tests in CI"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "C10"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-test-coverage",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "test_branch_coverage80",
+          "test_statement_coverage90"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "test-coverage",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-test-coverage"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-test-coverage"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no measure of test coverage"
+      },
+      "target_level": "production",
+      "title": "Measured test coverage"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "C05"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-mutation-testing",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion asks for changes of the code under test"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "mutation-testing",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-mutation-testing"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-mutation-testing"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 does not name mutation testing"
+      },
+      "target_level": "production",
+      "title": "Mutation testing"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "C02"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-property-based-testing",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "dynamic_analysis"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "property-based-testing",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-property-based-testing"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-property-based-testing"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [
+          "PW.8.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Property-based testing"
+    },
+    {
+      "audit_domain": "application-security",
+      "checker_rows": [
+        "C03"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-fuzzing",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "dynamic_analysis"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "fuzzing",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-fuzzing"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-fuzzing"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.8.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Fuzzing"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "C29"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-warnings-as-errors",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "warnings_strict"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "warnings-as-errors",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-warnings-as-errors"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-warnings-as-errors"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [
+          "PW.6.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Warnings as errors in tests"
+    },
+    {
+      "audit_domain": "test-authenticity",
+      "checker_rows": [
+        "C33"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-runtime-type-checking",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "dynamic_analysis_enable_assertions"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "runtime-type-checking",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-runtime-type-checking"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-runtime-type-checking"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P3",
+      "ssdf": {
+        "ids": [
+          "PW.8.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Runtime type checking of the tests"
+    },
+    {
+      "audit_domain": "application-security",
+      "checker_rows": [
+        "F06",
+        "F07",
+        "F17"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-static-security-analysis",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "static_analysis",
+          "static_analysis_common_vulnerabilities",
+          "static_analysis_often"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "static-security-analysis",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-static-security-analysis"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-static-security-analysis"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.7.2",
+          "RV.1.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Static security analysis"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "F09"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-dependency-advisories",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "dependency_monitoring"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "dependency-advisories",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-dependency-advisories"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-dependency-advisories"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.4.4",
+          "RV.1.1"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Dependency advisory scanning"
+    },
+    {
+      "audit_domain": "application-security",
+      "checker_rows": [
+        "F05"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-secret-scanning",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "no_leaked_credentials"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "secret-scanning",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-secret-scanning"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-secret-scanning"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no search for secrets in the code"
+      },
+      "target_level": "production",
+      "title": "Secret scanning"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "C47"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-hash-pinned-dependencies",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "external_dependencies"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "hash-pinned-dependencies",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-hash-pinned-dependencies"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-hash-pinned-dependencies"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.4.4"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Hash-pinned dependencies"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "F07"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-software-bill-of-materials",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "external_dependencies"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "software-bill-of-materials",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-software-bill-of-materials"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-software-bill-of-materials"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PS.3.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Software bill of materials"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "R02",
+        "R04",
+        "R10"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-signed-releases",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "signed_releases",
+          "version_tags_signed"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "signed-releases",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-signed-releases"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-signed-releases"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P0",
+      "ssdf": {
+        "ids": [
+          "PS.2.1",
+          "PS.3.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Signed releases with provenance"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "F07"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-scorecard-measurement",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion asks for a Scorecard result"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "scorecard-measurement",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-scorecard-measurement"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-scorecard-measurement"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [
+          "PO.4.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "OpenSSF Scorecard measurement"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "F08",
+        "F18"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-workflow-hardening",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "the hardening criteria concern the software and not its CI"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "workflow-hardening",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-workflow-hardening"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-workflow-hardening"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PO.5.1"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Hardened CI workflows"
+    },
+    {
+      "audit_domain": "performance-and-reproducibility",
+      "checker_rows": [
+        "R12"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-reproducible-builds",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "build_repeatable",
+          "build_reproducible"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "reproducible-builds",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-reproducible-builds"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-reproducible-builds"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PO.3.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Reproducible builds"
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "checker_rows": [
+        "F31"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-supported-versions",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion asks for a window of supported interpreters and dependencies"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "supported-versions",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-supported-versions"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-supported-versions"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no window of supported versions"
+      },
+      "target_level": "production",
+      "title": "Supported versions policy"
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "checker_rows": [
+        "F38"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-licence-provenance",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "license_per_file asks for a statement inside each source file, which REUSE does not require"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "licence-provenance",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-licence-provenance"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-licence-provenance"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no licence information"
+      },
+      "target_level": "production",
+      "title": "Licence and origin of every file"
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "checker_rows": [],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-independent-review",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "two_person_review asks for a review by a person, and an agent is not one"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "independent-review",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-independent-review"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-independent-review"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.7.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Independent review of changes"
+    },
+    {
+      "audit_domain": "ownership-and-maintenance",
+      "checker_rows": [
+        "F05"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-pre-commit-hooks",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "coding_standards_enforced"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "pre-commit-hooks",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-pre-commit-hooks"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-pre-commit-hooks"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [
+          "PW.7.2"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Pre-commit hooks"
+    },
+    {
+      "audit_domain": "supply-chain",
+      "checker_rows": [
+        "F20"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-signed-commits",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "the signing criteria concern releases and version tags"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "signed-commits",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-signed-commits"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-signed-commits"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PS.1.1"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Signed commits"
+    },
+    {
+      "audit_domain": "application-security",
+      "checker_rows": [
+        "F27"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-threat-model",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "assurance_case asks for a whole assurance case, of which a threat model is one part"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "threat-model",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-threat-model"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-threat-model"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [
+          "PW.1.1"
+        ],
+        "no_counterpart": null
+      },
+      "target_level": "production",
+      "title": "Threat model"
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "checker_rows": [
+        "F26"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-strict-documentation-build",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "documentation_current asks for current content, which a build does not show"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "strict-documentation-build",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-strict-documentation-build"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-strict-documentation-build"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no check of the documentation"
+      },
+      "target_level": "production",
+      "title": "Strict documentation build"
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "checker_rows": [
+        "F15"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-changelog",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "release_notes"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "changelog",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-changelog"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-changelog"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no summary of changes"
+      },
+      "target_level": "production",
+      "title": "Curated changelog"
+    },
+    {
+      "audit_domain": "documentation-claims-ip",
+      "checker_rows": [
+        "C23"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-documented-interface",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [
+          "documentation_interface"
+        ],
+        "no_counterpart": null
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "documented-interface",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-documented-interface"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-documented-interface"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no reference documentation"
+      },
+      "target_level": "production",
+      "title": "Documented public interface"
+    },
+    {
+      "audit_domain": "api-abi-schema-compatibility",
+      "checker_rows": [
+        "C08"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-interface-compatibility",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion asks for a comparison of the public interface"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "interface-compatibility",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-interface-compatibility"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-interface-compatibility"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P1",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no check of compatibility"
+      },
+      "target_level": "production",
+      "title": "Public interface compatibility check"
+    },
+    {
+      "audit_domain": "architecture-and-wiring",
+      "checker_rows": [
+        "C22"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-complexity-ceiling",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion names a limit of complexity"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "complexity-ceiling",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-complexity-ceiling"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-complexity-ceiling"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no limit of complexity"
+      },
+      "target_level": "production",
+      "title": "Complexity ceiling"
+    },
+    {
+      "audit_domain": "performance-and-reproducibility",
+      "checker_rows": [
+        "C06",
+        "C50"
+      ],
+      "condition": null,
+      "default_applicable": true,
+      "evidence": {
+        "contract_id": "ev-benchmarks-with-uncertainty",
+        "evidence_types": [
+          "gate-result"
+        ],
+        "freshness_seconds": 86400,
+        "minimum_independent_reviewers": 1,
+        "required_adapters": [
+          "rigor-gate"
+        ]
+      },
+      "mode": "require",
+      "openssf": {
+        "ids": [],
+        "no_counterpart": "no criterion asks for performance measurements"
+      },
+      "pack_id": "uwg-practices",
+      "practice_id": "benchmarks-with-uncertainty",
+      "remediation": {
+        "acceptance_gates": [
+          "gate-benchmarks-with-uncertainty"
+        ],
+        "dependencies": [],
+        "independent_verifier_required": true,
+        "procedure_ids": [
+          "proc-benchmarks-with-uncertainty"
+        ],
+        "reopen_triggers": [
+          "source-digest-changed",
+          "standard-edition-updated"
+        ]
+      },
+      "scope_domain": "general",
+      "semver": "1.0.0",
+      "severity": "P2",
+      "ssdf": {
+        "ids": [],
+        "no_counterpart": "SP 800-218 names no performance measurement"
+      },
+      "target_level": "production",
+      "title": "Benchmarks with stated uncertainty"
+    }
+  ],
   "registry": "standards",
   "schema_version": "1.0",
   "standards": [

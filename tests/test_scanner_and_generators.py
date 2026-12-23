@@ -1196,6 +1196,8 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         "F38": "y",
         "P03": "y",
         "R02": "y",
+        "R04": "y",
+        "R10": "y",
     }
     alpha["production_k2_release_attested"] = True
     alpha["standards"] = [
@@ -1298,7 +1300,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
     assert (
         "2 of 117 public repositories have completed full practice and standards adoption." in md_en
     )
-    assert "2 of 117 public repositories enforce strict static analysis and typing." in md_en
+    assert "2 of 117 public repositories enforce strict static typing." in md_en
     assert "1 of 117 public repositories runs fuzz testing." in md_en
     assert (
         "1 of 117 public repositories publishes cryptographically signed release provenance"
@@ -1336,7 +1338,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         assert "\u2014" not in by_locale[loc_non_en]
     assert "\u2014" not in md_en
 
-    # P2: Pin the K2 attestation gate on signed_release_provenance (R02="y" without K2 -> absent!)
+    # P2: Pin the K2 attestation gate on signed-releases (all rows "y" without K2 -> absent!)
     alpha_no_k2 = {**alpha, "production_k2_release_attested": False}
     res_no_k2 = generate_p12_profile_aggregate(
         [alpha_no_k2], total_public_repositories=117, locale="en"
@@ -1356,7 +1358,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
             cast(dict[str, object], res_no_k2["aggregate"])["practice_counts"],
         )
     }
-    assert "signed_release_provenance" not in no_k2_pids
+    assert "signed-releases" not in no_k2_pids
 
     # Conforms lists ONLY certified & conformance-tested, never implements
     eco_stds = cast(dict[str, list[dict[str, object]]], agg_core["ecosystem_standards"])

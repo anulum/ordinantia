@@ -20,6 +20,7 @@ from typing import Final, Protocol, cast, runtime_checkable
 
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import rigor_canonical_digest
+from ordinantia.publication_gate import PRACTICE_ROWS
 
 PACK_COMPONENT_SCHEMA_VERSION: Final = "1.0"
 PACK_SCHEMA_VERSION: Final = "1.1"
@@ -56,6 +57,8 @@ _TARGET_LEVELS: Final[frozenset[str]] = frozenset(
 )
 _SEVERITIES: Final[frozenset[str]] = frozenset({"P0", "P1", "P2", "P3", "P4"})
 _STANDARD_CLASSES: Final[frozenset[str]] = frozenset({"NOW", "ADOPT", "WHEN", "WATCH"})
+PRACTICES_PACK_ID: Final = "uwg-practices"
+_PRACTICE_SOURCES: Final[tuple[str, ...]] = ("openssf", "ssdf")
 _DECISION_DATE_RE: Final = re.compile(r"(20\d{2})-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])")
 
 STANDARDS_REGISTRY_PATH = Path(__file__).resolve().parent / "data" / "standards.json"
@@ -110,6 +113,80 @@ def sealed_owner_decision_digests(coord_root: Path) -> frozenset[str]:
     )
 
 
+def _source_identifiers(raw: dict[str, object]) -> dict[str, frozenset[str]]:
+    """Return the identifiers each practice source defines, as the registry records them."""
+    sources = raw.get("practice_sources")
+    if not isinstance(sources, dict) or set(sources) != set(_PRACTICE_SOURCES):
+        raise ValueError(f"practice_sources must hold exactly {list(_PRACTICE_SOURCES)}")
+    known: dict[str, frozenset[str]] = {}
+    for name, source in sources.items():
+        ids = source.get("ids") if isinstance(source, dict) else None
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            raise ValueError(f"practice source {name} must list its identifiers")
+        known[name] = frozenset(ids)
+    return known
+
+
+def _validate_counterparts(
+    practice_id: str, name: str, mapping: object, known: frozenset[str]
+) -> None:
+    """Refuse a mapping to an identifier the source lacks, or a missing one without a reason."""
+    if not isinstance(mapping, dict) or set(mapping) != {"ids", "no_counterpart"}:
+        raise ValueError(f"practice {practice_id} {name} must hold ids and no_counterpart")
+    ids, reason = mapping["ids"], mapping["no_counterpart"]
+    if not isinstance(ids, list) or len({str(i) for i in ids}) != len(ids):
+        raise ValueError(f"practice {practice_id} {name} ids must be a list without repetition")
+    unknown = sorted(str(i) for i in ids if i not in known)
+    if unknown:
+        raise ValueError(
+            f"practice {practice_id} names {name} identifiers without source: {unknown}"
+        )
+    explained = isinstance(reason, str) and bool(reason.strip())
+    if not (reason is None if ids else explained):
+        raise ValueError(f"practice {practice_id} needs {name} ids or the reason there are none")
+
+
+def _validate_practices(raw: dict[str, object]) -> None:
+    """Validate the ``practices`` list of the registry and its mappings to the two sources."""
+    known = _source_identifiers(raw)
+    practices = raw.get("practices")
+    if not isinstance(practices, list) or not practices:
+        raise ValueError("standards.json must contain a non-empty practices list")
+    seen: set[str] = set()
+    for item in practices:
+        practice_id = item.get("practice_id") if isinstance(item, dict) else None
+        if not isinstance(practice_id, str) or not practice_id or practice_id in seen:
+            raise ValueError(f"invalid or duplicate practice_id: {practice_id!r}")
+        seen.add(practice_id)
+        if item.get("pack_id") != PRACTICES_PACK_ID:
+            raise ValueError(f"practice {practice_id} must belong to {PRACTICES_PACK_ID}")
+        for field, allowed in (
+            ("audit_domain", RIGOR_AUDIT_DOMAINS),
+            ("target_level", _TARGET_LEVELS),
+            ("severity", _SEVERITIES),
+        ):
+            if item.get(field) not in allowed:
+                raise ValueError(f"unsupported {field} for practice {practice_id}")
+        rows = item.get("checker_rows")
+        if not isinstance(rows, list) or not all(
+            isinstance(row, str) and row in PRACTICE_ROWS for row in rows
+        ):
+            raise ValueError(f"practice {practice_id} checker_rows must be known row ids")
+        for name in _PRACTICE_SOURCES:
+            _validate_counterparts(practice_id, name, item.get(name), known[name])
+
+
+def _pack_entries(standards_doc: dict[str, object]) -> list[dict[str, object]]:
+    """Return every entry a pack is compiled from: the standards, then the practices."""
+    standards = cast(list[dict[str, object]], standards_doc["standards"])
+    return [*standards, *cast(list[dict[str, object]], standards_doc["practices"])]
+
+
+def _entry_id(entry: dict[str, object]) -> str:
+    """Return the identifier of one standard or practice inside its pack."""
+    return str(entry["practice_id"] if "practice_id" in entry else entry["standard_id"])
+
+
 def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, object]:
     """Load and validate ``standards.json`` structural invariants."""
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -143,6 +220,7 @@ def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, o
             raise ValueError(
                 f"unverified standard {std_id} must set version_confirmation_needed=true"
             )
+    _validate_practices(raw)
     return cast(dict[str, object], raw)
 
 
@@ -182,10 +260,9 @@ def _build_control(pack_id: str, entry: dict[str, object]) -> dict[str, object]:
         cond_dict = ConditionExpression.from_dict(raw_cond).to_dict()
     evidence = _build_evidence_contract(entry)
     remediation = _build_remediation_contract(entry)
-    std_id = str(entry["standard_id"])
     fields: dict[str, object] = {
         "schema_version": PACK_COMPONENT_SCHEMA_VERSION,
-        "control_id": f"{pack_id}/{std_id}",
+        "control_id": f"{pack_id}/{_entry_id(entry)}",
         "version": str(entry["semver"]),
         "title": str(entry["title"]),
         "domain": str(entry["audit_domain"]),
@@ -254,7 +331,7 @@ def compile_standard_packs(
         coord_root=coord_root,
         sealed_decision_digests=sealed_decision_digests,
     )
-    raw_entries = cast(list[dict[str, object]], standards_doc["standards"])
+    raw_entries = _pack_entries(standards_doc)
     grouped: dict[str, list[dict[str, object]]] = {}
     for entry in raw_entries:
         pack_id = str(entry["pack_id"])
@@ -262,7 +339,7 @@ def compile_standard_packs(
 
     packs: dict[str, dict[str, object]] = {}
     for pack_id in sorted(grouped):
-        entries = sorted(grouped[pack_id], key=lambda item: str(item["standard_id"]))
+        entries = sorted(grouped[pack_id], key=_entry_id)
         controls = [_build_control(pack_id, entry) for entry in entries]
         source_digest = rigor_canonical_digest(entries)
         payload: dict[str, object] = {
@@ -291,57 +368,56 @@ def compile_standard_packs(
     return packs
 
 
+def _oscal_control(pack_id: str, entry: dict[str, object]) -> dict[str, object]:
+    """Return one standard or practice as an OSCAL control with its namespaced properties."""
+    entry_id = _entry_id(entry)
+    entry_class = str(entry.get("class", "practice"))
+    values = [
+        ("class", entry_class),
+        ("audit-domain", str(entry["audit_domain"])),
+        ("target-level", str(entry["target_level"])),
+        ("rigor-control-id", f"{pack_id}/{entry_id}"),
+    ]
+    if "practice_id" in entry:
+        for source in _PRACTICE_SOURCES:
+            mapping = cast(dict[str, object], entry[source])
+            values += [(source, identifier) for identifier in cast(list[str], mapping["ids"])]
+            if mapping["no_counterpart"] is not None:
+                values.append((f"{source}-no-counterpart", str(mapping["no_counterpart"])))
+    else:
+        needed = "true" if entry["version_confirmation_needed"] else "false"
+        values.append(("version-confirmation-needed", needed))
+        values += [("ics", code) for code in cast(list[str], entry.get("ics_codes", []))]
+    return {
+        "id": entry_id,
+        "class": entry_class.lower(),
+        "title": str(entry["title"]),
+        "props": [
+            {"name": name, "ns": ORDINANTIA_OSCAL_NS, "value": value} for name, value in values
+        ],
+    }
+
+
 def export_oscal_catalog(
     standards_doc: dict[str, object],
     *,
     last_modified_utc: str = "2026-12-07T00:00:00Z",
 ) -> dict[str, object]:
     """Export ``standards.json`` as a deterministic NIST OSCAL 1.1.2 Catalog JSON object."""
-    raw_entries = cast(list[dict[str, object]], standards_doc["standards"])
     by_pack: dict[str, list[dict[str, object]]] = {}
-    for entry in raw_entries:
+    for entry in _pack_entries(standards_doc):
         by_pack.setdefault(str(entry["pack_id"]), []).append(entry)
 
-    groups: list[dict[str, object]] = []
-    for pack_id in sorted(by_pack):
-        controls: list[dict[str, object]] = []
-        for entry in sorted(by_pack[pack_id], key=lambda item: str(item["standard_id"])):
-            std_id = str(entry["standard_id"])
-            ics = cast(list[str], entry.get("ics_codes", []))
-            props: list[dict[str, str]] = [
-                {"name": "class", "ns": ORDINANTIA_OSCAL_NS, "value": str(entry["class"])},
-                {
-                    "name": "audit-domain",
-                    "ns": ORDINANTIA_OSCAL_NS,
-                    "value": str(entry["audit_domain"]),
-                },
-                {
-                    "name": "target-level",
-                    "ns": ORDINANTIA_OSCAL_NS,
-                    "value": str(entry["target_level"]),
-                },
-                {
-                    "name": "rigor-control-id",
-                    "ns": ORDINANTIA_OSCAL_NS,
-                    "value": f"{pack_id}/{std_id}",
-                },
-                {
-                    "name": "version-confirmation-needed",
-                    "ns": ORDINANTIA_OSCAL_NS,
-                    "value": "true" if entry["version_confirmation_needed"] else "false",
-                },
-            ]
-            for code in ics:
-                props.append({"name": "ics", "ns": ORDINANTIA_OSCAL_NS, "value": code})
-            controls.append(
-                {
-                    "id": std_id,
-                    "class": str(entry["class"]).lower(),
-                    "title": str(entry["title"]),
-                    "props": props,
-                }
-            )
-        groups.append({"id": pack_id, "title": f"UWG Pack {pack_id}", "controls": controls})
+    groups: list[dict[str, object]] = [
+        {
+            "id": pack_id,
+            "title": f"UWG Pack {pack_id}",
+            "controls": [
+                _oscal_control(pack_id, entry) for entry in sorted(by_pack[pack_id], key=_entry_id)
+            ],
+        }
+        for pack_id in sorted(by_pack)
+    ]
 
     catalog_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "https://anulum.li/ordinantia/oscal/v1"))
     return {

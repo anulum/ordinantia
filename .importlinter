@@ -35,7 +35,7 @@ layers =
     recovery | witness
     generators | validator | importers | crypto
     journal | records | obligations
-    scanner
+    scanner | practices
     standard_packs
     condition_dsl
     jcs | schema_validation | registries | publication_gate | model_check | leases | history

@@ -37,6 +37,7 @@ _MODULES: Final = (
     "condition_dsl",
     "generators",
     "jcs",
+    "practices",
     "publication_gate",
     "scanner",
     "schema_documents",

@@ -128,6 +128,7 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
         "uwg-now-core",
         "uwg-adopt-engineering",
         "uwg-domain-regulatory",
+        "uwg-practices",
         "uwg-watch-horizon",
     }
     for pack_id, pack in dry_packs.items():
@@ -175,7 +176,7 @@ def test_live_rigor_standard_pack_and_trust_store_parity() -> None:
     signer = _MockCanonicalD10Signer("d10-canonical-store-k2")
     canonical = compile_standard_packs(reg, signer=signer)
     rogue = compile_standard_packs(reg, signer=_MockCanonicalD10Signer(signer.key_id))
-    assert len(dry) == 4
+    assert len(dry) == 5
     assert dry.keys() == canonical.keys() == rogue.keys()
     batch = {
         "dry": dry,
@@ -209,7 +210,8 @@ def test_oscal_catalog_namespace_and_resolved_licence_decisions(tmp_path: Path) 
             total_controls += 1
             for prop in cast(list[dict[str, str]], ctrl["props"]):
                 assert prop["ns"] == ORDINANTIA_OSCAL_NS
-    assert total_controls == len(cast(list[object], reg["standards"]))
+    entries = [*cast(list[object], reg["standards"]), *cast(list[object], reg["practices"])]
+    assert total_controls == len(entries)
 
     # Missing coord_root and flat coord_root handling in sealed_owner_decision_digests
     assert sealed_owner_decision_digests(tmp_path / "absent") == frozenset()

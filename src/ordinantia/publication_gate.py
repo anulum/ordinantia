@@ -31,7 +31,7 @@ INTERNAL_PREVIEW_NOTICE: Final[str] = (
     "public emission is blocked by the publication completeness gate."
 )
 
-_PRACTICE_ROWS: Final = frozenset(
+PRACTICE_ROWS: Final = frozenset(
     f"{group}{number:02d}"
     for group, last in (("F", 38), ("P", 14), ("C", 50), ("R", 25), ("T", 7))
     for number in range(1, last + 1)
@@ -81,7 +81,7 @@ class EvidenceIndex:
             raise ValueError("E1 requires a list of checker rows")
         accepted = set()
         for ref in refs:
-            if not isinstance(ref, str) or ref not in _PRACTICE_ROWS or ref in accepted:
+            if not isinstance(ref, str) or ref not in PRACTICE_ROWS or ref in accepted:
                 raise ValueError("E1 requires distinct, ratified checker rows")
             if (
                 isinstance(self._statuses, Mapping)
@@ -166,13 +166,13 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
             "missing or empty checker_row_statuses (ratified Tier 0 v2 practice rows required)"
         )
     else:
-        missing = _PRACTICE_ROWS.difference(raw_rows)
+        missing = PRACTICE_ROWS.difference(raw_rows)
         if missing:
             reasons.append("missing practice rows: " + ", ".join(sorted(missing)))
-        if not _PRACTICE_ROWS.issuperset(raw_rows):
+        if not PRACTICE_ROWS.issuperset(raw_rows):
             reasons.append("unknown practice rows in checker_row_statuses")
         has_na = False
-        for row_id in sorted(_PRACTICE_ROWS.intersection(raw_rows)):
+        for row_id in sorted(PRACTICE_ROWS.intersection(raw_rows)):
             raw_status = raw_rows[row_id]
             cell = str(raw_status).strip().lower()
             if cell == "n/a":
