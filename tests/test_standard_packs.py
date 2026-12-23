@@ -165,7 +165,8 @@ def test_signer_is_required_and_dry_run_is_isolated() -> None:
         pub.verify(bytes.fromhex(sig["signature_hex"]), msg)
 
 
-def test_live_rigor_standard_pack_and_trust_store_parity() -> None:
+@pytest.mark.parametrize("unicode_titles", [False, True], ids=["registry", "unicode"])
+def test_live_rigor_standard_pack_and_trust_store_parity(unicode_titles: bool) -> None:
     """Live RIGOR StandardPack.from_dict + VerificationTrustStore parity & negative controls."""
     src = Path(
         os.environ.get(
@@ -173,6 +174,10 @@ def test_live_rigor_standard_pack_and_trust_store_parity() -> None:
         )
     ).resolve(strict=True)
     reg = load_standards_registry(STANDARDS_REGISTRY_PATH)
+    if unicode_titles:
+        for section in ("standards", "practices"):
+            entry = cast(list[dict[str, object]], reg[section])[0]
+            entry["title"] = "§ 1 — Kontrola zhody a dôkazov"
     dry, dry_store = compile_dry_run_standard_packs(reg)
     signer = _MockCanonicalD10Signer("d10-canonical-store-k2")
     canonical = compile_standard_packs(reg, signer=signer)
