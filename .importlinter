@@ -37,7 +37,7 @@ layers =
     witness_range
     publication | completion | writer | blind | submission | verification | paired_release | maintenance
     plan_admission | receipts | conformance | storage
-    landing | admission | work_graph
+    landing | admission | work_graph | plans
     seats | context
     delivery | migration_review
     board

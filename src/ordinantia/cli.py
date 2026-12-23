@@ -487,6 +487,12 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.obligations import queue_projection
 
     try:
+        if args.work_command in {"plan-write", "plan-read"}:
+            from ordinantia.plans import plan_revision
+
+            result = plan_revision(args.file, expected=args.expect_sha256, output=args.output)
+            stream.write(canonicalise_jcs(result) + "\n")
+            return 0
         if args.work_command in {"review-drafts", "definition-digest"}:
             return _review_definitions(args, stream)
         if args.work_command == "receive":
@@ -622,6 +628,8 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         code, payload = _validate_args(args)
     elif subcmd in {
         "definition-digest",
+        "plan-read",
+        "plan-write",
         "review-drafts",
         "why",
         "brief",
@@ -740,6 +748,18 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     intake_cmd.add_argument("--instruction-file", type=Path)
     intake_cmd.add_argument("--instruction-sha256")
     intake_cmd.add_argument("--json", action="store_true", default=True)
+
+    for name, description in (
+        ("plan-write", "Save nonclaimable native definitions in a new offline file."),
+        ("plan-read", "Return private native definitions from a pinned offline revision."),
+    ):
+        plan = sub.add_parser(name, help=description)
+        plan.add_argument("--file", type=Path, required=True)
+        plan.add_argument("--expect-sha256", required=name == "plan-read", help="Input SHA-256")
+        plan.add_argument("--json", action="store_true", default=True)
+        plan.set_defaults(output=None)
+        if name == "plan-write":
+            plan.add_argument("--output", type=Path, required=True)
 
     review = sub.add_parser(
         "review-drafts", help="Check an offline JSON array of up to 1000 definitions for gaps."

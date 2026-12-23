@@ -207,7 +207,7 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     return incomplete
 
 
-def _draft_findings(items: list[Record], schema: WorkItemSchema) -> list[Record]:
+def draft_findings(items: list[Record], schema: WorkItemSchema) -> list[Record]:
     """Check every item against the same schema before computing closure."""
     seen: set[str] = set()
     rows: list[Record] = []
@@ -245,7 +245,7 @@ def review_drafts(
     if not isinstance(items, list) or not 1 <= len(items) <= 1000:
         raise ValueError("expected a bounded array of work items")
     check_text(items)
-    rows = _draft_findings(items, schema)
+    rows = draft_findings(items, schema)
     metadata: Record = {}
     if closed_migration is not None:
         from ordinantia.migration_review import closed_review
