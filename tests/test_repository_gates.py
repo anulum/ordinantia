@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from coverage import Coverage, CoverageData
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -146,6 +147,21 @@ def test_all_gates_pass_on_live_ordinantia_checkout(monkeypatch: pytest.MonkeyPa
     assert json.loads(ci_out.getvalue())["status"] == "pass"
     ci_wf = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert 'tools/preflight.py --root . --base "$BASE_SHA"' in ci_wf
+
+
+@pytest.mark.parametrize("folder", ["other", "schema-probe", "lib/python3.13/site-packages"])
+def test_coverage_counts_a_copy_of_the_package_as_its_source(tmp_path: Path, folder: str) -> None:
+    """A copy that is installed or started by a test is no further file to cover."""
+    source = REPO_ROOT / "src/ordinantia/records.py"
+    copy = tmp_path / folder / "ordinantia/records.py"
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(source, copy)
+    part = CoverageData(str(tmp_path / "part"))
+    part.add_arcs({str(copy): [(-1, 10), (10, -1)]})
+    part.write()
+    combined = Coverage(str(tmp_path / "all"), config_file=str(REPO_ROOT / "pyproject.toml"))
+    combined.combine([str(tmp_path / "part")])
+    assert combined.get_data().measured_files() == {str(source)}
 
 
 def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:

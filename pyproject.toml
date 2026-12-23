@@ -130,4 +130,10 @@ show_missing = true
 precision = 2
 
 [tool.coverage.paths]
-ordinantia = ["src/ordinantia", "*/schema-probe/ordinantia"]
+# Tests also start the installed package and copies of it. Each is the same source.
+ordinantia = [
+    "src/ordinantia",
+    "*/site-packages/ordinantia",
+    "*/schema-probe/ordinantia",
+    "*/other/ordinantia",
+]
