@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -207,7 +207,7 @@ def _review_acceptance(item: Record, gaps: list[str]) -> list[int]:
     return incomplete
 
 
-def draft_findings(items: list[Record], schema: WorkItemSchema) -> list[Record]:
+def draft_findings(items: Sequence[object], schema: WorkItemSchema) -> list[Record]:
     """Check every item against the same schema before computing closure."""
     seen: set[str] = set()
     rows: list[Record] = []
