@@ -1343,3 +1343,30 @@ def test_register_boundaries_preserve_only_supported_rows(tmp_path: Path) -> Non
         "9": "unresolved_identifier",
         "10": "unresolved_identifier",
     }
+
+
+def test_qualified_checkbox_identity(tmp_path: Path) -> None:
+    """Keep distinct source identities even when a shared prefix has mixed states."""
+    source = tmp_path / "TODO.md"
+    first = "PE-20261003/PROJECT-A/repository-bootstrap"
+    second = "PE-20261003/PROJECT-A/whole-surface"
+    third = "PE-20261003/PROJECT-B/repository-bootstrap"
+    source.write_text(
+        f"- [x] **{first} (P0)** closed\n"
+        f"- [ ] **{second} (P0)** pending\n"
+        f"- [ ] `{third}` pending\n"
+        f"- [ ] {first} duplicate\n"
+        "- [ ] PE-20261003/ incomplete\n"
+        "- [ ] PE-20261003/PROJECT-A//broken incomplete\n"
+        "- [ ] PE-20261003/PROJECT-A/item.name unsupported\n"
+        "- [ ] ABC-1: ordinary\n"
+    )
+    cs, report = import_namespace_readonly("ABC", planning_files=[source])
+    rows = [patch["value"] for patch in cast(list[dict[str, dict[str, object]]], cs["patches"])]
+    assert [r["legacy_id"] for r in rows[:4]] == [first, second, third, first]
+    assert [r["state"] for r in rows[:4]] == ["done", "ready", "ready", "ready"]
+    assert report["duplicate_legacy_ids"] == [first]
+    assert all(r["is_auto_id"] for r in rows[4:7])
+    assert rows[-1]["legacy_id"] == "ABC-1"
+    assert report["draft_only"] and report["requires_manager_agree"]
+    assert cs["approvals"] == []

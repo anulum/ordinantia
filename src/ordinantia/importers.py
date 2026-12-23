@@ -30,7 +30,11 @@ from ordinantia.schema_validation import validate_instance
 _TABLE_ITEM_RE: Final = re.compile(
     r"^\|\s*(?P<legacy>[A-Z][A-Z0-9_-]{1,20})\s*\|\s*(?P<title>[^|]{3,})\|"
 )
-_LEGACY_ID_RE: Final = re.compile(r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z]*[0-9]+)(?![\w-])")
+# A slash continues the identity. Never merge a malformed suffix into the base ID.
+_LEGACY_ID_RE: Final = re.compile(
+    r"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z]*[0-9]+"
+    r"(?:(?:/[A-Za-z0-9][A-Za-z0-9_-]*)+(?=$|[\s*`:,;)\]])|(?![\w/-])))"
+)
 _SECRET_RE: Final = re.compile(
     r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|BEGIN\s+PRIVATE\s+KEY)"
 )
