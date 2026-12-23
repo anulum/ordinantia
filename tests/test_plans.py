@@ -388,3 +388,89 @@ def test_programme_brief_tracks_nested_child(tmp_path: Path) -> None:
     rejected = _brief(cycle, "--expect-sha256", pin, "--graph-dir", str(output), code=4)
     assert rejected["status"] == "invalid_input"
     assert not output.exists()
+
+
+def test_compact_dependency_delta(tmp_path: Path) -> None:
+    """One changed row must round-trip and preserve the prior full snapshot."""
+    root = {**_item(), "kind": "programme", "edges": []}
+    children = [
+        {**_item(), "id": f"AGENTIC-{n}", "parent": root["id"], "edges": []} for n in range(1, 7)
+    ]
+    for row in [root, *children]:
+        row.update(legacy_ids=[], obligations=[], fulfils=[])
+    draft, previous = tmp_path / "draft", tmp_path / "prior"
+
+    def save(name: str) -> tuple[Path, str, str]:
+        target = tmp_path / name
+        draft.write_bytes(_compact([root, *children]))
+        return target, "--expect-sha256", _run(draft, "--output", str(target))["sha256"]
+
+    initial = save("initial")
+    old = _brief(*initial)
+    previous.write_text(json.dumps(old))
+    flags = ("--previous", str(previous))
+    option = "--compact-dependencies"
+    children[2]["title"] = "Zmena"
+    current = save("current")
+    full = _brief(*current)
+    ordinary = _brief(*current, *flags)
+    assert ordinary["status"] == "delta" and len(ordinary["replace"]["dependencies"]) == 6
+    small = _brief(*current, *flags, option)
+    assert small["status"] == "dependency_delta"
+    assert small["changed"] == [full["snapshot"]["dependencies"][2]]
+    assert "replace" not in small and "remove" not in small
+    assert len(json.dumps(small)) < len(json.dumps(ordinary))
+    assert _brief(*current, option, code=4)["status"] == "invalid_input"
+    assert (
+        _brief(*current, *flags, option, "--max-bytes", "1", code=3)["status"] == "budget_exceeded"
+    )
+
+    def restore(value: dict[str, Any]) -> dict[str, Any]:
+        return apply_delta(
+            old, value, expected_digest=full["digest"], expected_plan_sha256=current[2]
+        )
+
+    assert restore(small) == restore(ordinary) == full
+    children[0]["title"] = "Second edit"
+    second = save("second")
+    patch = _brief(*second, *flags, option)
+    second_view = _brief(*second)
+    assert len(patch["changed"]) == 2
+    assert (
+        apply_delta(
+            old, patch, expected_digest=second_view["digest"], expected_plan_sha256=second[2]
+        )
+        == second_view
+    )
+    assert old == json.loads(previous.read_bytes())
+    change = small["changed"][0]
+    for bad in [
+        dict(small, changed=[]),
+        dict(small, permitted_effects=["write"]),
+        dict(small, changed=[change, change]),
+        dict(small, changed=None),
+        dict(small, changed=[dict(change, id="other")]),
+        dict(small, changed=[dict(change, digest="0" * 64)]),
+        dict(small, replace={}),
+        dict(small, remove=[]),
+        dict(small, plan_sha256=initial[2]),
+        dict(small, base="0" * 64),
+        dict(small, status="delta"),
+        dict(small, changed=[{}]),
+        {k: v for k, v in small.items() if k != "plan_sha256"},
+    ]:
+        with pytest.raises(ValueError):
+            restore(bad)
+    assert _brief(*initial, *flags, option) == _brief(*initial, *flags)
+    root["title"] = "Other field"
+    both = save("both")
+    assert _brief(*both, *flags, option) == _brief(*both, *flags)
+    root["title"] = old["snapshot"]["task"]["title"]
+    children[0]["id"] = "AGENTIC-7"
+    changed = save("membership")
+    assert _brief(*changed, *flags, option) == _brief(*changed, *flags)
+    children[0]["id"] = "AGENTIC-1"
+    for child in children:
+        child["title"] = "All changed"
+    dense = save("dense")
+    assert _brief(*dense, *flags, option) == _brief(*dense, *flags)

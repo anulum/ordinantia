@@ -593,6 +593,76 @@ def _write_graph(
         stage.rename(directory)
 
 
+def _brief_delta(result: Record, snapshot: Record, previous: Path, compact: bool) -> Record:
+    base = read_record(previous)
+    old = cast(Record, base["snapshot"])
+    if base["digest"] != jcs_sha256(old) or cast(Record, old["task"])["id"] != result["item_id"]:
+        raise ValueError("invalid base")
+    result.update(
+        status="delta",
+        base=base["digest"],
+        replace={
+            k: v for k, v in snapshot.items() if k not in old or rigor_json(old[k]) != rigor_json(v)
+        },
+        remove=sorted(old.keys() - snapshot.keys()),
+    )
+    return _compact_delta(result, old) if compact and "plan_sha256" in result else result
+
+
+def _compact_delta(delta: Record, old: Record) -> Record:
+    """Only substitute changed rows when membership and every other field agree."""
+    replacements = cast(Record, delta["replace"])
+    if delta["remove"] or replacements.keys() != {"dependencies"}:
+        return delta
+    before = cast(list[Record], old["dependencies"])
+    after = cast(list[Record], replacements["dependencies"])
+    if [row["id"] for row in before] != [row["id"] for row in after]:
+        return delta
+    changed = [
+        right
+        for left, right in zip(before, after, strict=True)
+        if rigor_json(left) != rigor_json(right)
+    ]
+    if len(changed) == len(after):
+        return delta
+    compact = dict(delta, status="dependency_delta", changed=changed)
+    del compact["replace"], compact["remove"]
+    return compact if len(rigor_json(compact).encode()) < len(rigor_json(delta).encode()) else delta
+
+
+def _expand_dependencies(delta: Record, old: Record) -> Record:
+    """Expand only unambiguous replacements before verifying the complete snapshot."""
+    rows = delta.get("changed")
+    required = {
+        "command",
+        "mode",
+        "item_id",
+        "permitted_effects",
+        "status",
+        "plan_sha256",
+        "base",
+        "digest",
+        "changed",
+    }
+    if (delta.get("command"), delta.get("mode"), delta.get("permitted_effects")) != (
+        "brief",
+        "offline",
+        [],
+    ):
+        raise ValueError("invalid dependency envelope")
+    if delta.keys() != required or not isinstance(rows, list) or not rows:
+        raise ValueError("invalid dependency delta")
+    changes: dict[str, Record] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in changes:
+            raise ValueError("invalid dependency replacement")
+        changes[row["id"]] = row
+    merged = [changes.pop(str(row["id"]), row) for row in cast(list[Record], old["dependencies"])]
+    if changes:
+        raise ValueError("unknown dependency")
+    return dict(delta, status="delta", replace={"dependencies": merged}, remove=[])
+
+
 def brief(
     bundle: Path,
     item_id: str,
@@ -604,6 +674,7 @@ def brief(
     runtime: str = "",
     graph_dir: Path | None = None,
     plan_sha256: str | None = None,
+    compact_dependencies: bool = False,
 ) -> tuple[int, Record]:
     """Project a local bundle or the checked records of a native plan."""
     if plan_sha256 is None:
@@ -631,20 +702,7 @@ def brief(
     if previous is None:
         result["snapshot"] = snapshot
     else:
-        base = read_record(previous)
-        old = cast(Record, base["snapshot"])
-        if base["digest"] != jcs_sha256(old) or cast(Record, old["task"])["id"] != item_id:
-            raise ValueError("invalid base")
-        result.update(
-            status="delta",
-            base=base["digest"],
-            replace={
-                k: v
-                for k, v in snapshot.items()
-                if k not in old or rigor_json(old[k]) != rigor_json(v)
-            },
-            remove=sorted(old.keys() - snapshot.keys()),
-        )
+        result = _brief_delta(result, snapshot, previous, compact_dependencies)
     if len(rigor_json(result).encode("utf-8")) + 1 > limit:
         return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
     if graph_dir is not None:
@@ -676,6 +734,10 @@ def apply_delta(
     check_text(previous)
     check_text(delta)
     old = cast(Record, previous["snapshot"])
+    if delta["status"] == "dependency_delta":
+        delta = _expand_dependencies(delta, old)
+    elif "changed" in delta:
+        raise ValueError("unexpected dependency replacements")
     item_id = cast(Record, old["task"])["id"]
     if (
         delta["status"] != "delta"

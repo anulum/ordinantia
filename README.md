@@ -333,6 +333,29 @@ the source of either expected digest. On mismatch fetch a fresh snapshot. Hashes
 the UTF-8 byte budget would be exceeded. Code 4 means invalid input. Discard
 the error response in either case. No partial task is returned.
 
+### Compact dependency updates
+
+Use this option only with a receiver that supports `dependency_delta`.
+Keep the previous full snapshot and the independently reviewed current
+plan pin. Both clients accept the same arguments.
+
+```bash
+ordinantia brief "$item" --plan "$plan" --expect-sha256 "$sha" \
+  --previous first.json --compact-dependencies > update.json
+```
+
+When only prerequisite records change, the client can send full changed
+rows in `changed`, keyed by their stable IDs. The ordered list of IDs must
+stay identical. The client keeps the ordinary delta for other edits or
+when the compact update would save no bytes. The budget applies to the
+complete response. A budget refusal writes no graph.
+
+Use `apply_delta` as above for either response. The receiver checks the
+base, reconstructs the full view and checks both current digests. Save
+the reconstructed full snapshot for the next request. If either endpoint
+lacks support, omit the option. Never interpret an unrecognised response
+as an empty update.
+
 For local skill references, pass `--catalogue index.json`, its independently
 reviewed RFC 8785 SHA-256 via `--catalogue-digest` and an exact `--runtime`.
 Map each skill name to a version, status, arrays of runtimes and classes, and
