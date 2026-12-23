@@ -482,7 +482,30 @@ def test_closed_migration(tmp_path: Path) -> None:
     assert "not_migration" in run([second], 2)[1]
     del second["requires"]
     assert "schema" in run([second], 2)[1]
-    run([{**first, "legacy_ids": ["dup"]}, {**draft(2), "legacy_ids": ["dup"]}], 4)
+
+    def aliased(number: int, *aliases: str) -> dict[str, object]:
+        item = draft(number)
+        del item["definition_sha256"]
+        item["legacy_ids"] = list(aliases)
+        return dict(item, definition_sha256=jcs_sha256(item))
+
+    conflict = {1: ["VAL-02"], 2: ["VAL-02"]}
+    for left, right in (("dup", "dup"), ("ALPHA-2", "other"), ("other", "ALPHA-1")):
+        pair = [aliased(1, left), aliased(2, right)]
+        assert run(pair, 2) == conflict
+        assert run(pair[::-1], 2) == conflict
+    assert run([aliased(1, "dup", "dup"), draft(2, ("depends_on", 1))], 2) == {
+        1: ["VAL-02"],
+        2: ["blocked_dependency"],
+    }
+    assert run([aliased(1, "dup"), aliased(2, "dup"), aliased(3, "dup")], 2) == {
+        **conflict,
+        3: ["VAL-02"],
+    }
+    # A broken link between obligations belongs to no single item, so the plan is unusable input.
+    unlinked = {**draft(1), "fulfils": ["ALPHA-9/ob-01"]}
+    del unlinked["definition_sha256"]
+    run([dict(unlinked, definition_sha256=jcs_sha256(unlinked))], 4)
     lane_file = registry / "lanes/ALPHA.json"
     original = lane_file.read_bytes()
     lanes = json.loads(original)

@@ -133,6 +133,7 @@ def closed_review(
     by_position = {cast(int, row["position"]): row for row in rows}
     ids = {str(item["id"]) for item in items}
     issues: dict[str, set[str]] = defaultdict(set)
+    aliases = _alias_owners(items)
     _target_checks(items, registry, issues)
     for position, item in enumerate(items, 1):
         local = issues[str(item["id"])]
@@ -143,15 +144,39 @@ def closed_review(
     for finding in validate_work_bundle(bundle, registry_dir=registry) + migration_grade_findings(
         bundle, registry, schema=schema
     ):
-        if finding.subject not in ids:
-            raise ValueError("unattributed migration finding")
-        issues[finding.subject].add(finding.rule)
+        _attribute(issues, ids, aliases, finding.rule, finding.subject)
     graph = snapshot_dependencies(items)
     for uid in _cycle_holds(graph, ids):
         issues[uid].add("cycle_or_dependent")
     for child in _propagate(graph, {uid for uid, codes in issues.items() if codes}):
         issues[child].add("blocked_dependency")
     return _positional_report(items, issues, by_position), metadata
+
+
+def _alias_owners(items: list[Record]) -> dict[str, set[str]]:
+    """Index all positions claiming an alias, independent of input order."""
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for item in items:
+        for alias in cast(list[str], item.get("legacy_ids", [])):
+            aliases[alias].add(str(item["id"]))
+    return aliases
+
+
+def _attribute(
+    issues: dict[str, set[str]],
+    ids: set[str],
+    aliases: dict[str, set[str]],
+    rule: str,
+    subject: str,
+) -> None:
+    """Report a VAL-02 collision on every claimant, regardless of declaration order."""
+    if rule == "VAL-02" and subject in aliases:
+        for owner in aliases[subject]:
+            issues[owner].add(rule)
+    elif subject not in ids:
+        raise ValueError("unattributed migration finding")
+    if subject in ids:
+        issues[subject].add(rule)
 
 
 def _positional_report(
