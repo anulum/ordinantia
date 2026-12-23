@@ -340,7 +340,7 @@ def _offline_generate_profile_aggregate(
     output_dir: Path,
     internal_preview: bool = False,
 ) -> tuple[int, dict[str, object]]:
-    """Generate the Tier 0 v2 row P12 ecosystem aggregate JSON and 5-locale Markdown."""
+    """Generate the GitHub profile aggregate as JSON and 5-locale Markdown."""
     from ordinantia.generators import (
         PublicationGateError,
         generate_p12_profile_aggregate,
@@ -835,7 +835,7 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
     p12_cmd = sub.add_parser(
         "generate-profile-aggregate",
-        help="Generate Tier 0 v2 row P12 GitHub profile aggregate (JSON and 5-locale Markdown).",
+        help="Generate the GitHub profile aggregate (JSON and 5-locale Markdown).",
     )
     p12_cmd.add_argument(
         "--profile",

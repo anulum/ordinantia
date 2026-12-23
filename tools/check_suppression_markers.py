@@ -4,7 +4,7 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — Tier 0 suppression-marker and pragma-ledger gate
+# ORDINANTIA — suppression-marker and pragma-ledger gate
 """Enforce zero unapproved lint, typing, security, skip or coverage-exclusion markers."""
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def _load_ledger(root: Path) -> tuple[list[tuple[str, str]], list[MarkerIssue]]:
 
 
 def validate_suppression_markers(root: Path) -> tuple[tuple[MarkerIssue, ...], int]:
-    """Scan ``src/``, ``tools/`` and ``tests/`` against Tier 0 marker rules and ledger."""
+    """Scan ``src/``, ``tools/`` and ``tests/`` against marker rules and ledger."""
     ledger_entries, issues = _load_ledger(root)
     used_indices: set[int] = set()
     justified_hits = 0

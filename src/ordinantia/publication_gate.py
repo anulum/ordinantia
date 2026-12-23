@@ -162,9 +162,7 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
 
     raw_rows = profile.get("checker_row_statuses")
     if not isinstance(raw_rows, Mapping) or not raw_rows:
-        reasons.append(
-            "missing or empty checker_row_statuses (ratified Tier 0 v2 practice rows required)"
-        )
+        reasons.append("missing or empty checker_row_statuses (ratified practice rows required)")
     else:
         missing = PRACTICE_ROWS.difference(raw_rows)
         if missing:

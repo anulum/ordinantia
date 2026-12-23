@@ -4,7 +4,7 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — tests for Tier 0 suppression-marker gate, pragma ledger and __main__ entrypoints
+# ORDINANTIA — tests for suppression-marker gate, pragma ledger and __main__ entrypoints
 """Exercise check_suppression_markers, pragma ledger rules and runpy __main__ execution."""
 
 from __future__ import annotations

@@ -12,7 +12,7 @@ ORDINANTIA — repository foundation
 
 ## Phase 1 milestones
 
-1. Foundation scaffold and Tier 0 v2 local governance gates.
+1. Foundation scaffold and local repository checks.
 2. JSON Schema 2020-12 record contracts and golden fixtures.
 3. Namespace, repository, lane, class, and policy registries.
 4. Offline graph validator (`synapse work validate --offline`) and TLA+ model.

@@ -4,7 +4,7 @@
 # © Code 2020–2026 Miroslav Šotek. All rights reserved.
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
-# ORDINANTIA — tests for Tier 0 v2 repository gates
+# ORDINANTIA — tests for repository gates
 """Exercise metadata, provenance, workflow, commit-message and preflight gates at 100% coverage."""
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ def test_runtime_lock_covers_project_dependencies_and_matches_development_hashes
 
 
 def test_all_gates_pass_on_live_ordinantia_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every Tier 0 v2 local gate passes on the repository checkout."""
+    """Every local gate passes on the repository checkout."""
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     assert validate_repository_metadata(REPO_ROOT) == ()

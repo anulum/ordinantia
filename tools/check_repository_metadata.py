@@ -5,7 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — repository metadata and identity gate
-"""Validate Tier 0 v2 repository identity, licence alignment and required paths."""
+"""Validate repository identity, licence alignment and required paths."""
 
 from __future__ import annotations
 

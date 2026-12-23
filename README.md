@@ -37,7 +37,7 @@ importers, the 59-standard evidence scanner, a registry of 30 engineering
 practices with their evidence, the fail-closed publication
 completeness gate, five-locale compliance/practices/profile generators, the
 hybrid `Ed25519 + ML-DSA` DSSE and RFC 9162 Merkle verifier, deterministic
-benchmarks, property-based tests, and local Tier 0 v2 governance gates.
+benchmarks, property-based tests, and local repository checks.
 
 Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
 and package releases remain gated on separate owner authorisation.

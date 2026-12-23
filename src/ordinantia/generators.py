@@ -1500,7 +1500,7 @@ def generate_p12_profile_aggregate(
     sealed_decision_dates: Mapping[str, str] | None = None,
     internal_preview: bool = False,
 ) -> dict[str, object]:
-    """Generate the Tier 0 v2 row P12 GitHub profile aggregate (JSON + 5-locale Markdown)."""
+    """Generate the GitHub profile aggregate (JSON + 5-locale Markdown)."""
     if locale not in SUPPORTED_P12_LOCALES:
         raise ValueError(
             f"unsupported P12 locale {locale!r}; expected one of {SUPPORTED_P12_LOCALES}"

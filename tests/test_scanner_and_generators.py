@@ -1178,7 +1178,7 @@ def test_d09_r4_publication_completeness_gate_and_approved_statement(tmp_path: P
 def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Tier 0 v2 row P12 aggregate: N-of-M scope, Conforms filter, 5 locales, VAL-30, CLI."""
+    """Verify the profile aggregate: N-of-M scope, Conforms filter, 5 locales, VAL-30, CLI."""
     import ordinantia.generators as gen_mod
 
     alpha = _complete_profile(repository="alpha-quantum")

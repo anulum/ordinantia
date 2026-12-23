@@ -5,7 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — local repository preflight orchestration
-"""Run every local Tier 0 v2 verification gate fail-closed."""
+"""Run every local verification gate fail-closed."""
 
 from __future__ import annotations
 

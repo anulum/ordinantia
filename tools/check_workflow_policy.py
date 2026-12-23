@@ -47,7 +47,7 @@ class WorkflowIssue:
 
 
 def validate_workflow_policy(root: Path) -> tuple[WorkflowIssue, ...]:
-    """Inspect ``.github/workflows`` for safe initial Tier 0 v2 policy."""
+    """Inspect ``.github/workflows`` for repository policy compliance."""
     wf_dir = root / ".github" / "workflows"
     if not wf_dir.is_dir():
         return (WorkflowIssue(".github/workflows", "missing_workflow_dir"),)
