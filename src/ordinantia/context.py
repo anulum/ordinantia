@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from ordinantia.condition_dsl import ConditionExpression
-from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256, rigor_json
 from ordinantia.obligations import follow_up
 from ordinantia.records import (
     INTAKE_LIMIT,
@@ -454,7 +454,7 @@ def receive(
         "digest": jcs_sha256(snapshot),
         "permitted_effects": [],
     }
-    if len(canonicalise_jcs(result).encode("utf-8")) + 1 > 8192:
+    if len(rigor_json(result).encode("utf-8")) + 1 > 8192:
         raise ValueError("reviewed brief exceeds budget")
     start = _review_time(record["valid_from_utc"])
     end = _review_time(record["expires_utc"])
@@ -531,10 +531,14 @@ def brief(
         result.update(
             status="delta",
             base=base["digest"],
-            replace={k: v for k, v in snapshot.items() if old.get(k) != v},
+            replace={
+                k: v
+                for k, v in snapshot.items()
+                if k not in old or rigor_json(old[k]) != rigor_json(v)
+            },
             remove=sorted(old.keys() - snapshot.keys()),
         )
-    if len(canonicalise_jcs(result).encode("utf-8")) + 1 > limit:
+    if len(rigor_json(result).encode("utf-8")) + 1 > limit:
         return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
     if graph_dir is not None:
         _write_graph(graph_dir, source, snapshot, str(result["digest"]))

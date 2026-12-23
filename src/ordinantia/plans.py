@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from ordinantia.context import draft_findings
-from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from ordinantia.jcs import jcs_sha256, rigor_json
 from ordinantia.records import INTAKE_LIMIT, Record, bounded_bytes, check_text, unique_keys
 from ordinantia.schema_validation import WorkItemSchema
 
@@ -45,7 +45,7 @@ def plan_revision(path: Path, *, expected: str | None, output: Path | None) -> R
     if output is None:
         return {"mode": "offline", "sha256": pin, "plan": value, "permitted_effects": []}
 
-    encoded = (canonicalise_jcs(value) + "\n").encode("utf-8")
+    encoded = (rigor_json(value) + "\n").encode("utf-8")
     if len(encoded) > INTAKE_LIMIT:
         raise ValueError("revision exceeds read limit")
     with tempfile.NamedTemporaryFile(dir=output.parent) as stage:

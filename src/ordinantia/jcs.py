@@ -122,13 +122,17 @@ def jcs_sha256(value: object) -> str:
     return hashlib.sha256(canonicalise_jcs(value).encode("utf-8")).hexdigest()
 
 
-def rigor_canonical_digest(value: object) -> str:
-    """Return lowercase 64-hex SHA-256 matching RIGOR's ``canonical_digest`` wire format."""
-    encoded = json.dumps(
+def rigor_json(value: object) -> str:
+    """Preserve the JSON scalar types used in embedded condition digests."""
+    return json.dumps(
         value,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
         allow_nan=False,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    )
+
+
+def rigor_canonical_digest(value: object) -> str:
+    """Return lowercase 64-hex SHA-256 matching RIGOR's ``canonical_digest`` wire format."""
+    return hashlib.sha256(rigor_json(value).encode("utf-8")).hexdigest()

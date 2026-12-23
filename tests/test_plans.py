@@ -92,3 +92,49 @@ def test_revision_too_large_to_read_back(tmp_path: Path) -> None:
     assert source.stat().st_size <= INTAKE_LIMIT
     assert _run(source, "--output", str(target), code=4)["status"] == "invalid_input"
     assert list(tmp_path.iterdir()) == [source]
+
+
+def test_numeric_condition_roundtrip(tmp_path: Path) -> None:
+    """A valid RIGOR digest must survive storage, CLI readback and scoped briefs."""
+    from ordinantia.condition_dsl import ConditionExpression
+
+    source, target = tmp_path / "draft", tmp_path / "plan"
+    item = _item()
+    item["edges"] = []
+    condition = ConditionExpression.build(
+        "one-of", reference="observations.count", value=(1.0, -0.0, 1e-6)
+    )
+    item["acceptance"][0]["condition"] = condition.to_dict()
+    source.write_text(json.dumps(item))
+    receipt = _run(source, "--output", str(target))
+    read = _run(target, "--expect-sha256", receipt["sha256"])
+    source.write_text(json.dumps({"items": [read["plan"]]}))
+    args = ["brief", item["id"], "--bundle", str(source)]
+    stream = io.StringIO()
+    assert main(args, stdout=stream) == 0
+    snapshot = json.loads(stream.getvalue())["snapshot"]
+    for record in (json.loads(target.read_bytes()), read["plan"], snapshot["task"]):
+        assert ConditionExpression.from_dict(record["acceptance"][0]["condition"]) == condition
+    budget = str(len(stream.getvalue().encode()) - 1)
+    assert main([*args, "--max-bytes", budget], stdout=io.StringIO()) == 3
+
+
+def test_delta_carries_a_changed_number_type(tmp_path: Path) -> None:
+    """Python calls 1 and 1.0 equal; a condition digest does not, so the delta names it."""
+    bundle, older = tmp_path / "bundle", tmp_path / "older"
+    item = _item()
+    item["edges"] = []
+    args = ["brief", item["id"], "--bundle", str(bundle)]
+
+    def answer(weight: float, *more: str) -> dict[str, object]:
+        item["acceptance"][0]["weight"] = weight
+        bundle.write_text(json.dumps({"items": [item]}))
+        stream = io.StringIO()
+        assert main([*args, *more], stdout=stream) == 0
+        older.write_text(stream.getvalue())
+        return dict(json.loads(stream.getvalue()))
+
+    answer(1)
+    delta = answer(1.0, "--previous", str(older))
+    assert delta["status"] == "delta"
+    assert '"weight": 1.0' in json.dumps(delta["replace"])

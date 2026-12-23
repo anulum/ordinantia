@@ -458,7 +458,7 @@ def _emit(payload: dict[str, object], *, as_json: bool, stream: TextIO) -> None:
 def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
     """Emit a plan revision, an offline batch report or a single definition receipt."""
     from ordinantia.context import definition_receipt, review_drafts
-    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.jcs import rigor_json
     from ordinantia.plans import plan_revision
 
     if args.work_command in {"plan-write", "plan-read"}:
@@ -473,7 +473,7 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
         )
     else:
         report = definition_receipt(args.file, expected=args.expect_sha256)
-    stream.write(canonicalise_jcs(report) + "\n")
+    stream.write(rigor_json(report) + "\n")
     return 2 if report.get("findings") else 0
 
 
@@ -486,7 +486,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
         read_record,
         receive,
     )
-    from ordinantia.jcs import canonicalise_jcs
+    from ordinantia.jcs import canonicalise_jcs, rigor_json
     from ordinantia.obligations import queue_projection
 
     try:
@@ -499,7 +499,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
                 pin=args.review_sha256,
                 audience=args.audience,
             )
-            stream.write(canonicalise_jcs(received) + "\n")
+            stream.write(rigor_json(received) + "\n")
             return 0
         if args.work_command == "intake-events":
             receipt = intake_events(sys.stdin.buffer)
@@ -539,7 +539,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
                 runtime=args.runtime,
                 graph_dir=args.graph_dir,
             )
-            stream.write(canonicalise_jcs(payload) + "\n")
+            stream.write(rigor_json(payload) + "\n")
             return code
     except (
         ValueError,
