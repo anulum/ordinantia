@@ -1,9 +1,54 @@
 {
   "classes": [
     {
+      "code": "incident",
+      "default_band": "P0",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "security",
+      "default_band": "P0",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "regulatory_clock",
+      "default_band": "P1",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "defect",
+      "default_band": "P1",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "release",
+      "default_band": "P1",
+      "fair_share_ratio": 0.1
+    },
+    {
       "code": "feature",
       "default_band": "P2",
-      "fair_share_ratio": 0.5
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "quality_debt",
+      "default_band": "P3",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "research",
+      "default_band": "P3",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "chore",
+      "default_band": "P3",
+      "fair_share_ratio": 0.1
+    },
+    {
+      "code": "decision",
+      "default_band": "P2",
+      "fair_share_ratio": 0.1
     }
   ],
   "registry": "classes",

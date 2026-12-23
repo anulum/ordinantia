@@ -695,7 +695,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     val_cmd.add_argument(
         "--migration-grades",
         action="store_true",
-        help="Check migration classes and severities with --bundle and --registry-dir.",
+        help=(
+            "Check classes and severities with --bundle and --registry-dir. "
+            "Use a class listed in both classes.json and work_item.v1. "
+            "Review retired names manually and recompute the definition digest."
+        ),
     )
     val_cmd.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
 

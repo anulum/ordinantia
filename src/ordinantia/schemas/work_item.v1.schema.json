@@ -100,16 +100,16 @@
     },
     "class": {
       "enum": [
-        "regulatory_clock",
-        "security_advisory",
-        "defect",
-        "feature",
-        "ratchet",
-        "release",
-        "deployment",
-        "research",
         "incident",
-        "governance"
+        "security",
+        "regulatory_clock",
+        "defect",
+        "release",
+        "feature",
+        "quality_debt",
+        "research",
+        "chore",
+        "decision"
       ]
     },
     "config_baseline": {

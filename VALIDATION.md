@@ -289,6 +289,18 @@ ordinantia review-drafts --file "$batch" --expect-source-sha256 "$pin" \
   --closed-migration "$registries" --expect-registry-sha256 "$registry_pin"
 ```
 
+The class list comes from `classes.json`. Run
+`ORDINANTIA_TEST_REGISTRY_DIR="$registries" pytest tests/test_validator_and_tla.py::test_work_classes_match_registry`
+against the extracted candidate before changing either the schema or registry.
+The packaged example uses equal synthetic shares. Only the class names must match.
+
+For older drafts, review each proposed change with the item owner.
+Consider `security` for `security_advisory`, `quality_debt` for `ratchet`,
+`release` for `deployment`, `decision` for `governance` and
+`regulatory_clock` for `regulatory`. No aliases apply automatically.
+Recompute the definition digest for each edit. Repeat closed review with the
+new schema and registry pin even for unchanged items.
+
 Compute the registry digest as SHA-256 of the UTF-8 JCS encoding of an
 object mapping relative paths to lowercase SHA-256 hex digests of the
 exact file bytes. Include `OWNERS`, `namespaces.json`, `repositories.json`,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -688,6 +689,21 @@ def test_history_sensitive_landing(tmp_path: Path, algorithm: str) -> None:
     assert not history_available(HistoryPin(tmp_path, tree, base), tree)
 
 
+def test_work_classes_match_registry() -> None:
+    """Check the extracted registry at integration and its packaged example in CI."""
+    from ordinantia.schema_validation import load_schema
+
+    properties = cast(dict[str, dict[str, list[str]]], load_schema("work_item.v1")["properties"])
+    labels = properties["class"]["enum"]
+    assert len(labels) == len(set(labels)) == 10
+    roots = [SYNTHETIC_REGISTRY_DIR]
+    if directory := os.environ.get("ORDINANTIA_TEST_REGISTRY_DIR"):
+        roots.append(Path(directory))
+    for root in roots:
+        rows = json.loads((root / "classes.json").read_bytes())["classes"]
+        assert sorted(row["code"] for row in rows) == sorted(labels)
+
+
 def test_migration_grade_cli(tmp_path: Path) -> None:
     """Do not infer aliases or turn source priority into a severity."""
     import shutil
@@ -709,7 +725,14 @@ def test_migration_grade_cli(tmp_path: Path) -> None:
         assert path.read_text(encoding="utf-8") == raw
         return cast(list[dict[str, str]], json.loads(out.getvalue())["issues"])
 
+    # Exercise both sides of a mismatched snapshot without modifying the original.
+    original = (registry / "classes.json").read_bytes()
+    partial = json.loads(original)
+    partial["classes"] = [r for r in partial["classes"] if r["code"] != "release"]
+    (registry / "classes.json").write_text(json.dumps(partial), encoding="utf-8")
+    items[0]["class"] = "ratchet"
     issues = check(2)
+    (registry / "classes.json").write_bytes(original)
     assert {i["detail"] for i in issues if i["rule"] == "D08-CLASS"} == {
         "class absent from work_item.v1",
         "class absent from classes.json",
@@ -720,6 +743,10 @@ def test_migration_grade_cli(tmp_path: Path) -> None:
         if "severity" in item:
             item["severity"] = "P2"
     assert check(0) == []
+    for label in ("regulatory", "security_advisory", "ratchet", "deployment", "governance"):
+        items[0]["class"] = label
+        assert [i["rule"] for i in check(2)] == ["D08-CLASS"]
+    items[0]["class"] = "feature"
     items[0]["priority"] = "P1"
     items[0]["severity"] = None
     assert {"VAL-13", "D08-GRADE"} <= {i["rule"] for i in check(2)}
