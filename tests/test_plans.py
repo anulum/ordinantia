@@ -343,3 +343,48 @@ def test_closed_acceptance(tmp_path: Path) -> None:
         == 0
     ), out.getvalue()
     assert json.loads(out.getvalue())["findings"] == []
+
+
+def test_programme_brief_tracks_nested_child(tmp_path: Path) -> None:
+    """Changing one descendant refreshes the programme snapshot and its scoped graph."""
+    root = {**_item(), "kind": "programme", "edges": []}
+    group = {**root, "id": "AGENTIC-43", "kind": "container", "parent": root["id"]}
+    leaf = {**_item(), "id": "AGENTIC-44", "parent": group["id"], "edges": []}
+    other = {**_item(), "id": "AGENTIC-45", "edges": []}
+    for row in (root, group, leaf, other):
+        row.update(legacy_ids=[], obligations=[], fulfils=[])
+    draft = tmp_path / "draft"
+    previous = tmp_path / "previous"
+    for version in ("before", "after"):
+        leaf["title"] = version
+        draft.write_bytes(_compact([leaf, other, root, group]))
+        target = tmp_path / version
+        pin = _run(draft, "--output", str(target))["sha256"]
+        flags = ("--expect-sha256", pin)
+        graph = tmp_path / (version + "-graph")
+        result = _brief(target, *flags, "--graph-dir", str(graph))
+        deps = result["snapshot"]["dependencies"]
+        assert [dep["id"] for dep in deps] == [group["id"], leaf["id"]]
+        links = (graph / "relations.jsonl").read_text().splitlines()
+        assert [json.loads(line) for line in links] == [
+            {"source": root["id"], "target": group["id"], "weight": 1},
+            {"source": group["id"], "target": leaf["id"], "weight": 1},
+        ]
+        if previous.exists():
+            old = json.loads(previous.read_bytes())
+            assert old["digest"] != result["digest"]
+            delta = _brief(target, *flags, "--previous", str(previous))
+            assert delta["replace"] == {"dependencies": deps}
+            assert (
+                apply_delta(old, delta, expected_digest=result["digest"], expected_plan_sha256=pin)
+                == result
+            )
+        previous.write_text(json.dumps(result))
+    leaf["edges"] = [{"kind": "depends_on", "target": root["id"]}]
+    draft.write_bytes(_compact([root, group, leaf]))
+    cycle = tmp_path / "cycle"
+    pin = _run(draft, "--output", str(cycle))["sha256"]
+    output = tmp_path / "cycle-graph"
+    rejected = _brief(cycle, "--expect-sha256", pin, "--graph-dir", str(output), code=4)
+    assert rejected["status"] == "invalid_input"
+    assert not output.exists()

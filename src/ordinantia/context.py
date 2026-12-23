@@ -17,6 +17,7 @@ import stat
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import BinaryIO, cast
 
@@ -39,6 +40,7 @@ from ordinantia.validator import (
     dependency_graph,
     explain_priority,
     requires_severity,
+    snapshot_dependencies,
     validate_work_bundle,
 )
 
@@ -419,9 +421,8 @@ def _skills(item: Record, path: Path, pin: str, runtime: str) -> list[Record]:
     return results
 
 
-def _dependencies(items: list[Record], item_id: str) -> list[Record]:
+def _dependencies(items: list[Record], item_id: str, graph: dict[str, set[str]]) -> list[Record]:
     """Bind prerequisites to their complete records, including transitive changes."""
-    graph = dependency_graph(items)
     by_id = {str(row["id"]): row for row in items}
     pending = list(graph[item_id])
     visited: set[str] = set()
@@ -438,7 +439,9 @@ def _dependencies(items: list[Record], item_id: str) -> list[Record]:
     ]
 
 
-def _snapshot(bundle: Record, item_id: str, *, native_plan: bool = False) -> Record:
+def _snapshot(
+    bundle: Record, item_id: str, *, native_plan: bool = False
+) -> tuple[Record, dict[str, set[str]]]:
     """Keep task requirements and evidence bindings independent of unrelated items."""
     items = cast(list[Record], bundle["items"])
     if validate_work_bundle(bundle):
@@ -469,16 +472,20 @@ def _snapshot(bundle: Record, item_id: str, *, native_plan: bool = False) -> Rec
     obligations = [
         row for row in follow_up(bundle) if row["parent"] == item_id or row["id"] in linked
     ]
-    return {
+    graph = snapshot_dependencies(items) if native_plan else dependency_graph(items)
+    if native_plan:
+        TopologicalSorter(graph).prepare()
+    snapshot: Record = {
         **({"follow_up": obligations} if obligations else {}),
         "task": item if native_plan else {key: item[key] for key in keys if key in item},
         "revision": jcs_sha256(item),
         "constraints": jcs_sha256({k: v for k, v in bundle.items() if k != "items"}),
-        "dependencies": _dependencies(items, item_id),
+        "dependencies": _dependencies(items, item_id, graph),
         "priority": explain_priority(item_id, items),
         "item_schema_valid": not validate_instance("work_item.v1", item),
         "skills": [],
     }
+    return snapshot, graph
 
 
 def _review_snapshot(review: Record, receipt: Record, audience: str) -> Record:
@@ -502,7 +509,7 @@ def _review_snapshot(review: Record, receipt: Record, audience: str) -> Record:
         raise ValueError("wrong source")
     if not audience.strip() or review["audience"] != audience:
         raise ValueError("wrong audience")
-    snapshot = _snapshot(cast(Record, review["bundle"]), str(review["item_id"]))
+    snapshot, _ = _snapshot(cast(Record, review["bundle"]), str(review["item_id"]))
     if not snapshot["item_schema_valid"]:
         raise ValueError("incomplete reviewed task")
     return snapshot
@@ -555,7 +562,9 @@ def receive(
     return result
 
 
-def _write_graph(directory: Path, bundle: Record, snapshot: Record, digest: str) -> None:
+def _write_graph(
+    directory: Path, graph: dict[str, set[str]], snapshot: Record, digest: str
+) -> None:
     """Publish a new scoped entity graph with content provenance and no task prose."""
     item_id = str(cast(Record, snapshot["task"])["id"])
     index = {item_id: snapshot["revision"]}
@@ -564,7 +573,6 @@ def _write_graph(directory: Path, bundle: Record, snapshot: Record, digest: str)
         for dep in cast(list[Record], snapshot["dependencies"])
         if "digest" in dep
     )
-    graph = dependency_graph(cast(list[Record], bundle["items"]))
     known = frozenset(index)
     entities = [{"id": key, "type": "work_item", "revision": index[key]} for key in sorted(index)]
     relations = [
@@ -603,7 +611,7 @@ def brief(
     else:
         value, plan_sha256, _, _ = read_plan(bundle, expected=plan_sha256)
         source = dict[str, object](items=value if isinstance(value, list) else [value])
-    snapshot = _snapshot(source, item_id, native_plan=plan_sha256 is not None)
+    snapshot, graph = _snapshot(source, item_id, native_plan=plan_sha256 is not None)
     result: Record = {
         "command": "brief",
         "mode": "offline",
@@ -640,7 +648,7 @@ def brief(
     if len(rigor_json(result).encode("utf-8")) + 1 > limit:
         return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
     if graph_dir is not None:
-        _write_graph(graph_dir, source, snapshot, str(result["digest"]))
+        _write_graph(graph_dir, graph, snapshot, str(result["digest"]))
     return 0, result
 
 

@@ -797,3 +797,72 @@ def test_completed_gate_observations() -> None:
     check(bound, {"binding": {"item": "ALPHA-1"}}, True)
     check(bound, {}, False)
     check(wrong, {"binding": {"item": "ALPHA-2"}}, False)
+
+
+@pytest.mark.parametrize("kind", ["container", "programme"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parent_closure(kind: str, reverse: bool) -> None:
+    """Native child links and legacy lists must both block premature closure."""
+    bundle = _clean_bundle()
+    rows = cast(list[dict[str, object]], bundle["items"])
+    parent, child = rows[1:3]
+    parent["kind"] = kind
+    parent.pop("children")
+    child["parent"] = parent["id"]
+    if reverse:
+        rows.reverse()
+
+    def blocked() -> list[str]:
+        return [
+            finding.subject for finding in validate_work_bundle(bundle) if finding.rule == "VAL-18"
+        ]
+
+    assert blocked() == ["ALPHA-2"]
+    assert "children" not in parent
+    parent["children"] = ["ALPHA-1"]
+    assert blocked() == ["ALPHA-2"]
+    parent["children"] = ["ALPHA-1", "ALPHA-3"]
+    assert blocked() == ["ALPHA-2"]
+    child["state"] = "done"
+    assert blocked() == []
+    child["state"] = "ready"
+    parent["state"] = "ready"
+    assert blocked() == []
+
+
+def test_priority_reaches_nested_and_fulfilling_items() -> None:
+    """Propagate urgency through each completion prerequisite only once."""
+    rows: list[dict[str, object]] = [
+        {"id": "TEAM-1", "severity": "P0", "kind": "programme"},
+        {
+            "id": "TEAM-2",
+            "severity": "P3",
+            "parent": "TEAM-1",
+            "kind": "container",
+            "obligations": ["TEAM-2/ob-01"],
+        },
+        {"id": "TEAM-3", "severity": "P4", "fulfils": ["TEAM-2/ob-01"]},
+        {"id": "TEAM-4", "severity": "P2", "edges": [{"kind": "blocks", "target": "TEAM-3"}]},
+        {"id": "TEAM-5", "severity": "P3"},
+    ]
+    expected = explain_priority("TEAM-4", rows)
+    assert expected["inherited_band"] == "P0"
+    assert explain_priority("TEAM-5", rows)["inherited_band"] == "P3"
+    rows[0]["edges"] = [{"kind": "depends_on", "target": "TEAM-2"}]
+    rows[2]["parent"] = "TEAM-2"
+    assert explain_priority("TEAM-4", rows[::-1]) == expected
+    rows[0]["parent"] = "TEAM-3"
+    with pytest.raises(ValueError):
+        explain_priority("TEAM-4", rows)
+
+
+def test_priority_refuses_missing_parent() -> None:
+    """A missing consumer must not silently reduce the priority of visible work."""
+    rows: list[dict[str, object]] = [
+        {"id": "TEAM-1", "severity": "P3", "parent": "TEAM-2"},
+        {"id": "TEAM-3", "severity": "P4", "edges": [{"kind": "blocks", "target": "TEAM-1"}]},
+    ]
+    with pytest.raises(ValueError, match="unresolved priority parent"):
+        explain_priority("TEAM-3", rows)
+    rows.append({"id": "TEAM-2", "severity": "P0", "kind": "programme"})
+    assert explain_priority("TEAM-3", rows)["inherited_band"] == "P0"

@@ -184,6 +184,11 @@ check even if no task uses it. Order does not matter. Check both snapshot
 versions before retrying. Use `validate --offline --migration-grades` to
 inspect individual class mismatches without appending a revision.
 
+Use `parent` on a child to group it under a container or programme.
+A parent marked done must have every child done. The offline bundle
+validator checks both native parent links and legacy child lists.
+Use `depends_on` separately when one sibling needs another's output.
+
 ### Repository scope of a lane
 
 Both closed reviews use the lane of the declared owner. A lane without

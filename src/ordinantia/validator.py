@@ -366,9 +366,20 @@ def _gate_passed(expr: ConditionExpression, context: object, item_id: str) -> bo
     return result
 
 
+def _native_children(items: list[dict[str, object]]) -> dict[str, list[str]]:
+    """Index native parent links once, regardless of the order of the rows."""
+    children: dict[str, list[str]] = {}
+    for row in items:
+        parent = row.get("parent")
+        if isinstance(parent, str):
+            children.setdefault(parent, []).append(str(row.get("id", "")))
+    return children
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
+    native_children: dict[str, list[str]],
     permits_by_id: dict[str, dict[str, object]],
     frozen_digests: dict[str, str],
     history: dict[str, dict[str, HistoryPin]],
@@ -564,7 +575,7 @@ def _check_item_rules(
     # VAL-18: executable 100% rule (container closes only when all children/obligations done)
     if kind in {"container", "programme"} and state == "done":
         children = cast(list[str], item.get("children", []))
-        for child_id in children:
+        for child_id in dict.fromkeys([*children, *native_children.get(item_id, [])]):
             child = items_by_id.get(child_id)
             if child is None or child.get("state") != "done":
                 out.append(
@@ -649,7 +660,11 @@ def explain_priorities(
     consumers: dict[str, set[str]] = {k: set() for k in by_id}
     # Intersecting a set with a dict iterates the full mapping even for a leaf.
     known = frozenset(by_id)
-    for child, parents in dependency_graph(items).items():
+    for row in items:
+        parent = row.get("parent")
+        if parent is not None and (not isinstance(parent, str) or parent not in known):
+            raise ValueError("unresolved priority parent")
+    for child, parents in snapshot_dependencies(items).items():
         if child in by_id:
             for parent in parents.intersection(known):
                 consumers[parent].add(child)
@@ -802,8 +817,11 @@ def validate_work_bundle(
     _check_val01_acyclic(items, findings)
     _check_val02_ids_refs(bundle, items, known_ns, findings)
     _check_obligations(bundle, items_by_id, findings)
+    native_children = _native_children(items)
     for item in items:
-        _check_item_rules(item, items_by_id, permits_by_id, frozen_digests, pins, findings)
+        _check_item_rules(
+            item, items_by_id, native_children, permits_by_id, frozen_digests, pins, findings
+        )
 
     # VAL-12: Forbidden vocabulary / vendor disclosure + unbroken JCS event hash chain
     for item in items:
