@@ -229,7 +229,7 @@ reservation, last recorded boundary, retry history and exact set of affected
 namespaces. A different byte, missing recipient or extra recipient fails the
 comparison. A match only confirms content. Two attempts can deliver identical
 bytes. The function cannot attribute a delivery to a particular attempt,
-clear a reservation, authorize publication or trigger another dispatch.
+clear a reservation, authorise publication or trigger another dispatch.
 
 The attempt reader and writer refuse a reservation table without its guard
 or a guard without its table. Simultaneous loss of both objects can resemble

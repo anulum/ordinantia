@@ -34,7 +34,7 @@ class CoreKey(Protocol):
 
     @property
     def senders(self) -> frozenset[str]:
-        """Return the exact authorized Core senders."""
+        """Return the exact authorised Core senders."""
         ...
 
     @property

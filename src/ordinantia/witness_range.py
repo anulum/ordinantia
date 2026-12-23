@@ -271,7 +271,7 @@ def verify_delivery(
     delivery: bytes,
     evidence: bytes,
 ) -> None:
-    """Check both proofs and the range without advancing a floor or authorizing a write."""
+    """Check both proofs and the range without advancing a floor or authorising a write."""
     snapshot.check()
     binding = reservation.binding()
     ledger = snapshot.tip.ledger_id

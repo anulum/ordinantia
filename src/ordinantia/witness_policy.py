@@ -20,7 +20,7 @@ from .witness_destinations import Agreement
 
 @dataclass(frozen=True)
 class PolicyPair:
-    """Canonical payload bytes with no authorization or adoption semantics."""
+    """Canonical payload bytes with no authorisation or adoption semantics."""
 
     prior: bytes
     offered: bytes

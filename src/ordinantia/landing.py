@@ -38,7 +38,7 @@ class Permit:
     """Host decision from OWNERS and the complete retained candidate manifest.
 
     The resolver authenticates the named seat for every repository and checks
-    the retained bundle against its digest. A reservation authorizes no Git
+    the retained bundle against its digest. A reservation authorises no Git
     write, release, deployment or external publication.
     """
 

@@ -66,7 +66,7 @@ _OPERATIONAL_ROLES: Final[frozenset[str]] = frozenset(
         "revocation_delegate",
     }
 )
-# Public bundle recognition alone must never authorize a new signer.
+# Public bundle recognition alone must never authorise a new signer.
 VALID_ROLES: Final[frozenset[str]] = _OPERATIONAL_ROLES | {"uwg_witness"}
 ROLE_REQUIRED_PQC_ALG: Final[dict[str, str]] = {
     "root": "ml-dsa-87",

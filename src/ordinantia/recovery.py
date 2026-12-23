@@ -8,7 +8,7 @@
 """Compare committed history with independently pinned pre-K2 checkpoints.
 
 The caller records exclusive batches at service boundaries such as hourly
-ticks or clean shutdown. These unsigned records never authorize dispatch.
+ticks or clean shutdown. These unsigned records never authorise dispatch.
 """
 
 from __future__ import annotations

@@ -21,7 +21,7 @@ exemption cannot serve as evidence that a practice passed. A tool report
 can still support a standard independently of practice rows.
 
 When several standards share a report digest, each must identify its
-artifacts. The combination of practice IDs and artifact paths must be
+artefacts. The combination of practice IDs and artefact paths must be
 distinct for each standard, regardless of ordering. These checks validate
 the declarations offline. The reviewer still needs to verify the report
 contents and the origin of any CI run.
@@ -100,7 +100,7 @@ def check_pair(provider, consumer, current, sources):
 
 Stop on any exception. For example, if the consumer pins an older
 provider, changing the manifest alone leaves the lock, wheel metadata and
-packaged support record unresolved. Rebuild the affected artifacts,
+packaged support record unresolved. Rebuild the affected artefacts,
 test the installed pair and obtain fresh evidence before trying again.
 
 For a local rehearsal, change one expected file in a disposable copy

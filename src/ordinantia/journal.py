@@ -7,7 +7,7 @@
 # ORDINANTIA — atomic event journal
 """Persist admitted mutations, namespace hash chains and retry receipts together.
 
-The caller authenticates and authorizes before entry. The trusted transition
+The caller authenticates and authorises before entry. The trusted transition
 uses the supplied connection for all writes and must never commit or perform
 external effects. Dispatch notifications only after a fresh commit returns.
 """

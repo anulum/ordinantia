@@ -26,7 +26,7 @@ DOMAIN = "application/vnd.anulum.ordinantia.review.v1+json"
 
 @dataclass(frozen=True)
 class ReviewEvidence:
-    """Trusted resolver output. Never deserialize this authority from a frame.
+    """Trusted resolver output. Never deserialise this authority from a frame.
 
     Resolve the delegated reviewer key for the current seat, including
     revocations, transcript provenance and disposition policy for this item.
@@ -104,7 +104,7 @@ def _check_record(proof: ReviewEvidence, definition: str, candidate: str, model:
         )
         or (disposition != "verified_qualified" and qualification is not None)
     ):
-        raise PermissionError("review disposition not authorized")
+        raise PermissionError("review disposition not authorised")
     return disposition
 
 

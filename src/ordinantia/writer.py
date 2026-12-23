@@ -5,7 +5,7 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — monitored journal writer lifecycle
-"""Host adapter for already authenticated and authorized offline transitions.
+"""Host adapter for already authenticated and authorised offline transitions.
 
 Use one dedicated event loop and connection. The host owns the connection,
 clock, registered transitions and nonblocking maintenance request consumers.

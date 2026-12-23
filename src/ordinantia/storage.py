@@ -7,7 +7,7 @@
 # ORDINANTIA — disk pressure admission for journal writers
 """Apply a host-owned reserve before new task mutations.
 
-The host provides an authenticated request, authorized handler table and live
+The host provides an authenticated request, authorised handler table and live
 measurements. Alerts go to a nonblocking local queue. Compaction and scratch
 audits run outside the journal transaction.
 """

@@ -70,7 +70,7 @@ def reconstruct(db: sqlite3.Connection, previous: Boundary, end: int, policy_sha
     """Recompute an exact interval from one committed snapshot and external policy pin.
 
     Callers must retain the previous boundary outside the source journal.
-    Policy authorization belongs to the independent reviewer. This function
+    Policy authorisation belongs to the independent reviewer. This function
     only binds the supplied digest and cannot approve it.
     """
     start = previous.seq

@@ -132,7 +132,7 @@ def _check_lane(lane: str, verified: bool, vendor: str) -> None:
 
 @dataclass(frozen=True)
 class ReviewPermit:
-    """Host authorization for a review-capable seat and a retained submission.
+    """Host authorisation for a review-capable seat and a retained submission.
 
     Resolve the approved lane and candidate from trusted evidence inside the
     transaction. No role, priority or vendor claims are accepted from frames.
@@ -217,7 +217,7 @@ async def _next_service(receive: Callable[[], Awaitable[str | bytes]]) -> dict[s
 
 
 class WorkService:
-    """Share one journal across authorized seats on the same hub and namespace."""
+    """Share one journal across authorised seats on the same hub and namespace."""
 
     def __init__(
         self,

@@ -56,7 +56,7 @@ release decision to six freshly generated files.
 A successful check covers only the bytes provided. The host keeps the
 private consumer and the combined decision in its release environment.
 Before taking any action it rechecks current authority and uses the exact
-verified artifacts. The decision grants no right to publish or deploy.
+verified artefacts. The decision grants no right to publish or deploy.
 
 See [the host example](validation-tooling.md#check-a-release-pair).
 
@@ -401,7 +401,7 @@ endpoint = provider.install(
 )
 ```
 
-Pass the endpoint to `WorkHost`. Both bundles must authorize the exact
+Pass the endpoint to `WorkHost`. Both bundles must authorise the exact
 sender with the same public key and key ID. Supply an immutable set of
 `(prefix, sender, key_id)` tuples including the exact `work` grant.
 The earliest of both key expiry times and the issuer deadline applies.
@@ -413,7 +413,7 @@ a reload starts or when the issuer becomes unavailable. Await the old
 host's shutdown before starting another. A failed `install` also retires
 the previous lease. Replacing an entire bundle elsewhere cannot notify
 an idle host by itself. The host must forward those events and reject
-stale snapshots. Keep signing keys with the issuer and authorize only
+stale snapshots. Keep signing keys with the issuer and authorise only
 the two signing callbacks. This adapter neither loads private keys
 nor authenticates the origin of the supplied public records.
 
@@ -594,7 +594,7 @@ not fence raw SQLite clients, directory replacement or other machines.
 
 This is a pre-K2 host API for controlled integration runs. It does not
 provision an empty journal, obtain production credentials, start a daemon
-or authorize migration.
+or authorise migration.
 
 ### Withdraw a seat or permission during a write
 
@@ -633,7 +633,7 @@ output. An invalid flag invalidates the input even if another profile
 already prevented an aggregate attestation claim.
 
 Treat the profile as reviewed input. A literal true is a statement by
-its supplier. The generator cannot verify a ceremony or authorize a
+its supplier. The generator cannot verify a ceremony or authorise a
 release. For pre-K2 regeneration supply an explicit false for
 `production_k2_release_attested`. The effective profile digest covers
 the complete original parsed profile in JCS form. Preserve repository
@@ -705,7 +705,7 @@ its linked delivery and the intervening ledger entries.
    `evidence`. Cap transport input before buffering. Envelopes are
    limited to 65,536 bytes each. The range verifier processes one entry
    at a time with a default budget of 65,536 entries. Set
-   `Snapshot.max_entries` to the authorized local verification budget.
+   `Snapshot.max_entries` to the authorised local verification budget.
    Refuse over-budget ranges in full. Never skip a prefix to fit.
 
 The range starts immediately after the earlier of the retained floor
@@ -796,7 +796,7 @@ the current witness-only RIGOR roster and two trusted callbacks.
 Additional attempts are disabled unless the independent host supplies
 `retry_confirmed(previous_binding_bytes, next_record)`. Return true only
 for conclusive evidence that the preceding attempt did not deliver and
-that the next slot remains authorized. Missing replies and elapsed time
+that the next slot remains authorised. Missing replies and elapsed time
 alone never establish this.
 
 Call `register` for the exact reserved record. Use `consume` as the
@@ -836,7 +836,7 @@ the delivery position separately before committing the local outcome.
 | Claim without confirmed delivery | Preserve the pending row and investigate the witness |
 | Confirmed delivery without a local result | Verify the range and advance the independent floor |
 | Floor already at the same delivery | Match the original binding and receipts, then finish the local transaction |
-| Local outcome and resolution committed | Return the recorded resolution after authorization and evidence checks |
+| Local outcome and resolution committed | Return the recorded resolution after authorisation and evidence checks |
 | Competing proof | Preserve both byte strings in restricted storage and hold for review |
 
 A failed local commit can leave the floor ahead. Retry with the original
@@ -905,7 +905,7 @@ alone cannot distinguish two handles to one file.
 Success returns the original resolution bytes for comparison only. On any
 error keep the journal paused. Investigate conflicting evidence in the
 review store. Recover outstanding attempts separately before trying again.
-This check neither sends events nor authorizes a live restart.
+This check neither sends events nor authorises a live restart.
 
 ### Rehearse startup with a settled journal
 
@@ -928,7 +928,7 @@ changed. After new events or receipts, supply an updated restart bundle
 and matching evidence. On refusal keep the service offline and reconcile
 the journal separately. Never retry by removing the factory. Omitting it
 selects the original rehearsal path without witness verification. Neither
-path provides production activation or ongoing authorization after startup.
+path provides production activation or ongoing authorisation after startup.
 
 During the settlement check, `RestartEvidence.verify` preserves the
 existing `Hold` of a resolver. It reports loss of the external fence as
@@ -984,5 +984,5 @@ Pass the returned `prior` and `offered` bytes directly to RIGOR-FOUNDRY's
 Supply the active pin, profiles, reviewed registry and registry digest
 independently. Keep the snapshots stable through the assessment. An empty
 registry gives `UNASSESSED`. Even a structural match for a transition and
-its approval record cannot authorize a policy change. The comparison
+its approval record cannot authorise a policy change. The comparison
 writes no state and grants no signing or migration privileges.
