@@ -44,6 +44,7 @@ from ordinantia.standard_packs import (
     compile_standard_packs,
     export_oscal_catalog,
     load_standards_registry,
+    sealed_owner_decision_dates,
     sealed_owner_decision_digests,
     validate_pack_licence,
 )
@@ -222,6 +223,8 @@ def test_oscal_catalog_namespace_and_resolved_licence_decisions(tmp_path: Path) 
     flat_rec.write_text("# Synthetic owner decision\n", encoding="utf-8")
     flat_sha = hashlib.sha256(flat_rec.read_bytes()).hexdigest()
     assert flat_sha in sealed_owner_decision_digests(flat_root)
+    with pytest.raises(ValueError, match="with a date"):
+        sealed_owner_decision_dates(flat_root)
 
     # Structured planning/handovers coord_root matching flagship checker F32
     coord = tmp_path / "coord"
