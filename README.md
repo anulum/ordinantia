@@ -77,6 +77,14 @@ files before returning. It holds no locks against subsequent edits. Preserve the
 digest, line number and row digest for each occurrence. A generated row ID
 is local to the snapshot. Keep the original files for full text and history.
 
+Keep each relative path with its input flag when handing off a scan.
+For example, if two projects each supply an untracked TODO, pass
+`--untracked-todo` twice. The reader sorts paths within each role.
+Swapping `--planning-file` and `--untracked-todo` between two files
+changes the draft ID even when file hashes and task rows stay the same.
+If a repeat scan fails, compare the root, relative paths and roles
+before requesting a new review.
+
 For a compact handoff, repeat the scan with `--receipt-only`. The JSON
 receipt contains counts, the draft ID and the SHA-256 of the full
 `--json` output (UTF-8 with a final LF). Keep that full report private.

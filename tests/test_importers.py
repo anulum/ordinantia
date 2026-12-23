@@ -1370,3 +1370,37 @@ def test_qualified_checkbox_identity(tmp_path: Path) -> None:
     assert rows[-1]["legacy_id"] == "ABC-1"
     assert report["draft_only"] and report["requires_manager_agree"]
     assert cs["approvals"] == []
+
+
+def test_import_receipt_preserves_source_roles(tmp_path: Path) -> None:
+    """Swapping two empty plans changes the review even with identical task rows."""
+    active = tmp_path / "active.md"
+    active.write_text("- [ ] LAB-1 keep this task\n", encoding="utf-8")
+    left, right = tmp_path / "backend.md", tmp_path / "frontend.md"
+    for path in (left, right):
+        path.write_bytes(b"")
+    base = ["import-scan", "--namespace", "LAB", "--source-root", str(tmp_path), "--json"]
+
+    def scan(plan: Path, todo: Path, *pins: str, reverse: bool = False) -> str:
+        args = base.copy()
+        for source in (plan, active) if reverse else (active, plan):
+            args.extend(["--planning-file", str(source)])
+        output = io.StringIO()
+        status = main([*args, "--untracked-todo", str(todo), *pins], stdout=output)
+        assert status == (2 if pins and todo == left else 0)
+        return output.getvalue()
+
+    raw = scan(left, right)
+    assert scan(left, right, reverse=True) == raw
+    before = json.loads(raw)["changeset"]
+    after = json.loads(scan(right, left))["changeset"]
+    assert before["base_definitions"] == after["base_definitions"]
+    assert len(before["patches"]) == 1
+    assert before["patches"] == after["patches"]
+    assert before["changeset_id"] != after["changeset_id"]
+    report_pin = ("--expect-report-sha256", hashlib.sha256(raw.encode()).hexdigest())
+    draft_pin = ("--expect-changeset", before["changeset_id"])
+    receipt = json.loads(scan(left, right, *draft_pin, *report_pin, reverse=True))
+    assert receipt["source_count"] == 3 and receipt["report_sha256"] == report_pin[1]
+    for pin in (draft_pin, report_pin):
+        assert json.loads(scan(right, left, *pin))["status"] == "refused"
