@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tomllib
 from collections.abc import Sequence
@@ -103,6 +104,9 @@ EXCLUDED_WALK_DIRS = frozenset(
         "build",
     }
 )
+# The default types of towncrier; pyproject.toml configures none of its own. A fragment
+# of any other type is left out of the release notes without a message.
+FRAGMENT_NAME = re.compile(r"[^.]+\.(?:bugfix|doc|feature|misc|removal)\.md")
 FORBIDDEN_WORKGRAPH_DIRS = frozenset({"work.git", "uwg_runtime"})
 FORBIDDEN_WORKGRAPH_SUFFIXES = frozenset(
     {".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".db"}
@@ -141,9 +145,18 @@ def _load_unique_json(path: Path) -> dict[str, object] | str:
     return parsed
 
 
+def _fragment_issues(root: Path) -> list[MetadataIssue]:
+    """Name every news fragment that the release notes would leave out."""
+    return [
+        MetadataIssue(path.relative_to(root).as_posix(), "unknown_fragment_type")
+        for path in sorted((root / "changelog.d").glob("*.md"))
+        if path.name != "README.md" and FRAGMENT_NAME.fullmatch(path.name) is None
+    ]
+
+
 def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
     """Validate identity, licence parity, domain descriptor and tree boundaries."""
-    issues: list[MetadataIssue] = []
+    issues = _fragment_issues(root)
     for rel in REQUIRED_PATHS:
         if not (root / rel).is_file():
             issues.append(MetadataIssue(rel, "missing_required_path"))

@@ -10,3 +10,5 @@ ORDINANTIA — changelog fragments directory
 # Changelog Fragments
 
 Each change adds a short news fragment in this directory for `towncrier` to assemble into `CHANGELOG.md` at release time.
+
+Name it `<slug>.<type>.md`. The type is `feature`, `bugfix`, `doc`, `removal` or `misc`; a fragment of any other type would be missing from the release notes, so the metadata check refuses it.

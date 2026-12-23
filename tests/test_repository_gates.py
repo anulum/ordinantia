@@ -213,6 +213,23 @@ def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
     assert preflight_main(["--root", str(repo3)], stdout=io.StringIO()) == 2
 
 
+def test_metadata_gate_refuses_a_fragment_missing_from_the_release_notes(tmp_path: Path) -> None:
+    """The release tool skips a fragment of an unknown type without a message."""
+    repo = _copy_repo(tmp_path)
+    for name in ("one.fix.md", "two.md", "three.bugfix.1.md", "four.removal.md"):
+        (repo / "changelog.d" / name).write_text("A change.\n", encoding="utf-8")
+    refused = [
+        issue.path
+        for issue in validate_repository_metadata(repo)
+        if issue.code == "unknown_fragment_type"
+    ]
+    assert refused == [
+        "changelog.d/one.fix.md",
+        "changelog.d/three.bugfix.1.md",
+        "changelog.d/two.md",
+    ]
+
+
 def test_source_provenance_gate_catches_missing_headers_and_leaks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
