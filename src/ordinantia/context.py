@@ -675,8 +675,13 @@ def brief(
     graph_dir: Path | None = None,
     plan_sha256: str | None = None,
     compact_dependencies: bool = False,
+    digest_only: bool = False,
 ) -> tuple[int, Record]:
     """Project a local bundle or the checked records of a native plan."""
+    if digest_only and (
+        plan_sha256 is None or previous is not None or graph_dir is not None or compact_dependencies
+    ):
+        raise ValueError("digest requires a pinned plan without delta or graph output")
     if plan_sha256 is None:
         source = read_record(bundle)
     else:
@@ -699,7 +704,9 @@ def brief(
         raise ValueError("catalogue required")
     check_text(snapshot)
     result["digest"] = jcs_sha256(snapshot)
-    if previous is None:
+    if digest_only:
+        result["status"] = "digest"
+    elif previous is None:
         result["snapshot"] = snapshot
     else:
         result = _brief_delta(result, snapshot, previous, compact_dependencies)

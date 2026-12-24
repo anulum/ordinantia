@@ -191,6 +191,37 @@ def test_plan_severity_positions(tmp_path: Path) -> None:
     assert _brief(target, *pin, code=4)["status"] == "invalid_input"
 
 
+def test_plan_brief_digest(tmp_path: Path) -> None:
+    """An independent reader can pin a private task without exporting its contents."""
+    draft, target = tmp_path / "draft", tmp_path / "plan"
+    draft.write_text(json.dumps([{**_item(), "edges": []}]))
+    pin = _run(draft, "--output", str(target))["sha256"]
+    flags = ("--expect-sha256", pin)
+    full = _brief(target, *flags)
+    option = "--digest-only"
+    receipt = _brief(target, *flags, option, "--max-bytes", "512")
+    assert receipt == {
+        "command": "brief",
+        "mode": "offline",
+        "item_id": full["item_id"],
+        "plan_sha256": pin,
+        "digest": jcs_sha256(full["snapshot"]),
+        "status": "digest",
+        "permitted_effects": [],
+    }
+    _brief(target, *flags, option, "--max-bytes", "1", code=3)
+    _brief(target, "--expect-sha256", "0" * 64, option, code=4)
+    _brief(target, *flags, option, "--previous", str(target), code=4)
+    graph = tmp_path / "graph"
+    _brief(target, *flags, option, "--graph-dir", str(graph), code=4)
+    assert not graph.exists()
+    for extra in ([], ["--external"]):
+        stream = io.StringIO()
+        args = ["brief", "AGENTIC-42", "--bundle", str(target), option, *extra]
+        assert main(args, stdout=stream) == 4
+        assert json.loads(stream.getvalue())["status"] == "invalid_input"
+
+
 def test_pinned_plan_briefs(tmp_path: Path) -> None:
     """Both native shapes project the same task while preserving distinct full pins."""
     src = tmp_path / "draft"

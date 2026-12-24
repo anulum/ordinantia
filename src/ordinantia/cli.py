@@ -565,7 +565,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
             return 0
         if args.work_command == "brief" and (
             (args.plan is None) != (args.expect_sha256 is None)
-            or (args.plan is not None and args.external)
+            or ((args.plan is not None or args.digest_only) and args.external)
             or (args.compact_dependencies and (args.plan is None or args.previous is None))
         ):
             raise ValueError("only private plans accept and require a file pin")
@@ -589,6 +589,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
                 limit=args.max_bytes,
                 previous=args.previous,
                 compact_dependencies=args.compact_dependencies,
+                digest_only=args.digest_only,
                 catalogue=args.catalogue,
                 pin=args.catalogue_digest,
                 runtime=args.runtime,
@@ -890,6 +891,13 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         help="Allow sparse dependency updates with --plan and --previous.",
     )
     brief_cmd.add_argument("--previous", type=Path, help="Prior full JSON snapshot.")
+    brief_cmd.add_argument(
+        "--digest-only",
+        action="store_true",
+        help="Use --plan and --expect-sha256 to check the snapshot digest. "
+        "Returns the item ID and plan pin. Omit --previous, --compact-dependencies, "
+        "--graph-dir and --external.",
+    )
     brief_cmd.add_argument("--max-bytes", type=int, default=8192)
     brief_cmd.add_argument("--graph-dir", type=Path, help="New private retrieval graph directory.")
     brief_cmd.add_argument("--catalogue", type=Path)

@@ -349,6 +349,21 @@ the source of either expected digest. On mismatch fetch a fresh snapshot. Hashes
 the UTF-8 byte budget would be exceeded. Code 4 means invalid input. Discard
 the error response in either case. No partial task is returned.
 
+### Check a task digest
+
+On the trusted producer, use the same item, plan pin and any catalogue
+options used for the full snapshot. Both clients support this command.
+
+```bash
+ordinantia brief "$item" --plan "$plan" --expect-sha256 "$sha" --digest-only
+```
+
+Check for success and `status` equal to `digest`. The receipt includes the
+item ID, `plan_sha256` and snapshot `digest`. Keep it private and send it
+through an independent trusted channel. A matching digest alone does not
+verify the whole plan. Omit `--previous`, `--compact-dependencies`,
+`--graph-dir` and `--external` for this check.
+
 ### Compact dependency updates
 
 Use this option only with a receiver that supports `dependency_delta`.
