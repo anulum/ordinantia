@@ -892,6 +892,10 @@ def test_plan_attestation(tmp_path: Path) -> None:
         return verify_plan_attestation(plan, data, policy=expected, chain=chain)
 
     assert check() == hashlib.sha256(raw).hexdigest()
+    # The anchor equals the issue time and precedes expiry by one second.
+    window = {**predicate, "issued_at_utc": pilot.at(-5), "expires_at_utc": pilot.at(-4)}
+    current = encode(signed(encode({**statement, "predicate": window})))
+    assert check(current) == hashlib.sha256(current).hexdigest()
     mutations: tuple[Record, ...] = (
         {pin: None},
         {"patches": []},
