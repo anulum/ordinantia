@@ -1015,3 +1015,25 @@ This optional policy disallows pipelining, even for edges that would
 otherwise allow an earlier start. Use it only where that is intended.
 The underlying policy still checks placement, capability and capacity.
 Board admission is independent. A ready listing alone cannot grant a lease.
+
+### Starting work on an approved input
+
+A host that permits parallel implementation can instead install **both**
+policies returned by `pipeline_inputs` under that same publication lock.
+Supply a private mapping from (consumer ID, producer ID) to
+`InputProof(current_epoch, digest)`. Verify publication, signatures and
+scope independently before approving each pair. Revoke and replace both
+policies together when the approval changes. The journal is trusted local
+service state. A digest supplied by a worker cannot authorize a start.
+
+| Explicit blocking requirement | Host-approved digest | Start | Land |
+| --- | --- | --- | --- |
+| `needs_artifact` with `verified_interface` | Published interface review record | Verified interface | Done |
+| landed | Local landing receipt | Landed | Landed |
+| Absent, conflicting, implicit or unsupported | None | Done | Done |
+
+A completed clean input always satisfies these checks. Interface approval
+alone never permits landing. This conservative host waits for completion
+on that edge because a later landing receipt alone cannot attest that the
+published interface was preserved. Final closure still requires done on
+every blocking input. Neither policy admits a plan or activates a host.
