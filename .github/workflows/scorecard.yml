@@ -8,7 +8,9 @@
 ---
 name: Scorecard
 "on":
-  push: {}
+  # The action refuses a push to any branch but the default one.
+  push:
+    branches: [main]
   pull_request: {}
   workflow_dispatch: {}
 permissions:

@@ -62,6 +62,14 @@ def _copy_repo(tmp_path: Path) -> Path:
     return dest
 
 
+def test_scorecard_follows_pushes_to_main_alone() -> None:
+    """The action fails on a push to another branch, such as one of Dependabot."""
+    workflow = REPO_ROOT / ".github/workflows/scorecard.yml"
+    policy = yaml.safe_load(workflow.read_text())
+    assert policy["on"]["push"] == {"branches": ["main"]}
+    assert policy["on"]["pull_request"] == {}
+
+
 def test_security_audit_installs_tools_and_blocks_on_every_lock() -> None:
     """Keep all dependency inventories and independent scanners blocking on each change."""
     workflow = REPO_ROOT / ".github/workflows/security-audit.yml"
