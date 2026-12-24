@@ -607,8 +607,12 @@ Send an ordinary `claim_review` with a fresh request key. No worker
 parameter can select or supersede an earlier decision.
 
 The claim checks the current interface verification, definition and
-candidate in the writer transaction. A blind review requires another
-blind review. Independence from every builder and the normal resource,
+candidate in the writer transaction. Once a blind review lease has been
+granted, every review of that same item, definition and candidate must
+remain blind, even after expiry and cleanup. An ordinary review can still
+be followed by a blind one.
+
+Independence from every builder and the normal resource,
 seat and cleanup checks still apply. The service retains both decisions.
 Only a fresh final review can support landing. If the candidate bytes
 change, this path is unavailable. A new submission requires separate

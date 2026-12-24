@@ -1810,8 +1810,8 @@ def test_registration_subject_replay(tmp_path: Path) -> None:
         assert not valid_event({**event, "subject": "seat:garbage"})
 
 
-@pytest.mark.parametrize("interface_first", [False, True])
-def test_shared_work_service(tmp_path: Path, interface_first: bool) -> None:
+@pytest.mark.parametrize("first_review", ["ordinary", "interface", "blind"])
+def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
     """One writer checks the live caller, item and policy even on receipt replay."""
     import asyncio
     from functools import partial
@@ -2589,6 +2589,9 @@ def test_shared_work_service(tmp_path: Path, interface_first: bool) -> None:
             ):
                 resumed.dispatch(review(reviewer))
             clock = previous_clock
+            interface_first = first_review == "interface"
+            if first_review == "blind":
+                approval = replace(approved, blind_review=True)
             claimed = resumed.dispatch(review(reviewer))
             assert json.loads(claimed.response_jcs)["epoch"] == 9
             assert resumed.dispatch(review(reviewer)).replayed
@@ -2624,25 +2627,27 @@ def test_shared_work_service(tmp_path: Path, interface_first: bool) -> None:
             def verification_frame(grant: int, sha: str) -> dict[str, object]:
                 return blinded("verify", epoch=grant, review_record_sha256=sha)
 
-            for invalid_report in (
-                dict(report, transcripts=[]),
-                dict(report, transcripts=[{}]),
-                dict(report, candidate_bundle_sha256="c" * 64),
-                dict(report, disposition="verified_qualified", qualification=" "),
-                dict(report, disposition="changes_requested"),
-                dict(report, qualification="unexpected"),
-            ):
-                authorization = verification.ReviewEvidence(
-                    invalid_report, {}, bundle, str(invalid_report["disposition"])
-                )
-                with pytest.raises(PermissionError, match="evidence|disposition"):
-                    resumed.dispatch(verification_frame(9, jcs_sha256(invalid_report)))
+            if first_review != "blind":
+                for invalid_report in (
+                    dict(report, transcripts=[]),
+                    dict(report, transcripts=[{}]),
+                    dict(report, candidate_bundle_sha256="c" * 64),
+                    dict(report, disposition="verified_qualified", qualification=" "),
+                    dict(report, disposition="changes_requested"),
+                    dict(report, qualification="unexpected"),
+                ):
+                    authorization = verification.ReviewEvidence(
+                        invalid_report, {}, bundle, str(invalid_report["disposition"])
+                    )
+                    with pytest.raises(PermissionError, match="evidence|disposition"):
+                        resumed.dispatch(verification_frame(9, jcs_sha256(invalid_report)))
             authorization = None
             digest = commitment(
                 "ABC", "ABC-1", "reviewer", 11, pin, candidate, result_digest, nonce
             )
-            with pytest.raises(PermissionError, match="inactive blind"):
-                resumed.dispatch(blinded("blind_commit", epoch=9, blind_commit_sha256=digest))
+            if first_review != "blind":
+                with pytest.raises(PermissionError, match="inactive blind"):
+                    resumed.dispatch(blinded("blind_commit", epoch=9, blind_commit_sha256=digest))
             # One verification replaces expiry and cleanup in the interface path.
             fewer_events = int(interface_first)
             if interface_first:
@@ -2700,6 +2705,12 @@ def test_shared_work_service(tmp_path: Path, interface_first: bool) -> None:
                     resumed.dispatch(review(reviewer, "next"))
                 assert resumed.cleanup_queue() == [Cleanup("ABC", "ABC-1", 9, "reviewer")]
                 resumed.confirm_cleanup(resumed.cleanup_queue()[0], remaining_bytes=0)
+                if first_review == "blind":
+                    retry = approval
+                    approval = replace(retry, blind_review=False)
+                    with pytest.raises(PermissionError, match="not reviewable"):
+                        resumed.dispatch(review(reviewer, "downgrade"))
+                    approval = retry
             assert not resumed.dispatch(review(reviewer, "next")).replayed
             assert db.execute(
                 "SELECT lease_kind,seat_id,capability,fencing_epoch FROM uwg_leases "

@@ -714,14 +714,12 @@ class ExecutionService(WorkService):
                 "JOIN uwg_items i USING(item_id) "
                 "WHERE i.item_id=? AND i.current_epoch=? AND v.grant_epoch=i.current_epoch-1 "
                 "AND v.disposition='verified_interface' AND v.review_record_sha256=? "
-                "AND r.definition_sha256=i.definition_sha256 AND r.candidate_bundle_sha256=? "
-                "AND r.blind<=?",
+                "AND r.definition_sha256=i.definition_sha256 AND r.candidate_bundle_sha256=?",
                 (
                     req.subject,
                     epoch_pin,
                     digest,
                     permit.candidate_bundle_sha256,
-                    permit.blind_review,
                 ),
             ).fetchone()
             if interface is None or hashlib.sha256(interface[0].encode()).hexdigest() != digest:
@@ -734,6 +732,11 @@ class ExecutionService(WorkService):
             "AND EXISTS (SELECT 1 FROM uwg_submissions s JOIN uwg_build_history h "
             "USING(item_id,grant_epoch) WHERE s.item_id=uwg_items.item_id "
             "AND h.definition_sha256=uwg_items.definition_sha256 AND s.candidate_bundle_sha256=? "
+            # An expired review returns to submitted. Keep blind review for this
+            # exact submission across cleanup, including an interface decision.
+            "AND (?=1 OR NOT EXISTS (SELECT 1 FROM uwg_review_grants prior "
+            "WHERE prior.item_id=s.item_id AND prior.definition_sha256=h.definition_sha256 "
+            "AND prior.candidate_bundle_sha256=s.candidate_bundle_sha256 AND prior.blind=1)) "
             "AND s.grant_epoch=(SELECT MAX(grant_epoch) FROM uwg_build_history "
             "WHERE item_id=uwg_items.item_id))",
             (
@@ -742,6 +745,7 @@ class ExecutionService(WorkService):
                 expected,
                 permit.definition_sha256,
                 permit.candidate_bundle_sha256,
+                permit.blind_review,
             ),
         )
         if changed.rowcount != 1:
