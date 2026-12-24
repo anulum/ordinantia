@@ -22,13 +22,17 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ordinantia import (
+    completion,
     delivery,
     journal,
+    landing,
     publication,
     publication_host,
+    receipts,
     seats,
     service_store,
     submission,
+    verification,
     work_graph,
 )
 from ordinantia.build_policy import require_completed_inputs
@@ -199,7 +203,22 @@ def exercise(
             ),
         )
 
-        reviewer_key = Ed25519PrivateKey.generate()
+        reviewer_signer = Signer("reviewer")
+        reviewer_key = reviewer_signer.ed
+        land_key = Ed25519PrivateKey.generate()
+        lander = replace(
+            binding,
+            peer=delivery.SessionIdentity(
+                delivery.Destination("loop", "lander"), "lander", "operator"
+            ),
+            connection_tag="landing",
+            vendor="operator",
+            public_key=land_key.public_key().public_bytes_raw(),
+        )
+        decision: verification.ReviewEvidence | None = None
+        designation: landing.Permit | None = None
+        facts: receipts.LocalEvidence | None = None
+        closure: completion.Permit | None = None
         reviewer = replace(
             binding,
             peer=delivery.SessionIdentity(
@@ -209,7 +228,7 @@ def exercise(
             vendor="independent",
             public_key=reviewer_key.public_key().public_bytes_raw(),
         )
-        selected = {pilot.name: binding, "reviewer": reviewer}
+        selected = {pilot.name: binding, "reviewer": reviewer, "lander": lander}
         pin = str(rows["ABC-1"]["definition_sha256"])
         candidate = "d" * 64
         transcript = "e" * 64
@@ -221,6 +240,10 @@ def exercise(
                 monitor,
                 1000,
                 current=selected.get,
+                verification_evidence=lambda *_: decision,
+                landing_policy=lambda *_: designation,
+                local_landing=lambda *_: facts,
+                completion_policy=lambda *_: closure,
                 evidence=lambda seat, item, epoch, bundle, ref: (
                     (seat, item, epoch, bundle, ref) == (binding, "ABC-1", 4, candidate, transcript)
                 ),
@@ -543,6 +566,230 @@ def exercise(
             assert json.loads(granted.response_jcs)["epoch"] == 6
             assert live.dispatch(review).replayed
             assert len(list(journal.verified_digests(db))) == 10
+            with pytest.raises(PermissionError, match="prerequisite"):
+                live.dispatch(dependent)
+            report: Record = dict(
+                definition_sha256=pin,
+                candidate_bundle_sha256=candidate,
+                disposition="verified_exact",
+                qualification=None,
+                transcripts=[
+                    dict(
+                        provider="independent",
+                        model_id="model",
+                        session_id="independent-review",
+                        transcript_sha256="c" * 64,
+                    )
+                ],
+            )
+            digest = jcs_sha256(report)
+            data: Record = dict(epoch=6, review_record_sha256=digest)
+            verify_req = journal.Request(
+                "reviewer", "decision", "ABC", "ABC-1", "work.verify", data
+            )
+            registration_sha = db.execute(
+                "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id='reviewer'"
+            ).fetchone()[0]
+            signed = reviewer_signer.sign(
+                verification.DOMAIN, verification.statement(verify_req, registration_sha)
+            )
+            decision = verification.ReviewEvidence(
+                report, signed, reviewer_signer.bundle, "verified_exact"
+            )
+            verified = live.dispatch(independent("verify", "decision", data))
+            assert json.loads(verified.response_jcs)["epoch"] == 7
+            with pytest.raises(PermissionError, match="prerequisite"):
+                live.dispatch(dependent)
+
+            def land_frame(method: str, key: str, values: Record) -> Record:
+                return dict(
+                    frame(method, key, values),
+                    connection_tag="landing",
+                    identity=dict(bound_name="lander", key_source="bundle", pinned_key_id="lander"),
+                )
+
+            account = replace(reg, caller="lander", subject=journal.seat_subject("ABC", "lander"))
+            land_stmt = lander.statement(start, end, seats.registration_scope(account))
+            land_sig = land_key.sign(canonicalise_jcs(land_stmt).encode()).hex()
+            live.dispatch(
+                land_frame(
+                    "register_seat", "reg", dict(issued=start, expires=end, signature=land_sig)
+                )
+            )
+            import subprocess
+
+            from ordinantia.history import HistoryPin
+
+            env = {
+                "HOME": str(path),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_EMAIL": "test@example.invalid",
+            }
+            ssh_key = path / "disposable"
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh_key)],
+                check=True,
+                env=env,
+            )
+            allowed_signers = path / "allowed"
+            allowed_signers.write_text(
+                "test@example.invalid " + ssh_key.with_suffix(".pub").read_text()
+            )
+
+            def signed_git(path: Path, *args: str) -> str:
+                return subprocess.check_output(
+                    [
+                        "git",
+                        "-c",
+                        "gpg.format=ssh",
+                        "-c",
+                        f"user.signingkey={ssh_key}",
+                        "-c",
+                        f"gpg.ssh.allowedSignersFile={allowed_signers}",
+                        *args,
+                    ],
+                    cwd=path,
+                    env=env,
+                    text=True,
+                ).strip()
+
+            sources: dict[str, landing.Inspection] = {}
+
+            def repository(name: str) -> landing.Target:
+                repository_path = path / name
+                repository_path.mkdir()
+                signed_git(repository_path, "init", "-q")
+                signed_git(repository_path, "commit", "-qm", "base", "--allow-empty")
+                base = signed_git(repository_path, "rev-parse", "HEAD")
+                (repository_path / "code").write_text(name)
+                signed_git(repository_path, "add", "code")
+                signed_git(repository_path, "commit", "-S", "-qm", "approved", "-m", "Seat: lander")
+                sources[name] = landing.Inspection(
+                    HistoryPin(
+                        repository_path, signed_git(repository_path, "rev-parse", "HEAD"), base
+                    )
+                )
+                return landing.Target(
+                    name, base, signed_git(repository_path, "rev-parse", "HEAD^{tree}")
+                )
+
+            target = repository("repo")
+            other_target = repository("second")
+
+            designation = landing.Permit(
+                "lander",
+                "ABC-1",
+                pin,
+                candidate,
+                digest,
+                "verified_exact",
+                (target, other_target),
+                now + timedelta(minutes=1),
+            )
+            reserved = live.dispatch(
+                land_frame(
+                    "claim_land",
+                    "reserve",
+                    dict(
+                        definition_sha256=pin,
+                        candidate_bundle_sha256=candidate,
+                        review_record_sha256=digest,
+                    ),
+                )
+            )
+            assert json.loads(reserved.response_jcs)["epoch"] == 8
+
+            def check_signature(name: str, history: HistoryPin) -> bool:
+                signed_git(history.repository, "verify-commit", history.measured)
+                return True
+
+            ref: Record = dict(
+                provider="vendor",
+                model_id="model",
+                session_id="test-native",
+                transcript_sha256=transcript,
+            )
+            facts = receipts.LocalEvidence(
+                "local_code",
+                sources,
+                check_signature,
+                {i: receipts.Execution("host", (ref,), {"wall_seconds": 1}) for i in (2, 4)},
+                (ref,),
+                ("g-schema",),
+                0,
+                service.bundle,
+                lambda raw: service.sign(receipts.DOMAIN, raw),
+                definition=rows["ABC-1"],
+            )
+            approved_facts = facts
+            land_request = land_frame("land", "land", dict(epoch=8))
+
+            def unexpected_signature(_: bytes) -> Record:
+                raise AssertionError("invalid gate reached signing")
+
+            for invalid_facts in (
+                replace(approved_facts, gates=("unrelated-gate",)),
+                replace(approved_facts, gates=("g-schema", "g-schema")),
+                replace(approved_facts, definition=rows["ABC-2"]),
+            ):
+                facts = replace(invalid_facts, sign=unexpected_signature)
+                with pytest.raises(PermissionError, match="acceptance"):
+                    live.dispatch(land_request)
+                assert not db.execute("SELECT 1 FROM uwg_receipts").fetchone()
+            # The table forbids a seal on an open review. Who edits the file can switch that off.
+            facts = replace(approved_facts, sign=unexpected_signature)
+            db.execute("PRAGMA ignore_check_constraints=ON")
+            for seal in ("a" * 64, None):
+                with db:
+                    db.execute("UPDATE uwg_review_grants SET blind_commit_sha256=?", (seal,))
+                if seal:
+                    with pytest.raises(PermissionError, match="unexpected blind review"):
+                        live.dispatch(land_request)
+                    assert not db.execute("SELECT 1 FROM uwg_receipts").fetchone()
+            db.execute("PRAGMA ignore_check_constraints=OFF")
+            facts = approved_facts
+            landed = live.dispatch(land_request)
+            receipt_sha = json.loads(landed.response_jcs)["receipt_sha256"]
+            stored = json.loads(
+                db.execute("SELECT receipt_jcs FROM uwg_receipts WHERE item_id='ABC-1'").fetchone()[
+                    0
+                ]
+            )
+            receipts.verify_receipt(stored, service.bundle)
+            assert receipt_sha == jcs_sha256(stored)
+            assert [x["ended_by"] for x in stored["statement"]["predicate"]["segments"]] == [
+                "lease_expired",
+                "submitted",
+            ]
+            with pytest.raises(PermissionError, match="prerequisite"):
+                live.dispatch(dependent)
+            closure = completion.Permit(
+                "lander",
+                "ABC-1",
+                pin,
+                "local_code",
+                service.bundle,
+                (),
+                {},
+                None,
+                rows,
+                approved.snapshot.graph_sha256,
+            )
+            finish = land_frame("complete", "finish", dict(receipt_sha256=receipt_sha))
+            done = live.dispatch(finish)
+            assert json.loads(done.response_jcs)["state"] == "done"
+            assert live.dispatch(finish).replayed
+            released = live.dispatch(dependent)
+            assert json.loads(released.response_jcs)["epoch"] == 2
+            assert live.dispatch(dependent).replayed
+            assert db.execute(
+                "SELECT item_id,state,current_epoch FROM uwg_items ORDER BY item_id"
+            ).fetchall() == [("ABC-1", "done", 9), ("ABC-2", "claimed", 2)]
+            assert len(list(journal.verified_digests(db))) == 16
+
             broken = {
                 **rows,
                 "ABC-1": definition(

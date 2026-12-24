@@ -61,6 +61,7 @@ class LocalEvidence:
     remaining_bytes: int
     service_key: Document
     sign: Callable[[bytes], Document]
+    definition: Document
 
 
 type Resolver = Callable[[SeatBinding, landing.Permit, int], LocalEvidence | None]
@@ -258,6 +259,55 @@ def verify_receipt(receipt: Document, service_key: Document) -> None:
         raise PermissionError("receipt signature scope mismatch")
 
 
+def _gate_index(rows: object) -> dict[str, Document]:
+    """Require a unique, nonempty identity for every declared or recorded check."""
+    if not isinstance(rows, list) or not rows:
+        raise PermissionError("missing acceptance evidence")
+    index: dict[str, Document] = {}
+    for row in rows:
+        name = row.get("gate_id") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in index:
+            raise PermissionError("invalid acceptance gate")
+        index[name] = row
+    return index
+
+
+def check_acceptance(definition: Document, predicate: Document) -> None:
+    """Bind the host's local pass records to the current approved work item."""
+    required = _gate_index(definition.get("acceptance"))
+    recorded = _gate_index(predicate.get("gates"))
+    if not required.keys() <= recorded.keys() or any(
+        row.get("status") != "pass" for row in recorded.values()
+    ):
+        raise PermissionError("unsatisfied acceptance gate")
+    reviews = predicate.get("reviews")
+    if not isinstance(reviews, list) or len(reviews) != 1 or not isinstance(reviews[0], dict):
+        raise PermissionError("missing final acceptance review")
+    final = reviews[0].get("disposition")
+    allowed = (
+        ("verified_qualified", "verified_exact")
+        if final == "verified_exact"
+        else ("verified_qualified",)
+    )
+    if final not in ("verified_exact", "verified_qualified") or any(
+        row.get("required_verification", "verified_qualified") not in allowed
+        for row in required.values()
+    ):
+        raise PermissionError("insufficient acceptance review")
+
+
+def _approved_definition(proof: LocalEvidence, permit: landing.Permit) -> Document:
+    definition = {k: v for k, v in proof.definition.items() if k != "definition_sha256"}
+    pin = jcs_sha256(definition)
+    if (
+        definition.get("id") != permit.item
+        or pin != permit.definition_sha256
+        or proof.definition.get("definition_sha256", pin) != pin
+    ):
+        raise PermissionError("stale acceptance definition")
+    return definition
+
+
 def _seal(statement: Document, proof: LocalEvidence) -> Document:
     envelope = proof.sign(canonicalise_jcs(statement).encode())
     signatures = cast(list[dict[str, str]], envelope["signatures"])
@@ -301,7 +351,7 @@ def land(
         or type(proof.remaining_bytes) is not int
         or proof.remaining_bytes != 0
         or not proof.gates
-        or not all(g.strip() for g in proof.gates)
+        or not all(isinstance(g, str) and g.strip() for g in proof.gates)
     ):
         raise PermissionError("local evidence unavailable")
     tips = journal.audit(db)
@@ -316,6 +366,8 @@ def land(
         "SELECT MAX(uwgseq) FROM uwg_events WHERE namespace=?", (req.namespace,)
     ).fetchone()[0]
     review = _review(db, permit, epoch, events)
+    gates = [{"gate_id": g, "status": "pass"} for g in proof.gates]
+    check_acceptance(_approved_definition(proof, permit), {"gates": gates, "reviews": [review]})
     work = landing.inspect_work(permit, proof.sources, proof.check_signature)
     stamp = gate.clock().astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
     statement: Document = {
@@ -331,7 +383,7 @@ def land(
             "reviews": [review],
             "delivery": None,
             "event_chain_head": tips[req.namespace],
-            "gates": [{"gate_id": g, "status": "pass"} for g in proof.gates],
+            "gates": gates,
             "landing": {
                 "lander_seat": req.caller,
                 "landed_at_utc": stamp,

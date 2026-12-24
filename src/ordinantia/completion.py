@@ -176,11 +176,14 @@ def _links(permit: Permit, graph: dict[str, Document]) -> tuple[dict[str, list[s
     return linked, refs
 
 
-def _dependencies(db: sqlite3.Connection, permit: Permit, gate: SeatGate) -> str:
+def _dependencies(
+    db: sqlite3.Connection, permit: Permit, gate: SeatGate, predicate: Document
+) -> str:
     graph, pins = _approved(permit)
     linked, refs = _links(permit, graph)
     if pins[permit.item] != permit.definition_sha256:
         raise PermissionError("stale completion graph")
+    receipts.check_acceptance(graph[permit.item], predicate)
     items: list[Document] = [{"id": permit.item, "obligations": refs}]
     for item, fulfilled in sorted(linked.items()):
         row = db.execute(
@@ -263,7 +266,7 @@ def complete(
         or predicate["publications"]
     ):
         raise PermissionError("receipt not bound to local landing")
-    dependencies = _dependencies(db, permit, gate)
+    dependencies = _dependencies(db, permit, gate, predicate)
     if policy(db, gate.binding, req.subject) != permit:
         raise PermissionError("completion authority changed during validation")
     gate.admit(db, req)

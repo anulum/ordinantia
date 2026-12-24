@@ -1877,6 +1877,13 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
             "ABC-1": {
                 "id": "ABC-1",
                 "obligations": [ref],
+                "acceptance": [
+                    {
+                        "gate_id": "tests",
+                        "kind": "command",
+                        "required_verification": "verified_exact",
+                    }
+                ],
                 "edges": [
                     {"kind": "depends_on", "target": "EXT-1"},
                     {"kind": "needs_artifact", "target": "EXT-2"},
@@ -2975,6 +2982,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 0,
                 svc_key,
                 sign_receipt,
+                definition=graph["ABC-1"],
             )
             local = facts
             authority = replace(authorized, targets=(target,))
@@ -3596,3 +3604,33 @@ def test_operator_reconnect(tmp_path: Path) -> None:
         initialise(db)
         db.executescript(SCHEMA)
         asyncio.run(exercise(db))
+
+
+def test_receipt_acceptance() -> None:
+    """Only a complete set of successful checks can satisfy the pinned requirements."""
+    from ordinantia.receipts import check_acceptance
+
+    first = {"gate_id": "test", "required_verification": "verified_exact"}
+    second = {"gate_id": "other", "required_verification": "verified_qualified"}
+    definition: dict[str, object] = {"acceptance": [first, second]}
+    exact = {"disposition": "verified_exact"}
+    qualified = {"disposition": "verified_qualified", "qualification": "scope"}
+    passed = {"gate_id": "test", "status": "pass"}
+    other = {"gate_id": "other", "status": "pass"}
+    result: dict[str, object] = {"gates": [other, passed], "reviews": [exact]}
+    check_acceptance(definition, result)
+    check_acceptance({"acceptance": [second]}, dict(result, reviews=[qualified]))
+    for invalid in (
+        dict(result, gates=[other]),
+        dict(result, gates=[passed, passed, other]),
+        dict(result, gates=[other, dict(passed, status="fail")]),
+        dict(result, gates=[]),
+        dict(result, reviews=[qualified]),
+        dict(result, reviews=[]),
+        dict(result, reviews=[{"disposition": "verified_interface"}]),
+    ):
+        with pytest.raises(PermissionError, match="acceptance"):
+            check_acceptance(definition, invalid)
+    for declarations in ([], [first, first], [{"gate_id": " "}], [None]):
+        with pytest.raises(PermissionError, match="acceptance"):
+            check_acceptance({"acceptance": declarations}, result)
