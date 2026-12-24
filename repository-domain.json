@@ -36,11 +36,5 @@
     "ordinantia.conformance_predicate.v1",
     "ordinantia.permit.v1"
   ],
-  "repository_name": "ORDINANTIA",
-  "validation_profile": {
-    "id": "gotm.enterprise-repository-tier0.local-scaffold",
-    "profile_sha256": "f9e5fe99494efddaf7546af6b73d84b8ef7438342a6c5894a3e89379df84fcca",
-    "revision": "2026-12-07",
-    "standard_sha256": "b2962611e68f12a8690c8195127f78d3e103b67ca7d4b3d9d7956fc23cddf840"
-  }
+  "repository_name": "ORDINANTIA"
 }

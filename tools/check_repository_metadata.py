@@ -24,8 +24,6 @@ OWNER_GROUP = "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS"
 LIFECYCLE = "public_repository"
 PUBLIC_REMOTE = "https://github.com/anulum/ordinantia"
 SPDX_LICENCE = "AGPL-3.0-or-later"
-PROFILE_SHA256 = "f9e5fe99494efddaf7546af6b73d84b8ef7438342a6c5894a3e89379df84fcca"
-STANDARD_SHA256 = "b2962611e68f12a8690c8195127f78d3e103b67ca7d4b3d9d7956fc23cddf840"
 
 REQUIRED_PATHS = (
     ".devcontainer/devcontainer.json",
@@ -242,29 +240,24 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         if check_repo and doc.get("codeRepository") != PUBLIC_REMOTE:
             issues.append(MetadataIssue(rel, "wrong_repository_url"))
 
+    schema_doc = _load_unique_json(root / "schemas/repository-domain.schema.json")
+    fields: object = None
+    if isinstance(schema_doc, str) or schema_doc.get("type") != "object":
+        issues.append(MetadataIssue("schemas/repository-domain.schema.json", "invalid_schema"))
+    else:
+        fields = schema_doc.get("required")
+
     dom = _load_unique_json(root / "repository-domain.json")
     if isinstance(dom, str):
         issues.append(MetadataIssue("repository-domain.json", dom))
-    else:
-        vp = dom.get("validation_profile")
-        expected_vp = {
-            "id": "gotm.enterprise-repository-tier0.local-scaffold",
-            "revision": "2026-12-07",
-            "profile_sha256": PROFILE_SHA256,
-            "standard_sha256": STANDARD_SHA256,
-        }
-        if (
-            dom.get("repository_name") != REPOSITORY_NAME
-            or dom.get("owner_group") != OWNER_GROUP
-            or dom.get("lifecycle") != LIFECYCLE
-            or dom.get("public_remote") != PUBLIC_REMOTE
-            or vp != expected_vp
-        ):
-            issues.append(MetadataIssue("repository-domain.json", "descriptor_mismatch"))
-
-    schema_doc = _load_unique_json(root / "schemas/repository-domain.schema.json")
-    if isinstance(schema_doc, str) or schema_doc.get("type") != "object":
-        issues.append(MetadataIssue("schemas/repository-domain.schema.json", "invalid_schema"))
+    elif (
+        dom.get("repository_name") != REPOSITORY_NAME
+        or dom.get("owner_group") != OWNER_GROUP
+        or dom.get("lifecycle") != LIFECYCLE
+        or dom.get("public_remote") != PUBLIC_REMOTE
+        or sorted(dom) != fields
+    ):
+        issues.append(MetadataIssue("repository-domain.json", "descriptor_mismatch"))
 
     return tuple(issues)
 

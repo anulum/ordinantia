@@ -230,6 +230,23 @@ def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
     assert preflight_main(["--root", str(repo3)], stdout=io.StringIO()) == 2
 
 
+@pytest.mark.parametrize("change", ["additional", "missing"])
+def test_descriptor_has_exactly_the_fields_of_its_schema(tmp_path: Path, change: str) -> None:
+    """A field that the schema does not name, or a missing one, is refused."""
+    repo = _copy_repo(tmp_path)
+    assert validate_repository_metadata(repo) == ()
+    path = repo / "repository-domain.json"
+    descriptor = json.loads(path.read_text(encoding="utf-8"))
+    if change == "additional":
+        descriptor["validation_profile"] = {"standard_sha256": "0" * 64}
+    else:
+        del descriptor["capabilities"]
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    assert [(i.path, i.code) for i in validate_repository_metadata(repo)] == [
+        ("repository-domain.json", "descriptor_mismatch")
+    ]
+
+
 @pytest.mark.parametrize(
     "carrier", [".zenodo.json", "CITATION.cff", "codemeta.json", "src/ordinantia/__init__.py"]
 )
