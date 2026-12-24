@@ -36,6 +36,7 @@ from ordinantia.recovery import (
     rehearse_tree_heads,
 )
 from ordinantia.validator import validate_work_bundle
+from tests.hang_guard import HANG_GUARD_NS, HANG_GUARD_SECONDS
 
 DEST = delivery.Destination("test-hub", "seat-a")
 NOW = datetime(2026, 12, 15, tzinfo=UTC)
@@ -676,10 +677,10 @@ def test_session_reconnect_and_supersession() -> None:
         topic: delivery.Topic = "work.event_published"
         payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
         session = delivery.DeliverySession(identity, "first")
-        previous = session.begin(topic, mark, payload, timeout_ns=10**10)
+        previous = session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS)
         session.close()
         with pytest.raises(ValueError, match="closed"):
-            session.begin(topic, mark, payload, timeout_ns=10**10)
+            session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS)
         with pytest.raises(ValueError, match="inactive"):
             session.acknowledge(
                 db,
@@ -708,8 +709,8 @@ def test_session_reconnect_and_supersession() -> None:
             accept(expired)
         with pytest.raises(ValueError, match="outstanding"):
             accept(expired)
-        old = session.begin(topic, mark, payload, timeout_ns=10**10)
-        current = session.begin(topic, mark, payload, timeout_ns=10**10)
+        old = session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS)
+        current = session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS)
         with pytest.raises(ValueError, match="inactive"):
             accept(current, "first")
         for stale in (old, previous):
@@ -719,7 +720,7 @@ def test_session_reconnect_and_supersession() -> None:
         assert accept(current)
         with pytest.raises(ValueError, match="outstanding"):
             accept(current)
-        assert not accept(session.begin(topic, mark, payload, timeout_ns=10**10))
+        assert not accept(session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS))
 
 
 def test_session_retry_after_rollback() -> None:
@@ -737,7 +738,7 @@ def test_session_retry_after_rollback() -> None:
                 topic,
                 mark,
                 {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256},
-                timeout_ns=10**10,
+                timeout_ns=HANG_GUARD_NS,
             )
 
         def accept(attempt: delivery.DeliveryAttempt) -> bool:
@@ -759,7 +760,7 @@ def test_session_retry_after_rollback() -> None:
 
 def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
     """A slow SQLite write must not consume a delivery position after timeout."""
-    from time import sleep
+    from time import monotonic_ns, sleep
 
     identity = delivery.SessionIdentity(DEST, "key", "operator")
     session = delivery.DeliverySession(identity, "session")
@@ -773,10 +774,12 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
         mark = Watermark(1, audit(db)["ABC"])
         payload: dict[str, object] = {"type": topic, "uwgseq": 1, "event_sha256": mark.event_sha256}
         inserted: list[tuple[str, int, str]] = []
+        window = HANG_GUARD_NS // 60
 
         def slow_receipt(name: str, sequence: int, digest: str) -> None:
             inserted.append((name, sequence, digest))
-            sleep(0.25)
+            while monotonic_ns() <= over:
+                sleep(0.01)
 
         db.create_function("slow_receipt", 3, slow_receipt)
         db.execute(
@@ -793,7 +796,8 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
                 body=attempt.acknowledgement(),
             )
 
-        expired = session.begin(topic, mark, payload, timeout_ns=200_000_000)
+        expired = session.begin(topic, mark, payload, timeout_ns=window)
+        over = monotonic_ns() + window
         with pytest.raises(TimeoutError, match="expired"):
             accept(db, expired)
         # A timeout before the first write would otherwise look like a rollback.
@@ -808,7 +812,7 @@ def test_receipt_expires_during_position_write(tmp_path: Path) -> None:
             reopened, [cp], destination=DEST, expected_manifest_sha256=manifest_digest([cp])
         )
         assert plan.events == (mark,)
-        assert accept(reopened, session.begin(topic, mark, payload, timeout_ns=10**10))
+        assert accept(reopened, session.begin(topic, mark, payload, timeout_ns=HANG_GUARD_NS))
 
 
 def test_committed_top_board() -> None:
@@ -942,7 +946,7 @@ def test_board_admission_lifetime() -> None:
         commit(db, REQ, NOW, claim)
         mark = Watermark(*db.execute("SELECT uwgseq,event_sha256 FROM uwg_events").fetchone())
         decision = BoardAdmission(
-            "ABC", mark, pins, frozenset({"ABC-2"}), monotonic_ns() + 60_000_000_000
+            "ABC", mark, pins, frozenset({"ABC-2"}), monotonic_ns() + HANG_GUARD_NS
         )
         pins.clear()
 
@@ -992,7 +996,7 @@ def test_board_channel_receipts(tmp_path: Path) -> None:
         cp = capture_dry_run(db)
         pin = manifest_digest([cp])
         grants = {
-            ns: BoardAdmission(ns, mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+            ns: BoardAdmission(ns, mark, {}, frozenset(), monotonic_ns() + HANG_GUARD_NS)
             for ns in ("ABC", "DEF")
         }
 
@@ -1123,7 +1127,7 @@ def test_deferred_board_delivery(tmp_path: Path) -> None:
         mark = Watermark(1, audit(db)["ABC"])
         alice = delivery.SessionIdentity(DEST, "a", "operator")
         bob = replace(alice, destination=replace(DEST, receiver="bob"), pinned_key_id="b")
-        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + HANG_GUARD_NS)
         grants = {alice: grant, bob: replace(grant)}
 
         def lookup(peer: delivery.SessionIdentity, ns: str) -> BoardAdmission | None:
@@ -1216,7 +1220,7 @@ def test_signed_withdrawal_between_board_destinations(tmp_path: Path) -> None:
         mark = Watermark(1, audit(db)["ABC"])
         cp = capture_dry_run(db)
         grants = {
-            peer: BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+            peer: BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + HANG_GUARD_NS)
             for peer in certificates
         }
 
@@ -1472,7 +1476,7 @@ def test_pressure_queue_concurrent_warning(tmp_path: Path) -> None:
 
     def slow(alert: PressureAlert) -> bool:
         started.set()
-        assert resume.wait(timeout=5)
+        assert resume.wait(HANG_GUARD_SECONDS)
         return True
 
     queue = PressureQueue(
@@ -1486,10 +1490,14 @@ def test_pressure_queue_concurrent_warning(tmp_path: Path) -> None:
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run)
-        assert started.wait(timeout=5)
+        assert started.wait(HANG_GUARD_SECONDS)
         queue.notify("UWG_STORAGE_PRESSURE_WARN", usage)
         resume.set()
-        assert future.result(timeout=5) == ("operations", "compact_cold", "audit_scratch")
+        assert future.result(timeout=HANG_GUARD_SECONDS) == (
+            "operations",
+            "compact_cold",
+            "audit_scratch",
+        )
     assert run() == ()
 
 
@@ -1605,7 +1613,7 @@ def test_monitored_writer_lifecycle(tmp_path: Path) -> None:
                 pytest.fail("nested writer")
             sampled.clear()
             usage = replace(usage, free_bytes=40)
-            await asyncio.wait_for(sampled.wait(), timeout=5)
+            await asyncio.wait_for(sampled.wait(), timeout=HANG_GUARD_SECONDS)
             assert (writer.report.level, notices) == ("critical", [40])
             usage = replace(usage, free_bytes=500)
             receipt = writer.write(REQ, NOW)
@@ -3140,7 +3148,9 @@ def test_shared_work_service(tmp_path: Path) -> None:
                 def trace(sql: str) -> None:
                     if sql in {"COMMIT", "ROLLBACK"}:
                         attempted.append(
-                            updates.submit(store.install, trusted, []).exception(timeout=2)
+                            updates.submit(store.install, trusted, []).exception(
+                                timeout=HANG_GUARD_SECONDS
+                            )
                         )
 
                 db.set_trace_callback(trace)

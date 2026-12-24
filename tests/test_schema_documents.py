@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from ordinantia.schema_documents import SchemaIdentityError, read_document
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 NAME = "event.v1"
 SOURCE = Path(__file__).resolve().parents[1] / "src/ordinantia/schemas/event.v1.schema.json"
@@ -78,7 +79,7 @@ def test_invalid_repository_schema_refuses_without_echoing_input(
         env={**os.environ, "PYTHONPATH": str(package.parent)},
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert proc.returncode == 2
     assert proc.stderr == ""

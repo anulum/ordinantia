@@ -22,6 +22,7 @@ import pytest
 
 from ordinantia import delivery, importers, journal, recovery
 from ordinantia.service_store import ServiceVolume, open_journal
+from tests.hang_guard import HANG_GUARD_NS, HANG_GUARD_SECONDS
 
 
 def test_restart(tmp_path: Path) -> None:
@@ -366,7 +367,7 @@ def test_board_positions_cannot_move_between_namespaces(tmp_path: Path) -> None:
         assert delivery.record_ack(
             db, "work.board_summary", mark, destination=dest, authenticated=dest
         )
-        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+        grant = BoardAdmission("ABC", mark, {}, frozenset(), monotonic_ns() + HANG_GUARD_NS)
         channel = delivery.BoardChannel(peer, "session", "ABC", current=lambda *_: grant)
         attempts: list[delivery.DeliveryAttempt] = []
 
@@ -538,7 +539,7 @@ def test_replay_after_disconnect(service_path: Path) -> None:
             peer=peer,
             session_nonce="new",
             exchange=exchange,
-            timeout_ns=10**10,
+            timeout_ns=HANG_GUARD_NS,
             limit=limit,
             namespace="ABC",
         )
@@ -667,7 +668,7 @@ def test_board_recovery_after_disconnect(service_path: Path) -> None:
         first = _append(db, "first")
         raw = capture_restart(db)
     pin = hashlib.sha256(raw).hexdigest()
-    deadline = monotonic_ns() + 60_000_000_000
+    deadline = monotonic_ns() + HANG_GUARD_NS
     grant = BoardAdmission("ABC", first, pins, frozenset({"ABC-1"}), deadline)
     sent: list[delivery.DeliveryAttempt] = []
     mode = "normal"
@@ -704,7 +705,7 @@ def test_board_recovery_after_disconnect(service_path: Path) -> None:
             peer=peer,
             session_nonce="session",
             namespace="ABC",
-            timeout_ns=10**10,
+            timeout_ns=HANG_GUARD_NS,
             exchange=exchange,
         )
 
@@ -799,9 +800,9 @@ def test_ranked_listing(service_path: Path) -> None:
     pin = hashlib.sha256(raw).hexdigest()
     visible = frozenset(f"ABC-{i}" for i in range(1, 304))
     with pytest.raises(PermissionError, match="derived priority"):
-        ReadGrant("ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000)
+        ReadGrant("ABC", mark, pins, visible, monotonic_ns() + HANG_GUARD_NS)
     grant = ReadGrant(
-        "ABC", mark, pins, visible, monotonic_ns() + 60_000_000_000, allow_derived_priority=True
+        "ABC", mark, pins, visible, monotonic_ns() + HANG_GUARD_NS, allow_derived_priority=True
     )
     with rebuild_index(
         volume, raw, expected_sha256=pin, items=items, current=lambda: grant
@@ -880,7 +881,7 @@ def test_listing_refusal_and_rollback(service_path: Path) -> None:
         raw = capture_restart(db)
     pin = hashlib.sha256(raw).hexdigest()
     grant = ReadGrant(
-        "ABC", mark, {"ABC-1": digest}, frozenset({"ABC-1"}), monotonic_ns() + 60_000_000_000
+        "ABC", mark, {"ABC-1": digest}, frozenset({"ABC-1"}), monotonic_ns() + HANG_GUARD_NS
     )
     with pytest.raises(ValueError, match="invalid listing grant"):
         replace(grant, visible=frozenset({"DEF-2"}))
@@ -966,7 +967,7 @@ def test_replay_namespace_limits(service_path: Path, namespace: str) -> None:
             session_nonce="session",
             namespace=namespace,
             exchange=exchange,
-            timeout_ns=10**10,
+            timeout_ns=HANG_GUARD_NS,
         )
 
     def board() -> bool:
@@ -996,7 +997,7 @@ def test_replay_namespace_limits(service_path: Path, namespace: str) -> None:
         mark = _append(db, "one")
         raw = capture_restart(db)
     pin = hashlib.sha256(raw).hexdigest()
-    grant = BoardAdmission(namespace, mark, {}, frozenset(), monotonic_ns() + 60_000_000_000)
+    grant = BoardAdmission(namespace, mark, {}, frozenset(), monotonic_ns() + HANG_GUARD_NS)
     assert events().board_refresh == mark
     assert board()
     assert events().board_refresh is None
@@ -1104,7 +1105,7 @@ def test_authenticated_reader_pool(service_path: Path) -> None:
             mark,
             pins,
             frozenset({"ABC-1", "ABC-2"}),
-            monotonic_ns() + 60_000_000_000,
+            monotonic_ns() + HANG_GUARD_NS,
             allow_derived_priority=True,
         )
         grants = {a: grant, b: replace(grant, visible=frozenset({"ABC-3", "ABC-4"}))}
@@ -1376,7 +1377,7 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
         old = update(first)
         with closing(sqlite3.connect(service_path / "index.sqlite")) as index:
             ReaderPool(db, index, first, pins, [item])
-        grant = ReadGrant("ABC", first, pins, frozenset(pins), monotonic_ns() + 60_000_000_000)
+        grant = ReadGrant("ABC", first, pins, frozenset(pins), monotonic_ns() + HANG_GUARD_NS)
 
         owner = asyncio.get_running_loop()
         captured = asyncio.Event()
@@ -1427,7 +1428,7 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
                 captured.clear()
                 blocker.execute("BEGIN IMMEDIATE")
                 building = asyncio.create_task(feed.follow(once(latest), current=current))
-                await asyncio.wait_for(captured.wait(), 5)
+                await asyncio.wait_for(captured.wait(), HANG_GUARD_SECONDS)
                 assert not building.done() and feed() is None
                 if cancel:
                     building.cancel()
@@ -1453,7 +1454,7 @@ def test_reader_feed_exact_checkpoints(service_path: Path) -> None:
             await asyncio.Event().wait()
 
         task = asyncio.create_task(feed.follow(idle(), current=current))
-        await asyncio.wait_for(started.wait(), 5)
+        await asyncio.wait_for(started.wait(), HANG_GUARD_SECONDS)
         pool = feed()
         assert pool is not None
         assert pool.page(db, binding, "ABC", {}, lambda: None).items[0].item_id == "ABC-1"
@@ -1541,7 +1542,7 @@ def test_reader_generation_handoff(service_path: Path, route: str) -> None:
             ):
                 pytest.fail("pool accepted superseded delivery state")
         else:
-            grant = ReadGrant("ABC", mark, pins, frozenset(pins), monotonic_ns() + 60_000_000_000)
+            grant = ReadGrant("ABC", mark, pins, frozenset(pins), monotonic_ns() + HANG_GUARD_NS)
             with (
                 pytest.raises(ValueError, match="listing snapshot changed"),
                 rebuild_index(
@@ -1600,9 +1601,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
         raw = capture_restart(db)
     pin = hashlib.sha256(raw).hexdigest()
     update = SignedReaderUpdate(raw, pin, mark, (seat,), source, proof, key)
-    grant = ReadGrant(
-        "ABC", mark, pins, frozenset({"ABC-1"}), monotonic_ns() + 60_000_000_000, True
-    )
+    grant = ReadGrant("ABC", mark, pins, frozenset({"ABC-1"}), monotonic_ns() + HANG_GUARD_NS, True)
     feed = ReaderFeed(volume)
 
     async def exercise() -> None:
@@ -1649,7 +1648,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
             def check_heads(self) -> None:
                 super().check_heads()
                 entered.set()
-                assert resume.wait(10)
+                assert resume.wait(HANG_GUARD_SECONDS)
 
         paused = replace(update, source=PausedSnapshot(source.hub, heads, source.graph_sha256))
         active = paused
@@ -1657,7 +1656,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
             feed.follow_signed(once(paused), publication=publication, current=current)
         )
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(HANG_GUARD_SECONDS):
                 while not entered.is_set():
                     await asyncio.sleep(0.01)
             active = None
@@ -1741,7 +1740,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
 
         async def frames() -> AsyncIterator[dict[str, object]]:
             yield {"type": "service.registered", "prefix": "work"}
-            await asyncio.wait_for(ready.wait(), 10)
+            await asyncio.wait_for(ready.wait(), HANG_GUARD_SECONDS)
             pool = session()
             assert pool is not None
             retained.append(pool)
@@ -1769,7 +1768,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
             def check_heads(self) -> None:
                 super().check_heads()
                 entered.set()
-                assert resume.wait(10)
+                assert resume.wait(HANG_GUARD_SECONDS)
                 raise PermissionError("withdrawn while cancelling")
 
         active = replace(
@@ -1791,7 +1790,7 @@ def test_signed_reader_recovery(service_path: Path, tmp_path: Path) -> None:
             rejected=errors.append,
         )
         async with fresh.running("local"):
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(HANG_GUARD_SECONDS):
                 while not entered.is_set():
                     await asyncio.sleep(0.01)
             asyncio.get_running_loop().call_soon(resume.set)
@@ -1962,7 +1961,7 @@ def test_offline_index_operator(service_path: Path, tmp_path: Path) -> None:
         lock.execute("BEGIN IMMEDIATE")
         worker = pool.submit(invoke)
         try:
-            deadline = monotonic() + 15
+            deadline = monotonic() + HANG_GUARD_SECONDS
             while True:
                 assert not worker.done() and monotonic() < deadline
                 try:
@@ -1976,7 +1975,7 @@ def test_offline_index_operator(service_path: Path, tmp_path: Path) -> None:
         finally:
             lock.rollback()
         try:
-            worker.result(timeout=15)
+            worker.result(timeout=HANG_GUARD_SECONDS)
             assert lock.execute(query).fetchall() == prior
         finally:
             git(repo, "update-ref", "HEAD", approved.commit, moved)

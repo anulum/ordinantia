@@ -53,6 +53,7 @@ from ordinantia.witness_resolution import (
     commission_review,
     install,
 )
+from tests.hang_guard import HANG_GUARD_NS, HANG_GUARD_SECONDS
 from tests.test_journal import claim, initialise
 from tests.test_service_store import _append, volume_root
 from tests.test_witness import PIN, START
@@ -195,7 +196,7 @@ def test_operator_deadline() -> None:
                 await asyncio.Event().wait()
 
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(asyncio.create_task(idle()), 4)
+            await asyncio.wait_for(asyncio.create_task(idle()), HANG_GUARD_SECONDS)
         with pytest.raises(PermissionError, match="withdrawn"):
             grant.require_current()
 
@@ -638,8 +639,8 @@ def test_tls_operator(tmp_path: Path) -> None:
             keep_open = True
             task = asyncio.create_task(host.serve_uwg(retry_delays_ms=()))
             try:
-                ready = await asyncio.wait_for(sessions.get(), 5)
-                await asyncio.wait_for(ready.wait(), 5)
+                ready = await asyncio.wait_for(sessions.get(), HANG_GUARD_SECONDS)
+                await asyncio.wait_for(ready.wait(), HANG_GUARD_SECONDS)
                 with pytest.raises(BlockingIOError):
                     await host.serve_uwg(retry_delays_ms=())
                 assert _other_writer(volume.directory) == 1
@@ -651,7 +652,7 @@ def test_tls_operator(tmp_path: Path) -> None:
             lease = OperatorLease()
             expiring = replace(host, endpoint=replace(connect, lease=lease, registration=withdrawn))
             with pytest.raises(PermissionError, match="withdrawn"):
-                await asyncio.wait_for(expiring.serve_uwg(retry_delays_ms=()), 5)
+                await asyncio.wait_for(expiring.serve_uwg(retry_delays_ms=()), HANG_GUARD_SECONDS)
             assert sockets[-1].writer.is_closing() and not sockets[-1].sent
 
             refused = asyncio.Event()
@@ -660,22 +661,24 @@ def test_tls_operator(tmp_path: Path) -> None:
                 refused.set()
                 raise ConnectionRefusedError
 
+            # Longer than the guard, so that only the withdrawal can end the pause in time.
+            pause = HANG_GUARD_NS // 500_000
             offline = replace(connect, lease=OperatorLease(), dial=unavailable_dial)
             retrying = replace(host, endpoint=offline)
-            task = asyncio.create_task(retrying.serve_uwg(retry_delays_ms=(60000,)))
-            await asyncio.wait_for(refused.wait(), 5)
+            task = asyncio.create_task(retrying.serve_uwg(retry_delays_ms=(pause,)))
+            await asyncio.wait_for(refused.wait(), HANG_GUARD_SECONDS)
             offline.lease.revoke()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 2)
+                await asyncio.wait_for(task, HANG_GUARD_SECONDS)
             assert _other_writer(volume.directory) == 0
 
-            task = asyncio.create_task(host.serve_uwg(retry_delays_ms=(5000,)))
-            ready = await asyncio.wait_for(sessions.get(), 5)
-            await asyncio.wait_for(ready.wait(), 5)
+            task = asyncio.create_task(host.serve_uwg(retry_delays_ms=(pause,)))
+            ready = await asyncio.wait_for(sessions.get(), HANG_GUARD_SECONDS)
+            await asyncio.wait_for(ready.wait(), HANG_GUARD_SECONDS)
             connect.lease.revoke()
             connect.lease.revoke()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 2)
+                await asyncio.wait_for(task, HANG_GUARD_SECONDS)
             assert not ready.is_set() and sockets[-1].writer.is_closing()
             assert _other_writer(volume.directory) == 0
             with pytest.raises(PermissionError, match="withdrawn"):
@@ -717,7 +720,7 @@ def _other_writer(path: Path) -> int:
             str(path),
         ],
         capture_output=True,
-        timeout=5,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert proc.returncode == 0 or b"BlockingIOError" in proc.stderr
     return proc.returncode

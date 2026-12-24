@@ -24,6 +24,7 @@ import pytest
 
 from ordinantia import __version__
 from ordinantia.cli import add_synapse_parsers, main
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 
 def test_cli_version_and_invalid_invocation(capsys: pytest.CaptureFixture[str]) -> None:
@@ -292,7 +293,7 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
         env={**os.environ, "PYTHONPATH": str(package.parent)},
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert proc.returncode == 2
     assert proc.stderr == ""

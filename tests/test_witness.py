@@ -19,6 +19,7 @@ import pytest
 
 from ordinantia import journal, witness
 from ordinantia.jcs import jcs_sha256
+from tests.hang_guard import HANG_GUARD_SECONDS
 from tests.test_journal import NOW, REQ, claim, initialise
 
 PIN = "a" * 64
@@ -213,10 +214,12 @@ def test_concurrent_dispatch_evidence(tmp_path: Path, available: bool) -> None:
         first, _ = pair(db)
     with closing(sqlite3.connect(path)) as log:
         log.executescript(witness.RETRY_SCHEMA)
-    barrier = Barrier(6, timeout=30)
+    barrier = Barrier(6, timeout=HANG_GUARD_SECONDS)
 
     def run() -> str:
-        with closing(sqlite3.connect(path, timeout=30, autocommit=True)) as connection:
+        with closing(
+            sqlite3.connect(path, timeout=HANG_GUARD_SECONDS, autocommit=True)
+        ) as connection:
             barrier.wait()
             try:
                 return witness.rehearse_attempt(connection, first, tick=5, available=available)

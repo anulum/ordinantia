@@ -21,6 +21,7 @@ from ordinantia.cli import main
 from ordinantia.plans import plan_revision
 from ordinantia.registries import SYNTHETIC_REGISTRY_DIR, RegistrySnapshot
 from ordinantia.schema_validation import WorkItemSchema
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 
 def _call(directory: Path, name: str, *args: str) -> tuple[int, dict[str, Any]]:
@@ -100,7 +101,7 @@ def test_competing_revisions(tmp_path: Path) -> None:
     def meet(event: str, args: tuple[object, ...]) -> None:
         """Hold each writer where it opens the registry, after its reading of the head."""
         if racing.is_set() and event == "open" and args[0] == str(registry / "namespaces.json"):
-            barrier.wait(timeout=60)
+            barrier.wait(HANG_GUARD_SECONDS)
 
     def compete(p: Path) -> tuple[int, dict[str, Any]]:
         return _advance(folder, p, start["base"], pins)

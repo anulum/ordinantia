@@ -18,6 +18,7 @@ import pytest
 
 from ordinantia.core_transport import CoreEndpoint
 from ordinantia.operator_provider import CoreEnrollment, CoreKey, OperatorProvider
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 
 @dataclass(frozen=True)
@@ -139,10 +140,10 @@ def test_live_rotation() -> None:
                 await asyncio.Event().wait()
 
         task = asyncio.create_task(idle())
-        await asyncio.wait_for(started.wait(), 3)
+        await asyncio.wait_for(started.wait(), HANG_GUARD_SECONDS)
         fresh = _issue(provider, grant)
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(task, HANG_GUARD_SECONDS)
         fresh.lease.require_current()
         provider.withdraw()
         with pytest.raises(PermissionError, match="withdrawn"):

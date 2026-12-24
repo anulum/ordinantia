@@ -48,6 +48,7 @@ from ordinantia.standard_packs import (
     sealed_owner_decision_digests,
     validate_pack_licence,
 )
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 
 class _MockCanonicalD10Signer:
@@ -197,7 +198,7 @@ def test_live_rigor_standard_pack_and_trust_store_parity(unicode_titles: bool) -
         input=json.dumps(batch).encode(),
         stdout=subprocess.PIPE,
         check=True,
-        timeout=60,
+        timeout=HANG_GUARD_SECONDS,
     )
     assert json.loads(result.stdout) == sorted(dry)
 
