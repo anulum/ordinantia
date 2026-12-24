@@ -693,11 +693,13 @@ class ExecutionService(WorkService):
             "WHERE item_id=? ORDER BY grant_epoch",
             (req.subject,),
         )
-        # Every build grant before submission advances once on claim and once
-        # on release. Never infer missing actors from the current lease.
-        for index, (epoch, seat, actor) in enumerate(history):
-            if epoch != 2 * index + 1:
+        # Pre-provisioned ready items start at zero. Publication advances a
+        # draft to one. Each completed build then consumes exactly two epochs.
+        expected_epochs: tuple[int, ...] = (1, 2)
+        for epoch, seat, actor in history:
+            if epoch not in expected_epochs:
                 raise PermissionError("incomplete execution history")
+            expected_epochs = (epoch + 2,)
             if seat == req.caller or _vendor(actor) == _vendor(vendor):
                 raise PermissionError("reviewer not independent")
         changed = db.execute(

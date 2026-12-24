@@ -19,6 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ordinantia import (
     delivery,
@@ -27,12 +28,13 @@ from ordinantia import (
     publication_host,
     seats,
     service_store,
+    submission,
     work_graph,
 )
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.plan_admission import PlanPolicy
-from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget
+from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget, ReviewPermit
 from ordinantia.storage import Capacity, PressureQueue, StorageMonitor
 from tests.test_admission import Pilot, Record, Signer, plan_statement, signed_plan
 from tests.test_work_graph import definition, git
@@ -191,13 +193,40 @@ def exercise(
             ),
         )
 
+        reviewer_key = Ed25519PrivateKey.generate()
+        reviewer = replace(
+            binding,
+            peer=delivery.SessionIdentity(
+                delivery.Destination("loop", "reviewer"), "reviewer", "operator"
+            ),
+            connection_tag="review",
+            vendor="independent",
+            public_key=reviewer_key.public_key().public_bytes_raw(),
+        )
+        selected = {pilot.name: binding, "reviewer": reviewer}
+        pin = str(rows["ABC-1"]["definition_sha256"])
+        candidate = "d" * 64
+        transcript = "e" * 64
+
         def host(auth: publication.Authority | None) -> ExecutionService:
             return ExecutionService(
                 "loop",
                 "ABC",
                 monitor,
                 1000,
-                current=lambda _: binding,
+                current=selected.get,
+                evidence=lambda seat, item, epoch, bundle, ref: (
+                    (seat, item, epoch, bundle, ref) == (binding, "ABC-1", 4, candidate, transcript)
+                ),
+                review_policy=lambda *_: ReviewPermit(
+                    "reviewer",
+                    "ABC-1",
+                    pin,
+                    candidate,
+                    "standard",
+                    now + timedelta(minutes=1),
+                    (ResourceBudget(32, 4, 24, 0, 8),),
+                ),
                 authorize=lambda *_: True,
                 clock=lambda: now,
                 publication_policy=auth,
@@ -207,7 +236,7 @@ def exercise(
                     str(rows[name]["definition_sha256"]),
                     "standard",
                     1,
-                    now + timedelta(minutes=10),
+                    now + timedelta(seconds=5),
                     (ResourceBudget(32, 4, 24, 0, 8),),
                 ),
             )
@@ -432,6 +461,66 @@ def exercise(
                 )
             )
             assert len(list(journal.verified_digests(db))) == 3
+            # Expiry and cleanup preserve the published epoch offset.
+            now += timedelta(seconds=5)
+            assert live.expire_due() == 1
+            [job] = live.cleanup_queue()
+            live.confirm_cleanup(job, remaining_bytes=0)
+            claimed = live.dispatch(frame("claim_exec", "retry", {"definition_sha256": pin}))
+            assert json.loads(claimed.response_jcs)["epoch"] == 4
+            live.dispatch(frame("start", "start", {"epoch": 4}))
+            registration = db.execute(
+                "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id=?",
+                (pilot.name,),
+            ).fetchone()[0]
+            payload: Record = dict(
+                epoch=4,
+                definition_sha256=pin,
+                candidate_bundle_sha256=candidate,
+                transcript_sha256=transcript,
+            )
+            req = journal.Request(pilot.name, "submit", "ABC", "ABC-1", "work.submit", payload)
+            body = canonicalise_jcs(submission.statement(req, registration)).encode()
+            payload["signature"] = pilot.seat.ed.sign(body).hex()
+            live.dispatch(frame("submit", "submit", payload))
+
+            def independent(method: str, key: str, values: Record) -> Record:
+                return dict(
+                    frame(method, key, values),
+                    connection_tag="review",
+                    identity=dict(
+                        bound_name="reviewer", key_source="bundle", pinned_key_id="reviewer"
+                    ),
+                )
+
+            account = replace(
+                reg, caller="reviewer", subject=journal.seat_subject("ABC", "reviewer")
+            )
+            review_stmt = reviewer.statement(start, end, seats.registration_scope(account))
+            signature = reviewer_key.sign(canonicalise_jcs(review_stmt).encode()).hex()
+            live.dispatch(
+                independent(
+                    "register_seat", "reg", dict(issued=start, expires=end, signature=signature)
+                )
+            )
+            review = independent(
+                "claim_review",
+                "review",
+                dict(definition_sha256=pin, candidate_bundle_sha256=candidate),
+            )
+            with db:
+                db.execute("DELETE FROM uwg_build_history WHERE item_id='ABC-1' AND grant_epoch=2")
+            with pytest.raises(PermissionError, match="incomplete execution history"):
+                live.dispatch(review)
+            with db:
+                db.execute(
+                    "INSERT INTO uwg_build_history VALUES ('ABC-1',2,?,?,?)",
+                    (pilot.name, binding.vendor, pin),
+                )
+            granted = live.dispatch(review)
+            assert json.loads(granted.response_jcs)["epoch"] == 6
+            assert live.dispatch(review).replayed
+            assert len(list(journal.verified_digests(db))) == 10
             broken = {
                 **rows,
                 "ABC-1": definition(
