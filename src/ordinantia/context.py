@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from ordinantia.compose import compose_drafts
-from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256, rigor_json
 from ordinantia.obligations import follow_up
 from ordinantia.records import (
@@ -37,6 +36,7 @@ from ordinantia.records import Record as Record
 from ordinantia.records import read_record as read_record
 from ordinantia.schema_validation import WorkItemSchema, validate_instance
 from ordinantia.validator import (
+    checked_condition,
     dependency_graph,
     explain_priority,
     requires_severity,
@@ -135,57 +135,12 @@ def _draft_gaps(item: Record, schema: WorkItemSchema) -> list[str]:
     return gaps
 
 
-def _affirmative(expr: ConditionExpression) -> bool:
-    """Require positive evidence for protected facts without changing DSL semantics."""
-    protected = any(
-        ref.startswith(("record.sealed.", "record.owner-decision."))
-        or re.fullmatch(r"review\..+\.verdict", ref)
-        for ref in expr.references
-    )
-    if not protected:
-        return True
-    if expr.operator == "all":
-        return all(_affirmative(child) for child in expr.children)
-    if expr.operator != "eq":
-        return False
-    if expr.reference.startswith("review."):
-        return expr.value == "LAND"
-    return expr.value is True
-
-
-def _matches_binding(expr: ConditionExpression, key: str, expected: str) -> bool:
-    """Reject alternative branches and conflicting values for a named binding."""
-    if expr.operator == "all":
-        return all(_matches_binding(child, key, expected) for child in expr.children)
-    if expr.reference == key:
-        return expr.operator == "eq" and expr.value == expected
-    return key not in expr.references
-
-
-def _matches_scope(expr: ConditionExpression, spec: object) -> bool:
-    """Check declared scope consistency without opening a draft-supplied record path."""
-    key = "binding.scope_sha256"
-    if not isinstance(spec, dict) or "scope_sha256" not in spec:
-        return key not in expr.references
-    digest = spec["scope_sha256"]
-    return (
-        isinstance(digest, str)
-        and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
-        and key in expr.references
-        and _matches_binding(expr, key, digest)
-    )
-
-
 def _valid_gate_condition(gate: Record, item: Record, closed: bool) -> bool:
     try:
-        expr = ConditionExpression.from_dict(gate["condition"])
         intake = item.get("intake")
-        if closed or (isinstance(intake, dict) and intake.get("source") == "migration"):
-            if not _matches_binding(expr, "binding.item", str(item["id"])):
-                return False
-            if not _matches_scope(expr, gate.get("spec")):
-                return False
-        return _affirmative(expr)
+        bound = closed or (isinstance(intake, dict) and intake.get("source") == "migration")
+        checked_condition(gate, str(item["id"]) if bound else None)
+        return True
     except ValueError:
         return False
 

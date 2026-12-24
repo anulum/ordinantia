@@ -81,7 +81,11 @@ def require_json_scalar(value: object, field: str) -> JsonScalar:
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, (int, float)):
-        if not math.isfinite(value):
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
             raise ValueError(f"{field} must be finite")
         return value
     raise ValueError(f"{field} must be a JSON scalar")

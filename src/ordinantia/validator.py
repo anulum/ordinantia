@@ -320,6 +320,85 @@ def requires_severity(kind: str) -> bool:
     return kind not in ("container", "review")
 
 
+def _affirmative(expr: ConditionExpression) -> bool:
+    """Require positive evidence for protected facts without changing DSL semantics."""
+    protected = any(
+        ref.startswith(("record.sealed.", "record.owner-decision."))
+        or re.fullmatch(r"review\..+\.verdict", ref)
+        for ref in expr.references
+    )
+    if not protected:
+        return True
+    if expr.operator == "all":
+        return all(_affirmative(child) for child in expr.children)
+    if expr.operator != "eq":
+        return False
+    if expr.reference.startswith("review."):
+        return expr.value == "LAND"
+    return expr.value is True
+
+
+def _matches_binding(expr: ConditionExpression, key: str, expected: str) -> bool:
+    """Reject alternative branches and conflicting values for a named binding."""
+    if expr.operator == "all":
+        return all(_matches_binding(child, key, expected) for child in expr.children)
+    if expr.reference == key:
+        return expr.operator == "eq" and expr.value == expected
+    return key not in expr.references
+
+
+def _matches_scope(expr: ConditionExpression, spec: object) -> bool:
+    """Check declared scope consistency without opening a draft-supplied record path."""
+    key = "binding.scope_sha256"
+    if not isinstance(spec, dict) or "scope_sha256" not in spec:
+        return key not in expr.references
+    digest = spec["scope_sha256"]
+    return (
+        isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest) is not None
+        and key in expr.references
+        and _matches_binding(expr, key, digest)
+    )
+
+
+def checked_condition(gate: dict[str, object], item_id: str | None) -> ConditionExpression:
+    """Check protected facts and, for a closed definition, its item and evidence scope."""
+    expr = ConditionExpression.from_dict(gate.get("condition"))
+    if item_id is not None:
+        if not _matches_binding(expr, "binding.item", item_id):
+            raise ValueError("invalid condition item binding")
+        if not _matches_scope(expr, gate.get("spec")):
+            raise ValueError("invalid condition scope binding")
+    if not _affirmative(expr):
+        raise ValueError("protected evidence must be affirmative")
+    return expr
+
+
+def _check_conditions(
+    gates: object,
+    context: object,
+    item_id: str,
+    done: bool,
+    out: list[ValidationFinding],
+) -> None:
+    """Keep legacy gates without expressions, but never skip an explicit condition."""
+    if not isinstance(gates, list):
+        out.append(ValidationFinding("VAL-03", item_id, "acceptance must be an array"))
+        return
+    for gate in gates:
+        if not isinstance(gate, dict):
+            out.append(ValidationFinding("VAL-03", item_id, "invalid acceptance gate"))
+            continue
+        if "condition" not in gate and gate.get("kind") != "condition":
+            continue
+        try:
+            expr = checked_condition(gate, item_id if done else None)
+            if done and not _gate_passed(expr, context, item_id):
+                out.append(ValidationFinding("VAL-03", item_id, "acceptance condition false"))
+        except ValueError as exc:
+            out.append(ValidationFinding("VAL-03", item_id, f"fail-closed condition: {exc}"))
+
+
 def _observed_leaf(expr: ConditionExpression, context: dict[str, object]) -> bool | None:
     """Missing evidence is unknown. A supplied null is a known value."""
     cursor: object = context
@@ -330,11 +409,8 @@ def _observed_leaf(expr: ConditionExpression, context: dict[str, object]) -> boo
             return None
         cursor = cursor[part]
     values = cursor if isinstance(cursor, (list, tuple)) else (cursor,)
-    try:
-        for value in values:
-            require_json_scalar(value, "condition observation")
-    except OverflowError:
-        raise ValueError("condition observation must be finite") from None
+    for value in values:
+        require_json_scalar(value, "condition observation")
     return expr.evaluate(context)
 
 
@@ -390,24 +466,15 @@ def _check_item_rules(
     kind = str(item.get("kind", "task"))
     state = str(item.get("state", "draft"))
     claimable = bool(item.get("claimable", False))
-    gates = cast(list[dict[str, object]], item.get("acceptance", []))
+    gates = item.get("acceptance", [])
 
     # VAL-03: Claimable items have >=1 executable gate; containers not claimable
     if kind == "container" and claimable:
         out.append(ValidationFinding("VAL-03", item_id, "container item must not be claimable"))
-    if claimable and not gates:
+    if claimable and gates == []:
         out.append(ValidationFinding("VAL-03", item_id, "claimable item lacks acceptance gate"))
     # Evaluate any attached RIGOR v1.1 condition fail-closed
-    gate_ctx = item.get("gate_context", {})
-    for gate in gates:
-        raw_cond = gate.get("condition")
-        if raw_cond is not None:
-            try:
-                expr = ConditionExpression.from_dict(raw_cond)
-                if state == "done" and not _gate_passed(expr, gate_ctx, item_id):
-                    out.append(ValidationFinding("VAL-03", item_id, "acceptance condition false"))
-            except ValueError as exc:
-                out.append(ValidationFinding("VAL-03", item_id, f"fail-closed condition: {exc}"))
+    _check_conditions(gates, item.get("gate_context", {}), item_id, state == "done", out)
 
     # VAL-04 & VAL-16: All-segment cross-vendor & cross-seat separation
     segments = cast(list[dict[str, object]], item.get("segments", []))
