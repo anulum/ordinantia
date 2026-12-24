@@ -29,6 +29,7 @@ from ordinantia import (
     service_store,
     work_graph,
 )
+from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.plan_admission import PlanPolicy
 from ordinantia.service import BuildPermit, ExecutionService, ResourceBudget
@@ -61,6 +62,17 @@ def issue(pilot: Pilot, gate: Signer, cs: Record) -> bytes:
     return canonicalise_jcs(
         signed_plan(gate, canonicalise_jcs(plan_statement(pilot, gate, cs)).encode())
     ).encode()
+
+
+def invalid_criteria() -> Iterator[list[Record]]:
+    """Construct schema-valid gates that cannot pass closed plan review."""
+    wrong = ConditionExpression.build("eq", reference="binding.item", value="ABC-1")
+    scope = ConditionExpression.build("eq", reference="binding.scope_sha256", value="a" * 64)
+    gate: Record = {"gate_id": "proof", "kind": "condition"}
+    yield [{**gate, "condition": wrong.to_dict()}]
+    yield [{**gate, "condition": scope.to_dict(), "spec": {"scope_sha256": "b" * 64}}]
+    yield [{"gate_id": "proof", "kind": "command"}]
+    yield [{"gate_id": "proof", "kind": "command", "spec": {"criterion": "checked"}}] * 2
 
 
 def exercise(
@@ -269,6 +281,39 @@ def exercise(
             )
             with db:
                 db.execute("UPDATE uwg_items SET definition_sha256=?", ("b" * 64,))
+            original = source
+            for index, gates in enumerate(invalid_criteria()):
+                altered_rows = dict(rows)
+                altered_rows["ABC-2"] = definition(
+                    "ABC-2",
+                    legacy_ids=[],
+                    participants=[],
+                    shards=[],
+                    effective_profile_lock_sha256=policy.profile_sha256,
+                    acceptance=gates,
+                )
+                source = snapshot(path / f"invalid-{index}.git", altered_rows)
+                active = approve(
+                    patches=[
+                        dict(op="replace", path="/items/" + key, value=row)
+                        for key, row in altered_rows.items()
+                    ]
+                )
+                with pytest.raises(PermissionError, match="invalid publication graph"):
+                    live.dispatch(
+                        frame(
+                            "publish_changeset",
+                            f"gate-{index}",
+                            {"changeset_sha256": active.approved_sha256},
+                        )
+                    )
+                assert db.execute(
+                    "SELECT count(*) FROM uwg_items WHERE state='draft'"
+                ).fetchone() == (2,)
+                assert not db.execute("SELECT * FROM uwg_publications").fetchall()
+                assert len(list(journal.verified_digests(db))) == 1
+            source = original
+            active = approved
             now += timedelta(seconds=65)
             with pytest.raises(PermissionError, match="window"):
                 live.dispatch(request)

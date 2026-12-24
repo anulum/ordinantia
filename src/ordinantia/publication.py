@@ -24,10 +24,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
 
+from .context import draft_findings
 from .crypto import parse_utc_timestamp
 from .jcs import jcs_sha256
 from .journal import Document, Outcome, Request
 from .plan_admission import PlanPolicy, verify_plan_window
+from .schema_validation import WorkItemSchema
 from .seats import SeatBinding
 from .validator import validate_work_bundle
 from .work_graph import Snapshot
@@ -111,6 +113,10 @@ def _replacements(req: Request, plan: Publication) -> dict[str, str]:
         or changes.keys() != cast(Document, plan.changeset["base_definitions"]).keys()
     ):
         raise PermissionError("publication inventory mismatch")
+    # Graph rows carry no execution state. Check the definitions before
+    # making a replacement ready, without demanding completion evidence.
+    if draft_findings([graph[key] for key in changes], WorkItemSchema(), closed=True):
+        raise PermissionError("invalid publication graph")
     return changes
 
 
