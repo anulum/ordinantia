@@ -253,6 +253,13 @@ The offline CLI cannot resolve trusted pins from imported content.
 Save native work items with `claimable` set to false. Use a fresh private
 output file for each revision. Keep the SHA-256 from the write receipt.
 
+Set `permanence` to `reversible` only when the action can be undone. For
+an irreversible action, use `irreversible_public` if it publishes material
+and `irreversible_nonpublic` otherwise. This field grants no permission.
+Older clients reject the third value. Check both clients against the
+approved schema before sharing a plan. Preserve the actual classification
+if a reader needs an upgrade.
+
 ```sh
 ordinantia plan-write --file draft.json --expect-sha256 "$draft_sha" --output v1.json
 ordinantia plan-read --file v1.json --expect-sha256 "$sha"

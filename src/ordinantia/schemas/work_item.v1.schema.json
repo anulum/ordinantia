@@ -318,7 +318,8 @@
     "permanence": {
       "enum": [
         "reversible",
-        "irreversible_public"
+        "irreversible_public",
+        "irreversible_nonpublic"
       ]
     },
     "repositories": {
