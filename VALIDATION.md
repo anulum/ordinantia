@@ -60,11 +60,12 @@ expressions with a direct Boolean calculation after serialisation.
 ## Checking the TLA+ specification
 
 Run `make tlc` on Linux with GNU Make, coreutils, curl and Java 21.
-The target downloads [TLA+ tools 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-over HTTPS by asset ID `888255022` (build `7c00e6c`). The version label has
-been reused for different builds. For an offline check, set `TLA2TOOLS_JAR`
-to a local copy of that exact asset. If the asset disappears, retain the pin
-until a replacement has been reviewed and checked against the bounded model.
+The target downloads [TLA+ tools 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+over HTTPS. Its files have not changed since August 2024. The label 1.8.0
+is no fixed version: its project deletes and replaces the files of that release
+with every change of its main branch, so a pinned file of it disappears. Both
+versions find the same states. For an offline check, set `TLA2TOOLS_JAR` to a
+local copy of the 1.7.4 file.
 The target verifies the SHA-256 of the JAR and the configuration before
 starting Java. It copies the configuration byte for byte to a temporary
 file named `UWGExecution.cfg`, the extension TLC expects.

@@ -9,11 +9,15 @@
 
 import io
 import json
+import re
+from pathlib import Path
 
 from inline_snapshot import Is, snapshot
 
 from ordinantia import __version__
 from ordinantia.cli import main
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_offline_model_report() -> None:
@@ -36,3 +40,15 @@ def test_offline_model_report() -> None:
             "violated_invariant": None,
         }
     )
+
+
+def test_the_checker_comes_from_a_release_that_keeps_its_files() -> None:
+    """The project of TLA+ replaces the files of its release 1.8.0 with every change."""
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+    (address,) = re.findall(r"https://\S*tlaplus\S*?(?=;)", makefile)
+    release = re.fullmatch(
+        r"https://github\.com/tlaplus/tlaplus/releases/download/v([0-9.]+)/tla2tools\.jar", address
+    )
+    assert release is not None and release[1] != "1.8.0"
+    guide = (REPO_ROOT / "VALIDATION.md").read_text(encoding="utf-8")
+    assert f"[TLA+ tools {release[1]}]" in guide
