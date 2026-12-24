@@ -303,6 +303,15 @@ submitting its contents as another revision. This requires hard links and
 trusted writers who never change or remove numbered files. Separate copies
 of the directory do not coordinate with each other.
 
+A history custodian can pause all writers, verify every revision and
+protect a schema marker named `work-schema.json` in the directory. Its exact
+contents are `{"work_schema_sha256":"<digest>"}` followed by one LF, with
+the independently approved lowercase SHA-256 in place of `<digest>`.
+Both `plan-head` and `plan-advance` check the marker when present. On
+mismatch, stop and consult the custodian. Never delete it to retry.
+Unmarked histories work as before. Keep independent receipts
+and restrict write access. Individual file reads do not check the marker.
+
 The optional `brief_missing_severity` list in write and read receipts gives
 one-based positions in the plan. A draft can be stored before its severity
 is known. A brief checks the whole input bundle, so a single missing required

@@ -126,6 +126,41 @@ def test_competing_revisions(tmp_path: Path) -> None:
     assert (folder / restored["file"]).read_bytes() == original.read_bytes()
 
 
+def test_history_schema_marker(tmp_path: Path) -> None:
+    """Refuse incompatible writers even if the latest plan fits both schemas."""
+    folder = tmp_path / "history"
+    folder.mkdir()
+    first = _draft(tmp_path / "original", "First")
+    second = _draft(tmp_path / "next", "Next")
+    marker = folder / "work-schema.json"
+    expected = ('{"work_schema_sha256":"' + WorkItemSchema().sha256 + '"}\n').encode()
+    marker.write_bytes(expected)
+    assert _call(folder, "plan-head")[1]["base"] == "empty"
+    code, start = _advance(folder, first, "empty")
+    assert code == 0
+    for invalid in (
+        b"",
+        b"{}",
+        expected + b" ",
+        expected.replace(b"sha256", b"other"),
+        b'{"work_schema_sha256":"' + b"0" * 64 + b'"}\n',
+    ):
+        marker.write_bytes(invalid)
+        assert _call(folder, "plan-head")[0] == 4
+        assert _advance(folder, second, start["base"])[0] == 4
+        assert not (folder / "revision-00000002.json").exists()
+    marker.unlink()
+    other = tmp_path / "other"
+    other.write_bytes(expected)
+    marker.symlink_to(other)
+    assert _advance(folder, second, start["base"])[0] == 4
+    marker.unlink()
+    marker.write_bytes(expected)
+    assert _advance(folder, second, start["base"])[0] == 0
+    assert _advance(folder, first, start["base"])[0] == 2
+    assert marker.read_bytes() == expected
+
+
 def test_invalid_sequence(tmp_path: Path) -> None:
     """Reject gaps, unsequenced data, links, changed candidates and corrupt heads."""
     folder = tmp_path / "plan"

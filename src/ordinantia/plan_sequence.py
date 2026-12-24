@@ -26,6 +26,26 @@ def _slot(directory: Path, number: int) -> Path:
     return directory / f"revision-{number:08d}.json"
 
 
+def _revision_number(entry: Path) -> int | None:
+    """Validate one history entry and return its number only for a revision."""
+    if entry.name == "work-schema.json":
+        # Older readers refuse this unnumbered JSON file before they can append.
+        marker = rigor_json({"work_schema_sha256": WorkItemSchema().sha256})
+        if bounded_bytes(entry) != (marker + "\n").encode("utf-8"):
+            raise ValueError("incompatible history schema")
+        return None
+    if not entry.name.startswith("revision-"):
+        if entry.suffix == ".json":
+            raise ValueError("unsequenced plan")
+        return None
+    number = int(entry.stem[9:])
+    if number < 1 or entry != _slot(entry.parent, number):
+        raise ValueError("invalid revision name")
+    if entry.is_symlink() or not entry.is_file():
+        raise ValueError("regular file required")
+    return number
+
+
 def plan_head(directory: Path) -> Record:
     """Inspect a contiguous sequence without echoing any task data."""
     if directory.is_symlink() or not directory.is_dir():
@@ -33,15 +53,9 @@ def plan_head(directory: Path) -> Record:
     count = 0
     highest = 0
     for entry in directory.iterdir():
-        if not entry.name.startswith("revision-"):
-            if entry.suffix == ".json":
-                raise ValueError("unsequenced plan")
+        number = _revision_number(entry)
+        if number is None:
             continue
-        number = int(entry.stem[9:])
-        if number < 1 or entry != _slot(directory, number):
-            raise ValueError("invalid revision name")
-        if entry.is_symlink() or not entry.is_file():
-            raise ValueError("regular file required")
         count += 1
         highest = max(number, highest)
     if count != highest:
