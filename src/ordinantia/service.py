@@ -16,6 +16,7 @@ listener, trust roots, permissions or installation are provided here.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import sqlite3
@@ -148,6 +149,8 @@ class ReviewPermit:
     non_openai_verified: bool = False
 
     blind_review: bool = False
+    # Current item epoch and signed review record digest, selected by the host.
+    after_interface: tuple[int, str] | None = None
 
     def check(self, req: Request, vendor: str) -> None:
         """Require exact candidate selection and review capacity."""
@@ -702,16 +705,44 @@ class ExecutionService(WorkService):
             expected_epochs = (epoch + 2,)
             if seat == req.caller or _vendor(actor) == _vendor(vendor):
                 raise PermissionError("reviewer not independent")
+        expected = "submitted"
+        if permit.after_interface is not None:
+            epoch_pin, digest = permit.after_interface
+            interface = db.execute(
+                "SELECT v.record_jcs FROM uwg_verifications v "
+                "JOIN uwg_review_grants r USING(item_id,grant_epoch) "
+                "JOIN uwg_items i USING(item_id) "
+                "WHERE i.item_id=? AND i.current_epoch=? AND v.grant_epoch=i.current_epoch-1 "
+                "AND v.disposition='verified_interface' AND v.review_record_sha256=? "
+                "AND r.definition_sha256=i.definition_sha256 AND r.candidate_bundle_sha256=? "
+                "AND r.blind<=?",
+                (
+                    req.subject,
+                    epoch_pin,
+                    digest,
+                    permit.candidate_bundle_sha256,
+                    permit.blind_review,
+                ),
+            ).fetchone()
+            if interface is None or hashlib.sha256(interface[0].encode()).hexdigest() != digest:
+                raise PermissionError("candidate not reviewable")
+            expected = "verified"
         changed = db.execute(
             "UPDATE uwg_items SET state='review_claimed' WHERE item_id=? AND namespace=? "
-            "AND state='submitted' AND definition_sha256=? "
+            "AND state=? AND definition_sha256=? "
             "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=uwg_items.item_id) "
             "AND EXISTS (SELECT 1 FROM uwg_submissions s JOIN uwg_build_history h "
             "USING(item_id,grant_epoch) WHERE s.item_id=uwg_items.item_id "
             "AND h.definition_sha256=uwg_items.definition_sha256 AND s.candidate_bundle_sha256=? "
             "AND s.grant_epoch=(SELECT MAX(grant_epoch) FROM uwg_build_history "
             "WHERE item_id=uwg_items.item_id))",
-            (req.subject, req.namespace, permit.definition_sha256, permit.candidate_bundle_sha256),
+            (
+                req.subject,
+                req.namespace,
+                expected,
+                permit.definition_sha256,
+                permit.candidate_bundle_sha256,
+            ),
         )
         if changed.rowcount != 1:
             raise PermissionError("candidate not reviewable")

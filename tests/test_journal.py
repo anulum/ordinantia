@@ -1810,7 +1810,8 @@ def test_registration_subject_replay(tmp_path: Path) -> None:
         assert not valid_event({**event, "subject": "seat:garbage"})
 
 
-def test_shared_work_service(tmp_path: Path) -> None:
+@pytest.mark.parametrize("interface_first", [False, True])
+def test_shared_work_service(tmp_path: Path, interface_first: bool) -> None:
     """One writer checks the live caller, item and policy even on receipt replay."""
     import asyncio
     from functools import partial
@@ -2642,23 +2643,69 @@ def test_shared_work_service(tmp_path: Path) -> None:
             )
             with pytest.raises(PermissionError, match="inactive blind"):
                 resumed.dispatch(blinded("blind_commit", epoch=9, blind_commit_sha256=digest))
-            clock += timedelta(seconds=1)
-            assert resumed.expire_due() == 1
-            assert db.execute(
-                "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
-                "WHERE item_id='ABC-1'"
-            ).fetchone() == ("submitted", 10, 0)
-            approval = replace(approved, expires=clock + timedelta(seconds=60), blind_review=True)
-            with pytest.raises(PermissionError, match="not reviewable"):
-                resumed.dispatch(review(reviewer, "next"))
-            assert resumed.cleanup_queue() == [Cleanup("ABC", "ABC-1", 9, "reviewer")]
-            resumed.confirm_cleanup(resumed.cleanup_queue()[0], remaining_bytes=0)
+            # One verification replaces expiry and cleanup in the interface path.
+            fewer_events = int(interface_first)
+            if interface_first:
+                registration = db.execute(
+                    "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id='reviewer'"
+                ).fetchone()[0]
+                preliminary = dict(report, disposition="verified_interface")
+                interface_digest = jcs_sha256(preliminary)
+                interface_params: dict[str, object] = dict(
+                    epoch=9, review_record_sha256=interface_digest
+                )
+                request = Request(
+                    "reviewer", "interface", "ABC", "ABC-1", "work.verify", interface_params
+                )
+                signed = sign_hybrid_dsse(
+                    verification.DOMAIN,
+                    verification.statement(request, registration),
+                    bundle,
+                    ed,
+                    pq,
+                )
+                authorization = verification.ReviewEvidence(
+                    preliminary, signed, bundle, "verified_interface"
+                )
+                first = dict(
+                    reviewer,
+                    method="verify",
+                    body=dict(item, key="interface", params=interface_params),
+                )
+                result = resumed.dispatch(first)
+                assert json.loads(result.response_jcs)["epoch"] == 10
+                assert resumed.dispatch(first).replayed
+                authorization = None
+                approval = replace(approved, blind_review=True)
+                with pytest.raises(PermissionError, match="not reviewable"):
+                    resumed.dispatch(review(reviewer, "next"))
+                for wrong in ((9, interface_digest), (10, "f" * 64)):
+                    approval = replace(approved, blind_review=True, after_interface=wrong)
+                    with pytest.raises(PermissionError, match="not reviewable"):
+                        resumed.dispatch(review(reviewer, "next"))
+                approval = replace(
+                    approved, blind_review=True, after_interface=(10, interface_digest)
+                )
+            else:
+                clock += timedelta(seconds=1)
+                assert resumed.expire_due() == 1
+                assert db.execute(
+                    "SELECT state,current_epoch,unclean_attempt_count FROM uwg_items "
+                    "WHERE item_id='ABC-1'"
+                ).fetchone() == ("submitted", 10, 0)
+                approval = replace(
+                    approved, expires=clock + timedelta(seconds=60), blind_review=True
+                )
+                with pytest.raises(PermissionError, match="not reviewable"):
+                    resumed.dispatch(review(reviewer, "next"))
+                assert resumed.cleanup_queue() == [Cleanup("ABC", "ABC-1", 9, "reviewer")]
+                resumed.confirm_cleanup(resumed.cleanup_queue()[0], remaining_bytes=0)
             assert not resumed.dispatch(review(reviewer, "next")).replayed
             assert db.execute(
                 "SELECT lease_kind,seat_id,capability,fencing_epoch FROM uwg_leases "
                 "WHERE item_id='ABC-1'"
             ).fetchone() == ("review", "reviewer", "review", 11)
-            assert len(list(journal.verified_digests(db))) == 23
+            assert len(list(journal.verified_digests(db))) == 23 - fewer_events
             seal = blinded("blind_commit", epoch=11, blind_commit_sha256=digest)
             opening = blinded("blind_reveal", epoch=11, result_sha256=result_digest, nonce=nonce)
             with pytest.raises(ValueError, match="blind review fields"):
@@ -2699,7 +2746,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE ?", ("%" + nonce + "%",)
             ).fetchone()
-            assert len(list(journal.verified_digests(db))) == 25
+            assert len(list(journal.verified_digests(db))) == 25 - fewer_events
             verify_frame = verification_frame(11, result_digest)
             with pytest.raises(ValueError, match="verification fields"):
                 resumed.dispatch(verification_frame(11, "bad"))
@@ -2736,12 +2783,23 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert json.loads(verified.response_jcs)["epoch"] == 12
             assert resumed.dispatch(verify_frame).replayed
             assert db.execute(
-                "SELECT state,disposition FROM uwg_items JOIN uwg_verifications USING(item_id)"
-            ).fetchall() == [("verified", "verified_exact")]
+                "SELECT state,disposition FROM uwg_items JOIN uwg_verifications USING(item_id) "
+                "ORDER BY grant_epoch"
+            ).fetchall() == ([("verified", "verified_interface")] if interface_first else []) + [
+                ("verified", "verified_exact")
+            ]
+            approval = replace(
+                approved,
+                expires=clock + timedelta(seconds=60),
+                blind_review=True,
+                after_interface=(12, result_digest),
+            )
+            with pytest.raises(PermissionError, match="not reviewable"):
+                resumed.dispatch(review(reviewer, "after-final"))
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private-review%'"
             ).fetchone()
-            assert len(list(journal.verified_digests(db))) == 26
+            assert len(list(journal.verified_digests(db))) == 26 - fewer_events
             lander = join("lander", "operator")
             resumed.dispatch(lander)
             import subprocess
@@ -2864,7 +2922,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute(
                 "SELECT capability,seat_id FROM uwg_leases WHERE item_id='ABC-1'"
             ).fetchone() == ("land", "lander")
-            assert len(list(journal.verified_digests(db))) == 31
+            assert len(list(journal.verified_digests(db))) == 31 - fewer_events
 
             land = dict(lander, method="land", body=dict(item, key="land", params={"epoch": 15}))
             with pytest.raises(ValueError, match="only a landing"):
@@ -2966,7 +3024,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute(
                 "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
             ).fetchone() == ("landed", 16)
-            assert len(list(journal.verified_digests(db))) == 32
+            assert len(list(journal.verified_digests(db))) == 32 - fewer_events
             signed_digest = jcs_sha256(receipt)
 
             def closing_frame(sha: str, **extra: object) -> dict[str, object]:
@@ -3097,7 +3155,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
                 "landed",
             )
-            assert len(list(journal.verified_digests(db))) == 32
+            assert len(list(journal.verified_digests(db))) == 32 - fewer_events
 
         from concurrent.futures import ThreadPoolExecutor
 
@@ -3138,7 +3196,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             store.install(trusted, [])
             with pytest.raises(PermissionError, match="authority"):
                 guarded.dispatch(done)
-            assert len(list(journal.verified_digests(db))) == 32
+            assert len(list(journal.verified_digests(db))) == 32 - fewer_events
             store.install(trusted, [entry])
             with pytest.raises(PermissionError, match="unapproved"):
                 store.install(trusted, [(entry[0], replace(approved_closure, definitions={}))])
@@ -3165,7 +3223,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
                     assert db.execute(
                         "SELECT state FROM uwg_items WHERE item_id='ABC-1'"
                     ).fetchone() == ("landed",)
-                    assert len(list(journal.verified_digests(db))) == 32
+                    assert len(list(journal.verified_digests(db))) == 32 - fewer_events
                     completed = guarded.dispatch(done)
                 finally:
                     db.set_trace_callback(None)
@@ -3176,7 +3234,7 @@ def test_shared_work_service(tmp_path: Path) -> None:
             assert db.execute("SELECT state FROM uwg_items WHERE item_id='ABC-1'").fetchone() == (
                 "done",
             )
-            assert len(list(journal.verified_digests(db))) == 33
+            assert len(list(journal.verified_digests(db))) == 33 - fewer_events
             assert not db.execute(
                 "SELECT 1 FROM uwg_events WHERE payload_jcs LIKE '%private resume text%'"
             ).fetchone()

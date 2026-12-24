@@ -596,6 +596,25 @@ This is a pre-K2 host API for controlled integration runs. It does not
 provision an empty journal, obtain production credentials, start a daemon
 or authorise migration.
 
+### Request final review after an interface decision
+
+A verified interface can unblock implementation while the producer
+still needs final review. For the same retained submission the host can
+issue a new ReviewPermit with `after_interface=(current_epoch, digest)`.
+Use the item epoch immediately after verification and the approved
+interface review record SHA-256. Keep these inputs in host policy.
+Send an ordinary `claim_review` with a fresh request key. No worker
+parameter can select or supersede an earlier decision.
+
+The claim checks the current interface verification, definition and
+candidate in the writer transaction. A blind review requires another
+blind review. Independence from every builder and the normal resource,
+seat and cleanup checks still apply. The service retains both decisions.
+Only a fresh final review can support landing. If the candidate bytes
+change, this path is unavailable. A new submission requires separate
+authorization. If the new review expires, use the normal cleanup and
+submitted review path with the host's required review policy.
+
 ### Withdraw a seat or permission during a write
 
 The trusted host supplies a current seat resolver and a repeatable,
