@@ -110,12 +110,13 @@ def board_summary(
             SELECT i.item_id,i.state,i.definition_sha256,
                    EXISTS (SELECT 1 FROM uwg_leases l WHERE l.item_id=i.item_id
                            AND l.lease_kind='exec')
+                   OR EXISTS (SELECT 1 FROM uwg_cleanup c WHERE c.item_id=i.item_id)
             FROM head LEFT JOIN uwg_items i ON i.namespace=?
             WHERE head.uwgseq=? AND head.event_sha256=?""",
             (namespace, mark.uwgseq, mark.event_sha256),
         )
         seen = False
-        for uid, state, digest, leased in rows:
+        for uid, state, digest, blocked in rows:
             seen = True
             if uid is None:
                 continue
@@ -124,7 +125,7 @@ def board_summary(
                 continue
             counts["ready"] += 1
             rank = eligible.get(uid)
-            if leased or rank is None:
+            if blocked or rank is None:
                 continue
             if (
                 not re.fullmatch(rf"{namespace}-[1-9][0-9]{{0,63}}", uid)

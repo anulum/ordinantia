@@ -3264,6 +3264,22 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
                 assert len(list(journal.verified_digests(db))) == 2
         with closing(sqlite3.connect(path)) as db, host(db).running() as restarted:
             assert restarted.cleanup_queue() == jobs
+            from ordinantia.board import Rank, board_summary
+
+            def check_board(expected: set[str]) -> None:
+                mark = Watermark(
+                    *db.execute(
+                        "SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1"
+                    ).fetchone()
+                )
+                ranks = {job.item: Rank(mark, "a" * 64, "P0", 1.0) for job in jobs}
+                summary = board_summary(db, "ABC", mark, ranks)
+                assert summary["counts"] == {"total": 2, "ready": 2, "claimable": len(expected)}
+                assert {
+                    row["id"] for row in cast(list[dict[str, str]], summary["records"])
+                } == expected
+
+            check_board(set())
             with pytest.raises(sqlite3.IntegrityError, match="cleanup pending"):
                 assign(db, "ABC-1", "claimed")
             first, second = jobs
@@ -3280,6 +3296,7 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
             free = 0
             assert not restarted.confirm_cleanup(first, remaining_bytes=0).replayed
             free = 100
+            check_board({"ABC-1"})
             assert assign(db, "ABC-1", "claimed") == 3
             assert restarted.confirm_cleanup(first, remaining_bytes=0).replayed
             with pytest.raises(PermissionError, match="no longer overdue"), leases.transaction(db):
@@ -3288,6 +3305,7 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
             assert restarted.expire_due() == 1
             assert restarted.confirm_cleanup(first, remaining_bytes=0).replayed
             assert restarted.cleanup_queue() == [replace(first, epoch=3), second]
+            check_board(set())
             assert db.execute(
                 "SELECT unclean_attempt_count FROM uwg_items WHERE item_id='ABC-1'"
             ).fetchone() == (2,)
