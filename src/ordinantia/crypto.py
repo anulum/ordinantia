@@ -53,7 +53,9 @@ CUSTODY_SCOPE_NOTICE: Final[str] = (
     "procedural through signed review records and native transcripts."
 )
 
-_OPERATIONAL_ROLES: Final[frozenset[str]] = frozenset(
+# These sign their own statement about one governed change and take no part in a review.
+_GOVERNED_CHANGE_ROLES: Final[frozenset[str]] = frozenset({"approver", "observer", "custodian"})
+_OPERATIONAL_ROLES: Final[frozenset[str]] = _GOVERNED_CHANGE_ROLES | frozenset(
     {
         "root",
         "group_intermediate",
@@ -79,6 +81,9 @@ ROLE_REQUIRED_PQC_ALG: Final[dict[str, str]] = {
     "uwg_service": "ml-dsa-65",
     "uwg_witness": "ml-dsa-65",
     "revocation_delegate": "ml-dsa-65",
+    "approver": "ml-dsa-65",
+    "observer": "ml-dsa-65",
+    "custodian": "ml-dsa-65",
 }
 RAW_PUBKEY_LENGTHS: Final[dict[str, int]] = {
     "ed25519": 32,
@@ -609,6 +614,8 @@ def verify_distinct_author_reviewer_stems(author_stem: str, reviewer_stem: str) 
         if match is None or match.group(1) not in VALID_ROLES:
             raise CryptoVerificationError(f"invalid logical key stem for {label}: {value!r}")
         _require_operational_roles(match.group(1))
+        if match.group(1) in _GOVERNED_CHANGE_ROLES:
+            raise CryptoVerificationError(f"{label}: a key of this role takes no part in a review")
         _parse_epoch(match.group(2))
     if author_stem == reviewer_stem:
         raise CryptoVerificationError("author_stem and reviewer_stem must be distinct")

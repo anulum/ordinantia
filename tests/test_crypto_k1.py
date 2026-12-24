@@ -1201,6 +1201,49 @@ def test_public_bundle_profile(request: pytest.FixtureRequest) -> None:
             verify_distinct_author_reviewer_stems(service.stem, stem)
 
 
+@pytest.mark.parametrize("role", ["approver", "observer", "custodian"])
+def test_a_role_of_a_governed_change_signs_for_itself_alone(role: str) -> None:
+    """Its certificate and its signature hold, and it stands in for no other role."""
+    scope = "AGENTIC-COORDINATION-ASSURANCE-AND-CONTINUITY-SYSTEMS/seat-01"
+    root, signer, reviewer = (_make_identity(name) for name in ("root", role, "reviewer"))
+    trust: dict[str, object] = {
+        "schema_version": "root_trust.v1",
+        "root_stem": root.stem,
+        "root_key_bundle": root.bundle,
+        "not_before_utc": "2026-12-08T00:00:00Z",
+        "not_after_utc": "2028-12-08T00:00:00Z",
+        "cutover_merkle_seq": 0,
+    }
+    certificate = {
+        "schema_version": "delegation_certificate.v1",
+        "issuer_stem": root.stem,
+        "subject_stem": signer.stem,
+        "subject_key_bundle": signer.bundle,
+        "allowed_roles": [role],
+        "delegation_scope": scope,
+        "epoch": 1,
+        "not_before_utc": "2026-12-08T00:00:00Z",
+        "not_after_utc": "2027-01-08T00:00:00Z",
+    }
+    chain = (_signed_json(root, DELEGATION_PAYLOAD_TYPE, certificate),)
+    moment = AnchoredTime("2026-12-08T12:00:00Z", "rfc9162_sth_inclusion", ANCHOR_HEX)
+
+    def leaf(expected: str) -> dict[str, object]:
+        return verify_delegation_chain(
+            trust, chain, leaf_role=expected, target_scope=scope, anchored_time=moment
+        )
+
+    envelope = _signed_json(signer, "application/json", {"verdict": "approved"})
+    assert verify_hybrid_dsse(envelope, leaf(role), expected_role=role).stem == signer.stem
+    with pytest.raises(CryptoVerificationError, match="leaf role mismatch"):
+        leaf("reviewer")
+    with pytest.raises(CryptoVerificationError, match="key role mismatch"):
+        verify_hybrid_dsse(envelope, signer.bundle, expected_role="reviewer")
+    for pair in ((signer.stem, reviewer.stem), (reviewer.stem, signer.stem)):
+        with pytest.raises(CryptoVerificationError, match="takes no part in a review"):
+            verify_distinct_author_reviewer_stems(*pair)
+
+
 def test_witness_bundle_has_no_signing_authority() -> None:
     """Recognise both witness identifiers without enabling signatures or review."""
     witness = _make_identity("uwg_witness")

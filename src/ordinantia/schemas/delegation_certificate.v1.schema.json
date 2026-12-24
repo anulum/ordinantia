@@ -14,7 +14,10 @@
           "hub_sequencer",
           "uwg_service",
           "uwg_witness",
-          "revocation_delegate"
+          "revocation_delegate",
+          "approver",
+          "observer",
+          "custodian"
         ]
       },
       "minItems": 1,

@@ -982,6 +982,15 @@ lengths before verification. Quarantine a mismatched bundle for issuer
 review. Reordering the array or removing a component would change its
 identity. Never silently rewrite an enrolled bundle.
 
+### Roles of one governed change
+
+Three roles sign a statement of their own about one change. An `approver`
+signs the decision that lets the operation start, an `observer` what it saw
+of the result, and a `custodian` that the result is kept. Each has a
+certificate of the root key and signs like every other operational role.
+None of them stands in for an author or a reviewer: the check of a receipt
+refuses their key names, as it refused them before the roles existed.
+
 ### Compare a witness public bundle offline
 
 The public role registry and the two role enumerations in the bundle
