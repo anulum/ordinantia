@@ -918,6 +918,8 @@ For an offline rehearsal, pass a trusted factory as the keyword argument
 to obtain a `witness_recovery.RestartEvidence` with the inputs above.
 The host supplies the open journal and the exact bytes and digest from
 its restart provider. Configure both providers outside the RPC surface.
+A factory that returns anything else, such as `None` after it lost its
+inputs, is refused with `missing_evidence` before the host dials.
 
 The host verifies settlement before dialing Core. After receiving the
 welcome frame, it verifies the same evidence again before constructing

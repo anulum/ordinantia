@@ -579,6 +579,12 @@ def test_tls_operator(tmp_path: Path) -> None:
                 evidence = _settled(volume, stack)
                 baseline = len(sockets), len(stores)
                 messages.clear()
+                # A configured provider losing its evidence must never disable verification.
+                with pytest.raises(Hold, match="missing_evidence"):
+                    await replace(host, settlement=lambda: cast(RestartEvidence, None)).serve_uwg(
+                        retry_delays_ms=()
+                    )
+                assert (len(sockets), len(stores)) == baseline
                 inactive = replace(evidence, current=lambda: False)
                 with pytest.raises(Hold, match="stale_fence"):
                     await replace(host, settlement=lambda: inactive).serve_uwg(retry_delays_ms=(1,))

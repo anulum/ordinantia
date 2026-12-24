@@ -21,6 +21,7 @@ from .service_host import OperatorConnection, supervise_core
 from .service_store import ServiceVolume, capture_restart
 from .storage import PressureQueue, StorageMonitor
 from .witness_recovery import RestartEvidence
+from .witness_resolution import Hold
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,15 @@ class WorkHost:
     observe: Callable[[asyncio.Event], None]
 
     settlement: Callable[[], RestartEvidence] | None = field(default=None, kw_only=True)
+
+    def _evidence(self) -> RestartEvidence | None:
+        """Ask the configured provider; only a host that names none starts without a check."""
+        if self.settlement is None:
+            return None
+        evidence = self.settlement()
+        if not isinstance(evidence, RestartEvidence):
+            raise Hold("missing_evidence")
+        return evidence
 
     def _service(self, monitor: StorageMonitor) -> ExecutionService:
         service = self.build(monitor)
@@ -79,7 +89,7 @@ class WorkHost:
                     ),
                     queue=self.pressure,
                 )
-                evidence = None if self.settlement is None else self.settlement()
+                evidence = self._evidence()
                 if evidence is not None:
                     evidence.verify(db, raw, pin)
 
