@@ -992,3 +992,26 @@ independently. Keep the snapshots stable through the assessment. An empty
 registry gives `UNASSESSED`. Even a structural match for a transition and
 its approval record cannot authorise a policy change. The comparison
 writes no state and grants no signing or migration privileges.
+
+## Require completed prerequisites before an execution claim
+
+For a host that requires all direct inputs to be done, wrap its existing
+build policy with `ordinantia.build_policy.require_completed_inputs`.
+Pass the approved snapshot, its envelope, the trusted service key and
+a `current` callback. Supply the returned policy to ExecutionService.
+Install it once per signed snapshot. Withdraw the old policy before
+changing a namespace head, trust decision or repository configuration.
+On restart, verify a fresh snapshot before serving claims.
+
+The host must hold the same publication lock during installation and
+each entire claim transaction. Return the identical snapshot object while
+it remains approved and None on withdrawal. Never reuse a withdrawn
+object. The wrapper checks the hub and heads and binds the permit to
+the selected definition. Within the writer transaction it checks each
+direct prerequisite against the journal for the pinned definition,
+done state, no outstanding lease and no pending cleanup.
+
+This optional policy disallows pipelining, even for edges that would
+otherwise allow an earlier start. Use it only where that is intended.
+The underlying policy still checks placement, capability and capacity.
+Board admission is independent. A ready listing alone cannot grant a lease.

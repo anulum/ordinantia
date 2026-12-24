@@ -29,7 +29,7 @@ layers =
     operator_issuer
     operator_provider
     core_transport
-    service_host
+    service_host | build_policy
     service | index_recovery | publication_host | witness_recovery
     listing | witness_resolution | witness_policy
     service_store | witness_ledger | witness_destinations

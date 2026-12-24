@@ -31,6 +31,7 @@ from ordinantia import (
     submission,
     work_graph,
 )
+from ordinantia.build_policy import require_completed_inputs
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.plan_admission import PlanPolicy
@@ -97,6 +98,11 @@ def exercise(
     rows = {
         name: definition(
             name,
+            edges=(
+                [{"kind": "depends_on", "target": "ABC-1", "min_disposition": "done"}]
+                if name == "ABC-2"
+                else []
+            ),
             legacy_ids=[],
             participants=[],
             shards=[],
@@ -230,14 +236,20 @@ def exercise(
                 authorize=lambda *_: True,
                 clock=lambda: now,
                 publication_policy=auth,
-                build_policy=lambda _, seat, name: BuildPermit(
-                    pilot.name,
-                    name,
-                    str(rows[name]["definition_sha256"]),
-                    "standard",
-                    1,
-                    now + timedelta(seconds=5),
-                    (ResourceBudget(32, 4, 24, 0, 8),),
+                build_policy=require_completed_inputs(
+                    lambda _, seat, name: BuildPermit(
+                        pilot.name,
+                        name,
+                        str(rows[name]["definition_sha256"]),
+                        "standard",
+                        1,
+                        now + timedelta(seconds=5),
+                        (ResourceBudget(32, 4, 24, 0, 8),),
+                    ),
+                    approved.snapshot,
+                    approved.graph_envelope,
+                    approved.service_key,
+                    current=lambda: source,
                 ),
             )
 
@@ -455,6 +467,16 @@ def exercise(
             assert db.execute("SELECT count(*) FROM uwg_items WHERE state='ready'").fetchone() == (
                 2,
             )
+            dependent = frame(
+                "claim_exec",
+                "consumer",
+                {"definition_sha256": rows["ABC-2"]["definition_sha256"]},
+                "ABC-2",
+            )
+            with pytest.raises(PermissionError, match="prerequisite"):
+                live.dispatch(dependent)
+            assert not db.execute("SELECT * FROM uwg_leases").fetchall()
+            assert len(list(journal.verified_digests(db))) == 2
             live.dispatch(
                 frame(
                     "claim_exec", "claim", {"definition_sha256": rows["ABC-1"]["definition_sha256"]}
