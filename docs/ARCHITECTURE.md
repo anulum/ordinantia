@@ -901,6 +901,10 @@ alone cannot distinguish two handles to one file.
    witness tip. The verifier checks the signed range again under current
    trust and compares the registration and delivery with the stored result.
    A later registration, even without a delivery, prevents this check.
+4. The sender log must hold no newer interval of the same journal, neither
+   a reservation that waits nor a later attempt. Such an interval can be
+   durable before the witness knows of it. Its original dispatcher
+   recovers it. Work that waits in other journals does not matter.
 
 Success returns the original resolution bytes for comparison only. On any
 error keep the journal paused. Investigate conflicting evidence in the

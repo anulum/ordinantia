@@ -83,6 +83,16 @@ def verify_restart(
             result = resolver._existing(log, record, proof.delivery)
             if result is None:
                 raise Hold("missing_evidence")
+            # The delivered interval can still be valid while its successor
+            # is waiting in the sender log and has no ledger entry yet.
+            journal = record.draft.boundary.journal_instance
+            if log.execute(
+                "SELECT 1 FROM witness_pending WHERE journal=? "
+                "UNION ALL SELECT 1 FROM witness_attempts WHERE journal=? AND id>"
+                "(SELECT attempt_id FROM witness_resolutions WHERE id=?) LIMIT 1",
+                (journal, journal, record.reservation_id),
+            ).fetchone():
+                raise Hold("stale_witness")
             resolver._retained(record, proof.delivery, proof.registration)
             proof.snapshot.check()
             return result
