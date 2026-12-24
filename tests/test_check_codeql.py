@@ -55,7 +55,7 @@ def test_a_finding_is_named_without_its_message(tmp_path: Path) -> None:
     """The log names rule, file and line, and takes over neither source nor odd signs."""
     odd = [
         FINDING | {"ruleId": "::warning::text"},
-        FINDING | {"locations": []},
+        FINDING | {"locations": list[object]()},
         FINDING | {"locations": [{"physicalLocation": {"region": {"startLine": 7}}}]},
         "text",
         FINDING | {"ruleId": None},
@@ -81,7 +81,7 @@ def test_a_finding_is_named_without_its_message(tmp_path: Path) -> None:
         (b"", "it is not a JSON document"),
         (b"1" * 5000, "it is not a JSON document"),
         (
-            _report(COMPLETE | {"tool": {"driver": {"name": []}}}),
+            _report(COMPLETE | {"tool": {"driver": {"name": list[object]()}}}),
             "another tool wrote it",
         ),
         (b"\xff", "it is not a JSON document"),
@@ -94,7 +94,7 @@ def test_a_finding_is_named_without_its_message(tmp_path: Path) -> None:
         (_report(), "it holds no run"),
         (_report(COMPLETE, None), "a run is not an object"),
         (_report(COMPLETE | {"tool": None}), "tool is not an object"),
-        (_report(COMPLETE | {"tool": {}}), "driver is not an object"),
+        (_report(COMPLETE | {"tool": dict[str, object]()}), "driver is not an object"),
         (
             _report(COMPLETE | {"tool": {"driver": {"name": "Other"}}}),
             "another tool wrote it",
@@ -102,7 +102,7 @@ def test_a_finding_is_named_without_its_message(tmp_path: Path) -> None:
         (_report(COMPLETE | {"invocations": None}), "invocations is not a list"),
         (_report(COMPLETE | {"invocations": [None]}), "an invocation is not an object"),
         (
-            _report(COMPLETE | {"invocations": []}),
+            _report(COMPLETE | {"invocations": list[object]()}),
             "no proof that the analysis ended successfully",
         ),
         (

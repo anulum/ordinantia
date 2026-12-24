@@ -19,7 +19,7 @@ import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Never, TextIO
+from typing import Never, TextIO, cast
 
 DRIVERS = frozenset({"CodeQL", "CodeQL command-line toolchain"})
 PLAIN_NAME = re.compile(r"[A-Za-z0-9_./-]+")
@@ -46,14 +46,14 @@ def _members(value: object, name: str) -> dict[str, object]:
     """Return a value that has to be an object."""
     if not isinstance(value, dict):
         raise ReportError(f"{name} is not an object")
-    return value
+    return cast(dict[str, object], value)
 
 
 def _entries(value: object, name: str) -> list[object]:
     """Return a value that has to be a list."""
     if not isinstance(value, list):
         raise ReportError(f"{name} is not a list")
-    return value
+    return cast(list[object], value)
 
 
 def _place(result: object) -> str:
