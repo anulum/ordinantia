@@ -3009,6 +3009,43 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
             authority = authorized
             local = facts
             before = journal.audit(db)["ABC"]
+            if first_review == "blind":
+                # Alter projections only. The audited event stream remains intact.
+                key_filter = " WHERE item_id='ABC-1' AND grant_epoch=11"
+                verification_sql = "UPDATE uwg_verifications SET verified_at_utc=?" + key_filter
+                commit_sql = "UPDATE uwg_review_grants SET blind_commit_sha256=?" + key_filter
+                opening_sql = "UPDATE uwg_review_grants SET opening_nonce=?" + key_filter
+                instant = db.execute(
+                    "SELECT verified_at_utc FROM uwg_verifications" + key_filter
+                ).fetchone()[0]
+                seal_time_sql = "UPDATE uwg_review_grants SET blind_committed_at_utc=?" + key_filter
+                seal_time = db.execute(
+                    "SELECT blind_committed_at_utc FROM uwg_review_grants" + key_filter
+                ).fetchone()[0]
+                opened_sql = "UPDATE uwg_review_grants SET revealed_at_utc=?" + key_filter
+                opened = db.execute(
+                    "SELECT revealed_at_utc FROM uwg_review_grants" + key_filter
+                ).fetchone()[0]
+                with db:
+                    db.execute(opened_sql, ("2031-01-01T00:00:00.000000Z",))
+                with pytest.raises(PermissionError, match="incomplete blind review timeline"):
+                    resumed.dispatch(land)
+                with db:
+                    db.execute(opened_sql, (opened,))
+                for update, bad_value, prior_value in (
+                    (seal_time_sql, "2001-01-01T00:00:00.000000Z", seal_time),
+                    (verification_sql, "2031-01-01T00:00:00.000000Z", instant),
+                    (commit_sql, "a" * 64, digest),
+                    (opening_sql, "b" * 64, nonce),
+                ):
+                    with db:
+                        db.execute(update, (bad_value,))
+                    with pytest.raises(PermissionError, match="review"):
+                        resumed.dispatch(land)
+                    assert not db.execute("SELECT 1 FROM uwg_receipts").fetchone()
+                    assert journal.audit(db)["ABC"] == before
+                    with db:
+                        db.execute(update, (prior_value,))
             landed = resumed.dispatch(land)
             assert not landed.replayed and resumed.dispatch(land).replayed
             receipt = json.loads(db.execute("SELECT receipt_jcs FROM uwg_receipts").fetchone()[0])

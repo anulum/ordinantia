@@ -35,9 +35,9 @@ layers =
     service_store | witness_ledger | witness_destinations
     witness_outbox
     witness_range
-    publication | completion | writer | blind | submission | verification | paired_release | maintenance
+    publication | completion | writer | submission | verification | paired_release | maintenance
     plan_sequence | plan_admission | receipts | conformance | storage
-    landing | admission | work_graph | plans
+    landing | admission | work_graph | plans | blind
     seats | context
     delivery | migration_review | compose
     board

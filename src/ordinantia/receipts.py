@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from typing import cast
 
-from . import journal, landing, leases
+from . import blind, journal, landing, leases
 from .crypto import parse_dsse_keyid, verify_hybrid_dsse
 from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import Document, Outcome, Request
@@ -99,6 +99,75 @@ def _segments(
     return segments
 
 
+@dataclass(frozen=True)
+class _ReviewRecord:
+    epoch: int
+    digest: str | None
+    committed: str | None
+    revealed: str | None
+    report: str
+    verified: str
+    disposition: str
+    blind: int
+    opened: str | None
+    nonce: str | None
+
+
+def _review_timeline(
+    events: dict[tuple[str, int], Document],
+    permit: landing.Permit,
+    seat: str,
+    record: _ReviewRecord,
+) -> None:
+    """Reconcile private review evidence with audited public events before signing."""
+    seal = events.get(("work.blind_commit", record.epoch))
+    opening = events.get(("work.blind_reveal", record.epoch))
+    if not record.blind:
+        evidence = (
+            seal,
+            opening,
+            record.digest,
+            record.committed,
+            record.revealed,
+            record.opened,
+            record.nonce,
+        )
+        if any(value is not None for value in evidence):
+            raise PermissionError("unexpected blind review evidence")
+        return
+    if not (
+        seal
+        and opening
+        and record.nonce
+        and record.committed
+        and record.revealed
+        and record.committed < record.revealed < record.verified
+    ):
+        raise PermissionError("incomplete blind review timeline")
+    expected = blind.commitment(
+        permit.item.partition("-")[0],
+        permit.item,
+        seat,
+        record.epoch,
+        permit.definition_sha256,
+        permit.candidate_bundle_sha256,
+        permit.review_record_sha256,
+        record.nonce,
+    )
+    if (record.digest, record.opened) != (expected, permit.review_record_sha256):
+        raise PermissionError("blind review opening mismatch")
+    for event, details in (
+        (seal, dict(state="review_claimed", blind_committed_at_utc=record.committed)),
+        (
+            opening,
+            dict(state="revealed", revealed_at_utc=record.revealed, result_sha256=record.opened),
+        ),
+    ):
+        data = cast(Document, event["data"])
+        if (data["seat"], data["result"]) != (seat, {"blind_commit_sha256": expected, **details}):
+            raise PermissionError("blind review event mismatch")
+
+
 def _review(
     db: sqlite3.Connection,
     permit: landing.Permit,
@@ -107,7 +176,8 @@ def _review(
 ) -> Document:
     row = db.execute(
         "SELECT r.grant_epoch,r.blind_commit_sha256,r.blind_committed_at_utc,r.revealed_at_utc,"
-        "v.record_jcs,v.verified_at_utc,v.disposition FROM uwg_landing_grants g "
+        "v.record_jcs,v.verified_at_utc,v.disposition,r.blind,r.result_sha256,r.opening_nonce "
+        "FROM uwg_landing_grants g "
         "JOIN uwg_review_grants r ON r.item_id=g.item_id AND r.grant_epoch=g.review_epoch "
         "JOIN uwg_verifications v ON v.item_id=r.item_id AND v.grant_epoch=r.grant_epoch "
         "JOIN uwg_items i ON i.item_id=g.item_id WHERE g.item_id=? AND g.grant_epoch=? "
@@ -125,29 +195,46 @@ def _review(
     ).fetchone()
     if row is None:
         raise PermissionError("stale landing approval")
-    report = json.loads(row[4])
-    decision = cast(Document, events["work.verify", row[0] + 1]["data"])
-    result = cast(Document, decision["result"])
+    record = _ReviewRecord(*row)
+    report = json.loads(record.report)
+    decision = cast(Document, events["work.verify", record.epoch + 1]["data"])
+    reviewer = cast(Document, events["work.claim_review", record.epoch]["data"])
+    grant = cast(Document, reviewer["result"])
     if (
-        row[6] not in ("verified_exact", "verified_qualified")
-        or row[6] != permit.required_disposition
+        record.disposition not in ("verified_exact", "verified_qualified")
+        or record.disposition != permit.required_disposition
         or jcs_sha256(report) != permit.review_record_sha256
-        or result["review_record_sha256"] != permit.review_record_sha256
-        or result["disposition"] != row[6]
+        or report["disposition"] != record.disposition
         or report["candidate_bundle_sha256"] != permit.candidate_bundle_sha256
         or report["definition_sha256"] != permit.definition_sha256
     ):
         raise PermissionError("invalid final review")
-    reviewer = cast(Document, events["work.claim_review", row[0]]["data"])
+    expected = dict(
+        state="verified",
+        disposition=record.disposition,
+        verified_definition_sha256=permit.definition_sha256,
+        candidate_bundle_sha256=permit.candidate_bundle_sha256,
+        review_record_sha256=permit.review_record_sha256,
+        verified_at_utc=record.verified,
+    )
+    if (
+        decision["seat"] != reviewer["seat"]
+        or decision["result"] != expected
+        or grant["blind"] is not bool(record.blind)
+        or grant["definition_sha256"] != permit.definition_sha256
+        or grant["candidate_bundle_sha256"] != permit.candidate_bundle_sha256
+    ):
+        raise PermissionError("review evidence mismatch")
+    _review_timeline(events, permit, str(reviewer["seat"]), record)
     return dict(
         seat=decision["seat"],
-        vendor=cast(Document, reviewer["result"])["vendor"],
+        vendor=grant["vendor"],
         diversity_status="cross_vendor",
-        blind_commit_sha256=row[1],
-        blind_committed_at_utc=row[2],
-        revealed_at_utc=row[3],
-        verified_at_utc=row[5],
-        disposition=row[6],
+        blind_commit_sha256=record.digest,
+        blind_committed_at_utc=record.committed,
+        revealed_at_utc=record.revealed,
+        verified_at_utc=record.verified,
+        disposition=record.disposition,
         qualification=report["qualification"],
         transcripts=report["transcripts"],
         review_record_sha256=permit.review_record_sha256,
