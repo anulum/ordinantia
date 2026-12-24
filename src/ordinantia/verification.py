@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 
-from . import leases
+from . import leases, receipts
 from .crypto import verify_hybrid_dsse
 from .jcs import canonicalise_jcs, jcs_sha256
 from .journal import Outcome, Request
@@ -37,6 +37,8 @@ class ReviewEvidence:
     envelope: dict[str, object]
     reviewer_key: dict[str, object]
     required_disposition: str
+    # Supply the approved work item for qualified decisions only, never a client field.
+    definition: dict[str, object] | None = None
 
 
 type Resolver = Callable[[SeatBinding, str, int, str], ReviewEvidence | None]
@@ -142,6 +144,8 @@ def verify(
     verified = verify_hybrid_dsse(proof.envelope, proof.reviewer_key, expected_role="reviewer")
     if verified.payload_type != DOMAIN or verified.payload != statement(req, row[3]):
         raise PermissionError("review signature scope mismatch")
+    if disposition == "verified_qualified":
+        receipts.check_qualified_review(proof.definition, req.subject, row[0])
     gate.admit(db, req)
     now = gate.clock()
     stamp = now.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")

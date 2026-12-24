@@ -283,7 +283,10 @@ def check_acceptance(definition: Document, predicate: Document) -> None:
     reviews = predicate.get("reviews")
     if not isinstance(reviews, list) or len(reviews) != 1 or not isinstance(reviews[0], dict):
         raise PermissionError("missing final acceptance review")
-    final = reviews[0].get("disposition")
+    _review_threshold(required, reviews[0].get("disposition"))
+
+
+def _review_threshold(required: dict[str, Document], final: object) -> None:
     allowed = (
         ("verified_qualified", "verified_exact")
         if final == "verified_exact"
@@ -296,14 +299,18 @@ def check_acceptance(definition: Document, predicate: Document) -> None:
         raise PermissionError("insufficient acceptance review")
 
 
-def _approved_definition(proof: LocalEvidence, permit: landing.Permit) -> Document:
-    definition = {k: v for k, v in proof.definition.items() if k != "definition_sha256"}
+def check_qualified_review(source: Document | None, item: str, digest: str) -> None:
+    """Do not consume a final review grant if any signed gate requires exact proof."""
+    if not isinstance(source, dict):
+        raise PermissionError("missing acceptance definition")
+    definition = _approved_definition(source, item, digest)
+    _review_threshold(_gate_index(definition.get("acceptance")), "verified_qualified")
+
+
+def _approved_definition(source: Document, item: str, digest: str) -> Document:
+    definition = {k: v for k, v in source.items() if k != "definition_sha256"}
     pin = jcs_sha256(definition)
-    if (
-        definition.get("id") != permit.item
-        or pin != permit.definition_sha256
-        or proof.definition.get("definition_sha256", pin) != pin
-    ):
+    if definition.get("id") != item or pin != digest or source.get("definition_sha256", pin) != pin:
         raise PermissionError("stale acceptance definition")
     return definition
 
@@ -367,7 +374,10 @@ def land(
     ).fetchone()[0]
     review = _review(db, permit, epoch, events)
     gates = [{"gate_id": g, "status": "pass"} for g in proof.gates]
-    check_acceptance(_approved_definition(proof, permit), {"gates": gates, "reviews": [review]})
+    check_acceptance(
+        _approved_definition(proof.definition, permit.item, permit.definition_sha256),
+        {"gates": gates, "reviews": [review]},
+    )
     work = landing.inspect_work(permit, proof.sources, proof.check_signature)
     stamp = gate.clock().astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
     statement: Document = {

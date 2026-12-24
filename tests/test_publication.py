@@ -83,7 +83,11 @@ def invalid_criteria() -> Iterator[list[Record]]:
 
 
 def exercise(
-    path: Path, issuer: Callable[[Pilot, Signer, Record], bytes], rigor_version: str = "0.1.0+test"
+    path: Path,
+    issuer: Callable[[Pilot, Signer, Record], bytes],
+    rigor_version: str = "0.1.0+test",
+    *,
+    qualified: bool = False,
 ) -> None:
     """Accept a real issuer for cross-project replay without a runtime dependency."""
     pilot = Pilot(path)
@@ -114,6 +118,14 @@ def exercise(
         )
         for name in ("ABC-1", "ABC-2")
     }
+    disposition = "verified_qualified" if qualified else "verified_exact"
+    if qualified:
+        primary = rows["ABC-1"]
+        gates_for_review = primary["acceptance"]
+        assert isinstance(gates_for_review, list)
+        gates_for_review[0]["required_verification"] = disposition
+        primary.pop("definition_sha256")
+        primary["definition_sha256"] = jcs_sha256(primary)
     source = snapshot(path / "work.git", rows)
     manager = "ABC/manager"
     cs: Record = dict(
@@ -571,8 +583,8 @@ def exercise(
             report: Record = dict(
                 definition_sha256=pin,
                 candidate_bundle_sha256=candidate,
-                disposition="verified_exact",
-                qualification=None,
+                disposition=disposition,
+                qualification="Limited to local checks" if qualified else None,
                 transcripts=[
                     dict(
                         provider="independent",
@@ -594,7 +606,11 @@ def exercise(
                 verification.DOMAIN, verification.statement(verify_req, registration_sha)
             )
             decision = verification.ReviewEvidence(
-                report, signed, reviewer_signer.bundle, "verified_exact"
+                report,
+                signed,
+                reviewer_signer.bundle,
+                disposition,
+                definition=rows["ABC-1"] if qualified else None,
             )
             verified = live.dispatch(independent("verify", "decision", data))
             assert json.loads(verified.response_jcs)["epoch"] == 7
@@ -685,7 +701,7 @@ def exercise(
                 pin,
                 candidate,
                 digest,
-                "verified_exact",
+                disposition,
                 (target, other_target),
                 now + timedelta(minutes=1),
             )
@@ -814,9 +830,10 @@ def exercise(
         asyncio.run(run())
 
 
-def test_publication(tmp_path: Path) -> None:
+@pytest.mark.parametrize("qualified", [False, True])
+def test_publication(tmp_path: Path, qualified: bool) -> None:
     """Exercise verified batch admission through claim and rollback."""
-    exercise(tmp_path, issue)
+    exercise(tmp_path, issue, qualified=qualified)
 
 
 def test_structured_plan_validation() -> None:

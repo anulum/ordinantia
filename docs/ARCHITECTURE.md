@@ -1060,3 +1060,23 @@ alone never permits landing. This conservative host waits for completion
 on that edge because a later landing receipt alone cannot attest that the
 published interface was preserved. Final closure still requires done on
 every blocking input. Neither policy admits a plan or activates a host.
+
+### Final review and acceptance
+
+For a qualified final decision, the host resolver must supply the current
+approved work item as `ReviewEvidence.definition`. Load it from the signed
+graph retained for the grant. The service checks the item ID and the digest
+against the grant and refuses a qualified decision if any acceptance gate
+requires exact verification. A missing or stale definition also stops the
+decision before the journal releases the review lease. Correct the host
+input before retrying within the lease. A blind review remains bound to its
+original commitment and follows the existing expiry and retry rules.
+
+An interface decision can still precede a final review. An exact decision
+satisfies either level. The host must independently supply the approved
+definition as `LocalEvidence.definition` for local landing. The service
+checks the review level and passed gates again before signing the receipt
+and at closure. No additional request fields are accepted.
+
+A gate that omits `required_verification` permits a qualified decision. Write
+`verified_exact` for every gate where a qualification is not acceptable.

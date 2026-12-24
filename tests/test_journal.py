@@ -2661,6 +2661,44 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 registration = db.execute(
                     "SELECT registration_sha256 FROM uwg_registered_seats WHERE seat_id='reviewer'"
                 ).fetchone()[0]
+                # A qualified decision cannot consume a review that needs exact proof.
+                weak = dict(
+                    report, disposition="verified_qualified", qualification="partial checks"
+                )
+                weak_params: dict[str, object] = dict(
+                    epoch=9, review_record_sha256=jcs_sha256(weak)
+                )
+                weak_request = Request(
+                    "reviewer", "weak", "ABC", "ABC-1", "work.verify", weak_params
+                )
+                weak_signed = sign_hybrid_dsse(
+                    verification.DOMAIN,
+                    verification.statement(weak_request, registration),
+                    bundle,
+                    ed,
+                    pq,
+                )
+                authorization = verification.ReviewEvidence(
+                    weak, weak_signed, bundle, "verified_qualified", definition=graph["ABC-1"]
+                )
+                weak_frame = dict(
+                    reviewer, method="verify", body=dict(item, key="weak", params=weak_params)
+                )
+                weak_evidence = authorization
+                for bad_definition in (
+                    None,
+                    graph["EXT-1"],
+                    dict(graph["ABC-1"], definition_sha256="0" * 64),
+                ):
+                    authorization = replace(weak_evidence, definition=bad_definition)
+                    with pytest.raises(PermissionError, match="acceptance definition"):
+                        resumed.dispatch(weak_frame)
+                authorization = weak_evidence
+                with pytest.raises(PermissionError, match="insufficient acceptance review"):
+                    resumed.dispatch(weak_frame)
+                assert not db.execute(
+                    "SELECT 1 FROM uwg_verifications WHERE item_id='ABC-1' AND grant_epoch=9"
+                ).fetchone()
                 preliminary = dict(report, disposition="verified_interface")
                 interface_digest = jcs_sha256(preliminary)
                 interface_params: dict[str, object] = dict(
