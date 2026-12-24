@@ -825,18 +825,41 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
         ("plan-head", "Return the base token of a private local plan directory."),
         ("plan-advance", "Append a native plan using the reviewed base token."),
     ):
-        seq = sub.add_parser(name, help=description)
+        seq = sub.add_parser(
+            name,
+            help=description,
+            description=description,
+            epilog=(
+                "Keep drafts outside the history. If work-schema.json disagrees with "
+                "the client, stop and check the schema with the custodian. "
+                "On revision_conflict, run plan-head and reconcile before retrying."
+            ),
+        )
         seq.add_argument("--directory", type=Path, required=True)
         seq.add_argument("--json", action="store_true", default=True)
         if name == "plan-advance":
             check = seq.add_mutually_exclusive_group(required=True)
-            check.add_argument("--closed-plan", type=Path)
-            check.add_argument("--closed-migration", type=Path)
-            seq.add_argument("--expect-registry-sha256", required=True)
-            seq.add_argument("--expect-work-schema-sha256", required=True)
-            seq.add_argument("--base", required=True)
-            seq.add_argument("--file", type=Path, required=True)
-            seq.add_argument("--expect-sha256", required=True)
+            check.add_argument(
+                "--closed-plan", type=Path, help="Registry directory for new or mixed work."
+            )
+            check.add_argument(
+                "--closed-migration", type=Path, help="Registry directory for migration items only."
+            )
+            seq.add_argument(
+                "--expect-registry-sha256", required=True, help="Reviewed registry digest."
+            )
+            seq.add_argument(
+                "--expect-work-schema-sha256", required=True, help="Reviewed work schema digest."
+            )
+            seq.add_argument(
+                "--base", required=True, help="Reviewed plan-head base token (empty initially)."
+            )
+            seq.add_argument(
+                "--file", type=Path, required=True, help="Reviewed plan-write output file."
+            )
+            seq.add_argument(
+                "--expect-sha256", required=True, help="SHA-256 of that file from its receipt."
+            )
 
     review = sub.add_parser(
         "review-drafts", help="Check an offline JSON array of up to 1000 definitions for gaps."
