@@ -957,3 +957,19 @@ def test_malformed_history_is_a_finding(field: str) -> None:
     for bad in (None, 1, "wrong", [], [None]):
         receipt[field] = [{"host": "example", "transcripts": bad}]
         assert "VAL-15" in {f.rule for f in validate_work_bundle(bundle)}
+
+
+def test_a_receipt_names_the_host_of_every_execution() -> None:
+    """Refuse an execution without its host; a review needs none."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    receipt = cast(dict[str, object], item["receipt"])
+    segment = cast(list[dict[str, object]], receipt["segments"])[0]
+    assert validate_work_bundle(bundle) == ()
+    unnamed = {key: value for key, value in segment.items() if key != "host"}
+    for bad in (unnamed, dict(segment, host=""), dict(segment, host=None)):
+        receipt["segments"] = [segment, bad]
+        assert "VAL-15" in {f.rule for f in validate_work_bundle(bundle)}
+    receipt["segments"] = [segment]
+    receipt["reviews"] = [dict(unnamed, seat="reviewer")]
+    assert "VAL-15" not in {f.rule for f in validate_work_bundle(bundle)}
