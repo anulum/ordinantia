@@ -293,8 +293,18 @@ For an all-migration batch replace `--closed-plan` with `--closed-migration`.
 The append checks the complete graph and the exact bytes before linking
 a numbered revision. A task that needs a separate owner or restricted
 assignment decision stays in its private draft. Preserve every target.
-Use `review-drafts` for graph findings and confirm assignment rules with
-the responsible group. A successful link grants no execution authority.
+Before appending, add `--check-assignments` to the same pinned
+`review-drafts` command with `--closed-plan` or `--closed-migration`.
+Look for `assignments_checked` set to true and an empty `findings` array.
+An invalid schema skips this check. Fix the input and review the whole
+batch again. Without the flag, graph review leaves assignment decisions
+to the separate routing review.
+
+Resolve `confirm_repository_owner`, `confirm_cross_group` and
+`confirm_restricted_assignment` with the responsible group. The findings
+give one-based positions. Follow `blocked_dependency` back to the held
+input and preserve its edges. A successful review or append grants no
+execution authority.
 
 On exit 2 with `revision_conflict`, read the current head. Reconcile both
 drafts. A parser error can also exit 2. On any other error verify the

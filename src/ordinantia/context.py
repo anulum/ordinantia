@@ -260,6 +260,7 @@ def review_drafts(
     closed_plan: Path | None = None,
     expected_registry: str | None = None,
     expected_work_schema: str | None = None,
+    check_assignments: bool = False,
 ) -> Record:
     """Report draft gaps by one-based position, without disclosing source values."""
     data = bounded_bytes(path)
@@ -288,10 +289,15 @@ def review_drafts(
         if expected_registry is not None and expected_registry != snapshot.sha256:
             raise ValueError("registry snapshot changed")
         rows, metadata = closed_review(
-            items, rows, snapshot, schema, migration=closed_migration is not None
+            items,
+            rows,
+            snapshot,
+            schema,
+            migration=closed_migration is not None,
+            check_assignments=check_assignments,
         )
-    elif expected_registry is not None:
-        raise ValueError("registry pin requires a closure check")
+    elif expected_registry is not None or check_assignments:
+        raise ValueError("registry pin or assignment review requires a closure check")
     if expected_work_schema is not None:
         metadata["work_schema_sha256"] = schema.sha256
     return {

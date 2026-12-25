@@ -866,3 +866,94 @@ def test_priority_refuses_missing_parent() -> None:
         explain_priority("TEAM-3", rows)
     rows.append({"id": "TEAM-2", "severity": "P0", "kind": "programme"})
     assert explain_priority("TEAM-3", rows)["inherited_band"] == "P0"
+
+
+def test_offline_attempt_limit(tmp_path: Path) -> None:
+    """Keep an absent limit distinct from zero and reject implicit type conversions."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    segments = cast(list[dict[str, object]], item["segments"])
+    for reason in ("quota_yield", "host_reaped"):
+        segments.insert(0, dict(segments[0], ended_by=reason))
+    assert validate_work_bundle(bundle) == ()
+    item["max_unclean_attempts"] = 0
+    assert validate_work_bundle(bundle) == ()
+    segments.insert(0, dict(segments[0], ended_by="lease_expired"))
+    path = tmp_path / "attempt.json"
+
+    def check(*expected: str) -> None:
+        path.write_text(json.dumps(bundle), encoding="utf-8")
+        out = io.StringIO()
+        args = ["validate", "--offline", "--root", str(tmp_path), "--bundle", str(path), "--json"]
+        assert main(args, stdout=out) == (2 if expected else 0)
+        assert json.loads(out.getvalue())["issues"] == [
+            {"rule": "VAL-11", "subject": "ALPHA-1", "detail": detail} for detail in expected
+        ]
+
+    exceeded = "unclean lease_expired attempt cap exceeded"
+    check(exceeded)
+    del item["max_unclean_attempts"]
+    check("missing max_unclean_attempts")
+    item["scratch_reaped_bytes_remaining"] = 1
+    check("missing max_unclean_attempts", "scratch directory not reaped to 0 B")
+    item["scratch_reaped_bytes_remaining"] = 0
+    invalid: object
+    for invalid in (None, True, False, -1, 1.0, "1", [], {}):
+        item["max_unclean_attempts"] = invalid
+        check("invalid max_unclean_attempts")
+    item["max_unclean_attempts"] = 1
+    check()
+    segments.insert(0, dict(segments[0]))
+    check(exceeded)
+    item["max_unclean_attempts"] = 2
+    check()
+    for residue in (False, 0.5, "0", None):
+        item["scratch_reaped_bytes_remaining"] = residue
+        check("scratch directory not reaped to 0 B")
+
+
+def test_receipt_expiry_accounting() -> None:
+    """Use execution outcomes in a completed receipt even without a second history."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    receipt = cast(dict[str, object], item["receipt"])
+    segment = cast(list[dict[str, object]], receipt["segments"])[0]
+    expired = dict(segment, ended_by="lease_expired")
+    receipt["segments"] = [expired, dict(segment, ended_by="submitted")]
+    del item["segments"]
+
+    def issues() -> list[str]:
+        return [f.detail for f in validate_work_bundle(bundle)]
+
+    assert issues() == ["missing max_unclean_attempts"]
+    item["max_unclean_attempts"] = 0
+    assert issues() == ["unclean lease_expired attempt cap exceeded"]
+    item["max_unclean_attempts"] = 1
+    assert issues() == []
+    item["segments"] = [{"ended_by": "lease_expired"}]
+    assert issues() == []
+    inconsistent = "inconsistent execution expiry history"
+    receipt["segments"] = [expired, segment]
+    assert issues() == [inconsistent]
+    receipt["segments"] = [dict(segment, ended_by="submitted")]
+    assert issues() == [inconsistent]
+    receipt["segments"] = [expired, expired]
+    assert issues() == [inconsistent, "unclean lease_expired attempt cap exceeded"]
+
+
+@pytest.mark.parametrize("field", ["segments", "reviews"])
+def test_malformed_history_is_a_finding(field: str) -> None:
+    """Reject malformed histories on both the item and its completion receipt."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    receipt = cast(dict[str, object], item["receipt"])
+    bad: object
+    for target, rule in ((item, "VAL-04"), (receipt, "VAL-15")):
+        original = target.get(field, [])
+        for bad in (None, "wrong", [None], [1], ["wrong"], {}):
+            target[field] = bad
+            assert rule in {f.rule for f in validate_work_bundle(bundle)}
+        target[field] = original
+    for bad in (None, 1, "wrong", [], [None]):
+        receipt[field] = [{"host": "example", "transcripts": bad}]
+        assert "VAL-15" in {f.rule for f in validate_work_bundle(bundle)}

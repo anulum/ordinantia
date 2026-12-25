@@ -18,7 +18,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from heapq import nsmallest
 from time import monotonic_ns
 from types import MappingProxyType
@@ -81,16 +81,41 @@ def rank_candidates(
     return ranks
 
 
+def _check_rank(namespace: str, uid: str, digest: str, rank: Rank, mark: Watermark) -> None:
+    if (
+        not re.fullmatch(rf"{namespace}-[1-9][0-9]{{0,63}}", uid)
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+        or rank.mark != mark
+        or rank.definition_sha256 != digest
+        or not re.fullmatch("P[0-4]", rank.inherited_band)
+        or type(rank.wsjf_score) not in (int, float)
+        or not math.isfinite(rank.wsjf_score)
+        or rank.wsjf_score < 0
+    ):
+        raise ValueError("invalid board candidate")
+
+
+def _within_limit(uid: str, unclean: int, caps: Mapping[str, int] | None) -> bool:
+    cap = 0 if caps is None else caps.get(uid, 0)
+    if type(cap) is not int or cap < 0:
+        raise ValueError("invalid attempt cap")
+    return unclean <= cap
+
+
 def board_summary(
     db: sqlite3.Connection,
     namespace: str,
     mark: Watermark,
     eligible: Mapping[str, Rank],
+    *,
+    attempt_caps: Mapping[str, int] | None = None,
 ) -> dict[str, object]:
     """Read one database snapshot, retaining only the best 25 candidates.
 
     Require a dedicated connection with no open write transaction. The mapping
     comes from the trusted scheduler at mark, never from the requesting client.
+    Supply the corresponding BuildPermit limits for retries. A missing limit
+    admits only items without unclean attempts.
     """
     if db.in_transaction or not re.fullmatch("[A-Z]{2,8}", namespace):
         raise ValueError("expected a committed journal and exact namespace")
@@ -107,7 +132,7 @@ def board_summary(
             """WITH head AS (
                 SELECT uwgseq,event_sha256 FROM uwg_events ORDER BY uwgseq DESC LIMIT 1
             )
-            SELECT i.item_id,i.state,i.definition_sha256,
+            SELECT i.item_id,i.state,i.definition_sha256,i.unclean_attempt_count,
                    EXISTS (SELECT 1 FROM uwg_leases l WHERE l.item_id=i.item_id
                            AND l.lease_kind='exec')
                    OR EXISTS (SELECT 1 FROM uwg_cleanup c WHERE c.item_id=i.item_id)
@@ -116,7 +141,7 @@ def board_summary(
             (namespace, mark.uwgseq, mark.event_sha256),
         )
         seen = False
-        for uid, state, digest, blocked in rows:
+        for uid, state, digest, unclean, blocked in rows:
             seen = True
             if uid is None:
                 continue
@@ -127,17 +152,9 @@ def board_summary(
             rank = eligible.get(uid)
             if blocked or rank is None:
                 continue
-            if (
-                not re.fullmatch(rf"{namespace}-[1-9][0-9]{{0,63}}", uid)
-                or not re.fullmatch("[0-9a-f]{64}", digest)
-                or rank.mark != mark
-                or rank.definition_sha256 != digest
-                or not re.fullmatch("P[0-4]", rank.inherited_band)
-                or type(rank.wsjf_score) not in (int, float)
-                or not math.isfinite(rank.wsjf_score)
-                or rank.wsjf_score < 0
-            ):
-                raise ValueError("invalid board candidate")
+            _check_rank(namespace, uid, digest, rank, mark)
+            if not _within_limit(uid, unclean, attempt_caps):
+                continue
             counts["claimable"] += 1
             yield rank.inherited_band, -rank.wsjf_score, uid
         if not seen:
@@ -170,9 +187,11 @@ class BoardAdmission:
     definition_pins: Mapping[str, str]
     admitted: frozenset[str]
     expires_ns: int
+    attempt_caps: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "definition_pins", MappingProxyType(dict(self.definition_pins)))
+        object.__setattr__(self, "attempt_caps", MappingProxyType(dict(self.attempt_caps)))
         object.__setattr__(self, "admitted", frozenset(self.admitted))
         if (
             type(self.expires_ns) is not int
@@ -216,7 +235,7 @@ def project_admitted_board(
         definition_pins=decision.definition_pins,
         admitted=decision.admitted,
     )
-    result = board_summary(db, namespace, decision.mark, ranks)
+    result = board_summary(db, namespace, decision.mark, ranks, attempt_caps=decision.attempt_caps)
     if current() is not decision:
         raise ValueError("board admission withdrawn")
     check_snapshot()

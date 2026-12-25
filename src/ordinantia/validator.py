@@ -146,7 +146,6 @@ _SELF_ASSERTED_CONFORMANCE_RE = re.compile(
     r".{0,24}\b(?:compliant|certified|conformant|verified|gold|silver|level[- _]*[1-4])\b",
     re.IGNORECASE,
 )
-_ZERO_FAULT_ENDS: Final[frozenset[str]] = frozenset({"preempted", "quota_yield", "host_reaped"})
 _VALID_EVIDENCE_KINDS: Final[frozenset[str]] = frozenset(
     {"measured_command", "file_line_sha256", "live_service_probe", "advisory_feed"}
 )
@@ -452,6 +451,82 @@ def _native_children(items: list[dict[str, object]]) -> dict[str, list[str]]:
     return children
 
 
+def _history_rows(value: object) -> list[dict[str, object]] | None:
+    """Distinguish malformed history from an empty list of records."""
+    if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
+        return None
+    return value
+
+
+def _receipt_history_valid(value: object, *, execution: bool) -> bool:
+    """Validate transcript lists before examining execution or review evidence."""
+    rows = _history_rows(value)
+    if rows is None or (execution and not rows):
+        return False
+    for row in rows:
+        refs = row.get("transcripts")
+        if not isinstance(refs, list) or not refs or not all(map(_is_valid_transcript_ref, refs)):
+            return False
+        if execution and not row.get("host"):
+            return False
+    return True
+
+
+def _item_history(
+    item: dict[str, object], field: str, out: list[ValidationFinding]
+) -> list[dict[str, object]]:
+    """Report malformed actor histories before checking separation and retries."""
+    rows = _history_rows(item.get(field, []))
+    if rows is None:
+        out.append(ValidationFinding("VAL-04", str(item.get("id", "")), f"invalid {field} history"))
+        return []
+    return rows
+
+
+def _execution_expiries(
+    item_id: str,
+    item: dict[str, object],
+    segments: list[dict[str, object]],
+    out: list[ValidationFinding],
+) -> int:
+    """Reconcile execution histories once, excluding review and landing leases."""
+    count = sum(seg.get("ended_by") == "lease_expired" for seg in segments)
+    receipt = item.get("receipt")
+    if item.get("state") != "done" or not isinstance(receipt, dict):
+        return count
+    history = _history_rows(receipt.get("segments")) or []
+    reasons = [seg["ended_by"] for seg in history if "ended_by" in seg]
+    if not reasons:  # Legacy transcript references carry no execution outcomes.
+        return count
+    reported = reasons.count("lease_expired")
+    if len(reasons) != len(history) or ("segments" in item and reported != count):
+        out.append(ValidationFinding("VAL-11", item_id, "inconsistent execution expiry history"))
+    return max(count, reported)
+
+
+def _check_attempts(
+    item_id: str,
+    item: dict[str, object],
+    segments: list[dict[str, object]],
+    out: list[ValidationFinding],
+) -> None:
+    # VAL-11 counts expired leases only. A clean handoff consumes no attempt.
+    unclean = _execution_expiries(item_id, item, segments, out)
+    cap = item.get("max_unclean_attempts")
+    if "max_unclean_attempts" not in item:
+        if unclean:
+            out.append(ValidationFinding("VAL-11", item_id, "missing max_unclean_attempts"))
+    elif type(cap) is not int or cap < 0:
+        out.append(ValidationFinding("VAL-11", item_id, "invalid max_unclean_attempts"))
+    elif unclean > cap:
+        out.append(
+            ValidationFinding("VAL-11", item_id, "unclean lease_expired attempt cap exceeded")
+        )
+    remaining = item.get("scratch_reaped_bytes_remaining", 0)
+    if type(remaining) is not int or remaining != 0:
+        out.append(ValidationFinding("VAL-11", item_id, "scratch directory not reaped to 0 B"))
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
@@ -477,8 +552,8 @@ def _check_item_rules(
     _check_conditions(gates, item.get("gate_context", {}), item_id, state == "done", out)
 
     # VAL-04 & VAL-16: All-segment cross-vendor & cross-seat separation
-    segments = cast(list[dict[str, object]], item.get("segments", []))
-    reviews = cast(list[dict[str, object]], item.get("reviews", []))
+    segments = _item_history(item, "segments", out)
+    reviews = _item_history(item, "reviews", out)
     active_seats: set[str] = set()
     active_vendors: set[str] = set()
     for seg in segments:
@@ -551,18 +626,7 @@ def _check_item_rules(
                     ValidationFinding("VAL-10", item_id, "verified_qualified lacks qualification")
                 )
 
-    # VAL-11: attempt cap counts ONLY unclean lease_expired; zero-fault yields exempt; 0 B scratch
-    unclean = sum(
-        1
-        for seg in segments
-        if seg.get("ended_by") == "lease_expired" and seg.get("ended_by") not in _ZERO_FAULT_ENDS
-    )
-    if unclean > int(cast(int, item.get("max_unclean_attempts", 3))):
-        out.append(
-            ValidationFinding("VAL-11", item_id, "unclean lease_expired attempt cap exceeded")
-        )
-    if int(cast(int, item.get("scratch_reaped_bytes_remaining", 0))) != 0:
-        out.append(ValidationFinding("VAL-11", item_id, "scratch directory not reaped to 0 B"))
+    _check_attempts(item_id, item, segments, out)
 
     # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
     if kind != "container":
@@ -586,28 +650,13 @@ def _check_item_rules(
         if not isinstance(receipt, dict):
             out.append(ValidationFinding("VAL-15", item_id, "done item missing completion receipt"))
         else:
-            r_segs = cast(list[dict[str, object]], receipt.get("segments", []))
-            r_revs = cast(list[dict[str, object]], receipt.get("reviews", []))
-            if not r_segs or any(
-                not cast(list[object], s.get("transcripts", []))
-                or not all(
-                    _is_valid_transcript_ref(t) for t in cast(list[object], s["transcripts"])
-                )
-                or not s.get("host")
-                for s in r_segs
-            ):
+            if not _receipt_history_valid(receipt.get("segments"), execution=True):
                 out.append(
                     ValidationFinding(
                         "VAL-15", item_id, "receipt segments missing typed transcripts/host"
                     )
                 )
-            if any(
-                not cast(list[object], r.get("transcripts", []))
-                or not all(
-                    _is_valid_transcript_ref(t) for t in cast(list[object], r["transcripts"])
-                )
-                for r in r_revs
-            ):
+            if not _receipt_history_valid(receipt.get("reviews", []), execution=False):
                 out.append(
                     ValidationFinding(
                         "VAL-15", item_id, "receipt reviews missing typed transcripts (E1)"

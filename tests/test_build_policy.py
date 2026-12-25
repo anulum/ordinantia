@@ -17,6 +17,7 @@ from ordinantia import delivery, landing, seats, service_store, work_graph
 from ordinantia.build_policy import InputProof, pipeline_inputs, require_completed_inputs
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
 from ordinantia.service import BuildPermit, BuildPolicy, ResourceBudget
+from tests.hang_guard import HANG_GUARD_NS, HANG_GUARD_SECONDS
 from tests.test_admission import Signer
 from tests.test_publication import snapshot
 from tests.test_work_graph import definition
@@ -228,3 +229,174 @@ def test_pipeline(
             build(db, seat, "ABC-2")
         db.execute("UPDATE uwg_items SET state='done'")
         assert land(db, seat, "ABC-2") is finish
+
+
+def test_scheduler_permits(tmp_path: Path) -> None:
+    """One signed policy controls both what the channel sends and what can interrupt."""
+    import io
+    import json
+    from dataclasses import replace
+    from time import monotonic_ns
+
+    from ordinantia.board import BoardAdmission
+    from ordinantia.build_policy import (
+        bind_board_permits,
+        bind_preemption_permit,
+        export_retry_item,
+    )
+    from ordinantia.cli import main
+    from ordinantia.journal import Request
+    from ordinantia.service import Preemption
+    from tests.test_service_store import _append
+
+    rows = {"ABC-2": definition("ABC-2")}
+    source = snapshot(tmp_path / "work.git", rows)
+    signer = Signer("uwg_service")
+    proof = signer.sign(work_graph.DOMAIN, source.statement())
+    peer = delivery.SessionIdentity(delivery.Destination("loop", "ABC/worker"), "key", "operator")
+    seat = seats.SeatBinding(peer, "tag", "ABC", "vendor", "model", "host", "a" * 64, b"a" * 32)
+    digest = str(rows["ABC-2"]["definition_sha256"])
+    now = datetime.now(UTC)
+    permit = BuildPermit(
+        "ABC/worker",
+        "ABC-2",
+        digest,
+        "standard",
+        1,
+        now + timedelta(seconds=HANG_GUARD_SECONDS),
+        (ResourceBudget(32, 4, 24, 0, 8),),
+    )
+    allowed: BuildPermit | None = permit
+    resolve = require_completed_inputs(
+        lambda *_: allowed, source, proof, signer.bundle, current=lambda: source
+    )
+    interrupt = Preemption("ABC-2", "P0", "P1", now + timedelta(seconds=2 * HANG_GUARD_SECONDS))
+    req = Request("other", "stop", "ABC", "ABC-1", "work.preempt", {"contender": "ABC-2"})
+    with service_store.open_journal(tmp_path / "journal.db", provision=True) as db:
+        mark = _append(db, "init")
+        base = BoardAdmission(
+            "ABC", mark, {"ABC-2": digest}, frozenset({"ABC-2"}), monotonic_ns() + 2 * HANG_GUARD_NS
+        )
+        with pytest.raises(PermissionError, match="inactive"):
+            bind_board_permits(db, resolve, seat, base)
+        with db:
+            db.execute("BEGIN")
+            with pytest.raises(PermissionError, match="stale scheduler"):
+                bind_board_permits(db, resolve, seat, replace(base, mark=replace(mark, uwgseq=2)))
+            with pytest.raises(PermissionError, match="stale scheduler"):
+                bind_board_permits(
+                    db, resolve, seat, replace(base, mark=replace(mark, event_sha256="f" * 64))
+                )
+            with pytest.raises(PermissionError, match="missing contender"):
+                bind_preemption_permit(db, resolve, seat, interrupt)
+            db.executemany(
+                "INSERT INTO uwg_items(item_id,namespace,state,definition_sha256,"
+                "unclean_attempt_count) "
+                "VALUES (?,'ABC',?,?,?)",
+                [("ABC-1", "in_progress", "b" * 64, 0), ("ABC-2", "ready", digest, 2)],
+            )
+            for invalid in (None, replace(permit, expires=now), replace(permit, seat="wrong")):
+                allowed = invalid
+                with pytest.raises(PermissionError):
+                    bind_board_permits(db, resolve, seat, base)
+            allowed = permit
+            with pytest.raises(ValueError, match="digest"):
+                bind_board_permits(
+                    db, resolve, seat, replace(base, definition_pins={"ABC-2": "c" * 64})
+                )
+
+        def enqueue(attempt: delivery.DeliveryAttempt, wire: bytes) -> bool:
+            assert attempt.payload_sha256 == jcs_sha256(json.loads(wire))
+            sent.append(wire)
+            return True
+
+        offline: dict[str, object] = {
+            "id": "ABC-2",
+            "definition_sha256": digest,
+            "state": "ready",
+            "owner_group": "ABC",
+            "kind": "task",
+            "class": "feature",
+            "severity": "P1",
+            "intake": "sarif:1",
+            "estimate_hours": 1,
+            "segments": [
+                {"ended_by": reason} for reason in ("lease_expired", "quota_yield", "lease_expired")
+            ],
+        }
+        sent: list[bytes] = []
+        for cap in (1, 2):
+            allowed = replace(permit, max_unclean_attempts=cap)
+            with db:
+                db.execute("BEGIN")
+                grant = bind_board_permits(db, resolve, seat, base)
+                priority = bind_preemption_permit(db, resolve, seat, interrupt)
+                assert priority.protected_from == permit.expires
+                assert grant.expires_ns < base.expires_ns
+                if cap == 1:
+                    with pytest.raises(PermissionError, match="denied"):
+                        priority.check(db, req, now)
+                else:
+                    priority.check(db, req, now)
+            exported = export_retry_item(db, offline, current=iter([grant, grant]).__next__)
+            assert exported["max_unclean_attempts"] == cap
+            assert exported["segments"] is not offline["segments"]
+            assert "max_unclean_attempts" not in offline
+            assert "max_unclean_attempts" not in rows["ABC-2"]
+            path = tmp_path / "retry.json"
+            path.write_text(canonicalise_jcs({"items": [exported]}), encoding="utf-8")
+            output = io.StringIO()
+            args = [
+                "validate",
+                "--offline",
+                "--root",
+                str(tmp_path),
+                "--bundle",
+                str(path),
+                "--json",
+            ]
+            assert main(args, stdout=output) == (2 if cap == 1 else 0)
+            findings = json.loads(output.getvalue())["issues"]
+            assert [f["rule"] for f in findings] == (["VAL-11"] if cap == 1 else [])
+            channel = delivery.BoardChannel(
+                peer, "session", "ABC", current=lambda *_, bound=grant: bound
+            )
+            channel.dispatch(db, list(rows.values()), enqueue=enqueue)
+            channel.close()
+        assert json.loads(sent[0])["records"] == []
+        assert [r["id"] for r in json.loads(sent[1])["records"]] == ["ABC-2"]
+        assert all(b"attempt_caps" not in wire for wire in sent)
+
+        def project(value: dict[str, object], *decisions: BoardAdmission | None) -> None:
+            export_retry_item(db, value, current=iter(decisions).__next__)
+
+        for bad in (
+            None,
+            base,
+            replace(grant, admitted=frozenset()),
+            replace(grant, expires_ns=0),
+            replace(grant, definition_pins={}),
+            replace(grant, mark=replace(mark, uwgseq=2)),
+        ):
+            with pytest.raises(PermissionError):
+                project(offline, bad, bad)
+        with pytest.raises(PermissionError, match="withdrawn"):
+            project(offline, grant, replace(grant))
+        changes: tuple[dict[str, object], ...] = (
+            {"segments": None},
+            {"segments": [{}]},
+            {"segments": []},
+            {"max_unclean_attempts": True},
+            {"max_unclean_attempts": 1},
+            {"state": "done"},
+            {"definition_sha256": "b" * 64},
+        )
+        for change in changes:
+            with pytest.raises(ValueError):
+                project({**offline, **change}, grant, grant)
+        with db:
+            db.execute("INSERT INTO uwg_cleanup VALUES ('ABC-2',1,'worker')")
+            with pytest.raises(PermissionError, match="dedicated"):
+                project(offline, grant, grant)
+        with pytest.raises(PermissionError, match="stale"):
+            project(offline, grant, grant)

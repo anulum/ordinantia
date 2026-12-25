@@ -954,6 +954,19 @@ def test_board_admission_lifetime() -> None:
             return project_admitted_board(db, "ABC", items, current=iter(checks).__next__)
 
         assert project(decision, decision)["counts"] == {"total": 2, "ready": 1, "claimable": 1}
+        with db:
+            db.execute("UPDATE uwg_items SET unclean_attempt_count=2 WHERE item_id='ABC-2'")
+        assert project(decision, decision)["records"] == []
+        caps = {"ABC-2": 1}
+        denied = replace(decision, attempt_caps=caps)
+        caps["ABC-2"] = 2
+        assert project(denied, denied)["records"] == []
+        allowed = replace(decision, attempt_caps=caps)
+        assert project(allowed, allowed)["counts"] == {"total": 2, "ready": 1, "claimable": 1}
+        for cap in (True, -1):
+            invalid = replace(decision, attempt_caps={"ABC-2": cap})
+            with pytest.raises(ValueError, match="invalid attempt cap"):
+                project(invalid, invalid)
         with pytest.raises(ValueError, match="invalid board admission"):
             replace(decision, admitted=frozenset({"DEF-1"}))
         with pytest.raises(ValueError, match="missing"):
@@ -2454,6 +2467,13 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                     )
                 )
             preempt = interrupt("ABC-3")
+            with db:
+                db.execute("UPDATE uwg_items SET unclean_attempt_count=2 WHERE item_id='ABC-3'")
+            for cap in (0, 1, True, -1):
+                priority = replace(urgent, max_unclean_attempts=cap)
+                with pytest.raises(PermissionError, match="denied"):
+                    resumed.dispatch(preempt)
+            priority = replace(urgent, max_unclean_attempts=2)
             assert not resumed.dispatch(preempt).replayed
             priority = None
             assert resumed.dispatch(preempt).replayed
@@ -3114,6 +3134,14 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 "preempted",
                 "submitted",
             ]
+            expiries = db.execute(
+                "SELECT count(*) FROM uwg_events WHERE subject='ABC-1' "
+                "AND type='li.anulum.uwg.work.lease_expire'"
+            ).fetchone()[0]
+            assert expiries == 2 - fewer_events
+            offline = {"id": "ABC-1", "state": "done", "receipt": predicate}
+            findings = validate_work_bundle({"items": [offline]})
+            assert not any(f.rule == "VAL-11" for f in findings)
             assert [x["repository"] for x in predicate["work"]] == ["repo", "second"]
             assert db.execute(
                 "SELECT state,current_epoch FROM uwg_items WHERE item_id='ABC-1'"
@@ -3435,7 +3463,10 @@ def test_host_expiry_and_cleanup(tmp_path: Path) -> None:
                     ).fetchone()
                 )
                 ranks = {job.item: Rank(mark, "a" * 64, "P0", 1.0) for job in jobs}
-                summary = board_summary(db, "ABC", mark, ranks)
+                assert board_summary(db, "ABC", mark, ranks)["records"] == []
+                summary = board_summary(
+                    db, "ABC", mark, ranks, attempt_caps={job.item: 1 for job in jobs}
+                )
                 assert summary["counts"] == {"total": 2, "ready": 2, "claimable": len(expected)}
                 assert {
                     row["id"] for row in cast(list[dict[str, str]], summary["records"])

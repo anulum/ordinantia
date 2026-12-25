@@ -28,7 +28,7 @@ from ordinantia.validator import (
     validate_work_bundle,
 )
 
-_Policy = tuple[str, frozenset[str]]
+_Policy = tuple[str, frozenset[str], bool]
 
 
 def _lane_policies(registry: RegistrySnapshot, keys: set[str]) -> dict[tuple[str, str], _Policy]:
@@ -75,25 +75,48 @@ def _lane_entry(row: object, keys: set[str]) -> tuple[str, _Policy]:
     code, policy = row.get("code"), row.get("lane_policy")
     if not isinstance(code, str) or policy not in ("standard", "security_non_openai"):
         raise ValueError("invalid lane policy")
-    return code, (policy, _binding(row, keys))
+    return code, (policy, _binding(row, keys), "exclusive_seat_constraint" in row)
+
+
+def _assignment_checks(
+    owner: str, targets: set[str], records: dict[str, Record], issues: set[str]
+) -> None:
+    """Name the decision needed without echoing a repository or seat."""
+    for key in targets.intersection(records):
+        repo = records[key]
+        if repo["owner_group"] != owner:
+            issues.add("confirm_cross_group")
+        if repo.get("owner_resolution_needed"):
+            issues.add("confirm_repository_owner")
+        if "exclusive_seat_constraint" in repo:
+            issues.add("confirm_restricted_assignment")
 
 
 def _target_checks(
-    items: list[Record], registry: RegistrySnapshot, issues: dict[str, set[str]]
+    items: list[Record],
+    registry: RegistrySnapshot,
+    issues: dict[str, set[str]],
+    *,
+    check_assignments: bool,
 ) -> None:
     repos = cast(list[Record], load_repositories(registry)["repositories"])
-    keys = {str(repo["repo_key"]) for repo in repos}
+    records = {str(repo["repo_key"]): repo for repo in repos}
+    keys = set(records)
     policies = _lane_policies(registry, keys)
     for item in items:
         local = issues[str(item["id"])]
         targets = set(cast(list[str], item["repositories"]))
+        if check_assignments:
+            _assignment_checks(str(item["owner_group"]), targets, records, local)
         if not keys.issuperset(targets):
             local.add("unknown_repository")
         policy = policies.get((str(item["owner_group"]), str(item["lane"])))
         if policy is None:
             local.add("unknown_lane")
             continue
-        expected, bound = policy
+        expected, bound, restricted = policy
+        if check_assignments and restricted:
+            local.add("confirm_restricted_assignment")
         if expected != item["lane_policy"]:
             local.add("lane_policy_mismatch")
         if bound and bound.isdisjoint(targets):
@@ -197,6 +220,7 @@ def closed_review(
     schema: WorkItemSchema,
     *,
     migration: bool = True,
+    check_assignments: bool = False,
 ) -> tuple[list[Record], Record]:
     """Report when invalid shapes prevent checking closure for the entire batch."""
     if validate_registries(registry):
@@ -210,7 +234,9 @@ def closed_review(
     ids = {str(item["id"]) for item in items}
     issues: dict[str, set[str]] = defaultdict(set)
     aliases = _alias_owners(items)
-    _target_checks(items, registry, issues)
+    _target_checks(items, registry, issues, check_assignments=check_assignments)
+    if check_assignments:
+        metadata["assignments_checked"] = True
     for position, item in enumerate(items, 1):
         local = issues[str(item["id"])]
         _local_checks(item, ids, local, migration=migration)

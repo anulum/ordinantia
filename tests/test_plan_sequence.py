@@ -366,3 +366,61 @@ def test_unresolved_answers_hold_the_revision(tmp_path: Path) -> None:
     base = _call(history, "plan-head")[1]["base"]
     assert _advance(history, draft, base)[0] == 4
     assert list(history.iterdir()) == [prior] and prior.read_bytes() == before
+
+
+def test_assignment_review(tmp_path: Path) -> None:
+    """Expose the same holds as append without changing ordinary graph review."""
+
+    def review(path: Path, *flags: str) -> tuple[int, dict[str, Any]]:
+        stream = io.StringIO()
+        code = main(["review-drafts", "--file", str(path), *flags], stdout=stream)
+        assert "private" not in stream.getvalue()
+        return code, json.loads(stream.getvalue())
+
+    first = _draft(tmp_path / "candidate", "private")
+    flags = ["--check-assignments", *_pins()]
+    assert review(first, "--check-assignments")[0] == 4
+    assert review(first, *flags)[1]["assignments_checked"] is True
+    assert "assignments_checked" not in review(first, *_pins())[1]
+    broken = tmp_path / "broken"
+    broken.write_text(json.dumps([{**json.loads(first.read_bytes())[0], "extra": True}]))
+    skipped = review(broken, *flags)[1]
+    assert skipped["closure_skipped"] == "schema" and "assignments_checked" not in skipped
+    other = _draft(tmp_path / "second", "private", "beta-engine")
+    assert "confirm_cross_group" in review(other, *flags)[1]["findings"][0]["issues"]
+    unknown = _draft(tmp_path / "unknown", "private", "unknown")
+    assert "unknown_repository" in review(unknown, *flags)[1]["findings"][0]["issues"]
+    for name, key, value in (
+        ("lanes/ALPHA.json", "exclusive_seat_constraint", "private"),
+        ("repositories.json", "owner_resolution_needed", True),
+        ("repositories.json", "exclusive_seat_constraint", "private"),
+    ):
+        registry = tmp_path / (key + name.split("/")[0])
+        shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+        target = registry / name
+        data = json.loads(target.read_bytes())
+        data[name.split("/")[0].split(".")[0]][0][key] = value
+        target.write_text(json.dumps(data))
+        pins = _pins(registry)
+        assert review(first, *pins)[0] == 0
+        expected = "confirm_repository_owner" if value is True else "confirm_restricted_assignment"
+        for mode in ("--closed-plan", "--closed-migration"):
+            code, report = review(first, "--check-assignments", mode, *pins[1:])
+            assert code == 2 and report["permitted_effects"] == []
+            (finding,) = report["findings"]
+            assert finding["position"] == 1 and expected in finding["issues"]
+    rows = json.loads(other.read_bytes()) + json.loads(first.read_bytes())
+    rows[1].update(id="ALPHA-2", edges=[{"kind": "depends_on", "target": "ALPHA-1"}])
+    for row in rows:
+        del row["definition_sha256"]
+    batch = tmp_path / "batch"
+    batch.write_text(json.dumps(rows))
+    plan = tmp_path / "review"
+    plan_revision(batch, expected=None, output=plan)
+    code, report = review(plan, *flags)
+    assert code == 2
+    assert report["findings"][1] == {
+        "position": 2,
+        "issues": ["blocked_dependency"],
+        "incomplete_gates": [],
+    }

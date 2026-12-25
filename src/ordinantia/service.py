@@ -181,11 +181,15 @@ class Preemption:
     contender_band: str
     active_band: str
     protected_from: datetime
+    # Copy the contender's current BuildPermit limit. Without it, withhold retries.
+    max_unclean_attempts: int = 0
 
     def check(self, db: sqlite3.Connection, req: Request, now: datetime) -> None:
         """Require a runnable P0 in the same queue before the protected tail."""
         if (
-            self.contender != req.params["contender"]
+            type(self.max_unclean_attempts) is not int
+            or self.max_unclean_attempts < 0
+            or self.contender != req.params["contender"]
             or self.contender_band != "P0"
             or self.active_band not in ("P1", "P2", "P3", "P4")
             or self.protected_from.utcoffset() is None
@@ -195,9 +199,10 @@ class Preemption:
                 "ON urgent.namespace=active.namespace "
                 "WHERE active.namespace=? AND active.item_id=? AND active.state='in_progress' "
                 "AND urgent.item_id=? AND urgent.state='ready' "
+                "AND urgent.unclean_attempt_count<=? "
                 "AND NOT EXISTS (SELECT 1 FROM uwg_cleanup WHERE item_id=urgent.item_id) "
                 "AND NOT EXISTS (SELECT 1 FROM uwg_leases WHERE item_id=urgent.item_id)",
-                (req.namespace, req.subject, self.contender),
+                (req.namespace, req.subject, self.contender, self.max_unclean_attempts),
             ).fetchone()
         ):
             raise PermissionError("preemption denied")

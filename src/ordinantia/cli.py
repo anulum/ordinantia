@@ -466,6 +466,7 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
             expected=args.expect_source_sha256,
             closed_migration=args.closed_migration,
             closed_plan=args.closed_plan,
+            check_assignments=args.check_assignments,
             expected_registry=args.expect_registry_sha256,
             expected_work_schema=args.expect_work_schema_sha256,
         )
@@ -879,6 +880,11 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
     )
     review.add_argument("--file", type=Path, required=True)
     review.add_argument("--expect-source-sha256", help="Require this exact source file SHA-256.")
+    review.add_argument(
+        "--check-assignments",
+        action="store_true",
+        help="Include owner and restricted assignment holds in a closed plan or migration review.",
+    )
     closure = review.add_mutually_exclusive_group()
     closure.add_argument(
         "--closed-plan",
