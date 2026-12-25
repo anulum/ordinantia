@@ -311,6 +311,11 @@ contents are `{"work_schema_sha256":"<digest>"}` followed by one LF, with
 the independently approved lowercase SHA-256 in place of `<digest>`.
 Both `plan-head` and `plan-advance` check the marker when present. On
 mismatch, stop and consult the custodian. Never delete it to retry.
+A well-formed marker naming a different schema returns exit 4 with
+`status` set to `invalid_input` and `reason` set to `history_schema_mismatch`.
+Compare `schemas["work_item.v1.schema.json"]` from both
+`ordinantia schema-catalog --json` and `synapse work schema-catalog --json`
+with the approved digest. Older clients can omit the reason.
 Unmarked histories work as before. Keep independent receipts
 and restrict write access. Individual file reads do not check the marker.
 

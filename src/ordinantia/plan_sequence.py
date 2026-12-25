@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import cast
 
@@ -22,6 +23,10 @@ from ordinantia.registries import RegistrySnapshot, load_lanes, load_repositorie
 from ordinantia.schema_validation import WorkItemSchema
 
 
+class HistorySchemaMismatch(ValueError):
+    """The history names a different work item schema from the client."""
+
+
 def _slot(directory: Path, number: int) -> Path:
     return directory / f"revision-{number:08d}.json"
 
@@ -31,8 +36,11 @@ def _revision_number(entry: Path) -> int | None:
     if entry.name == "work-schema.json":
         # Older readers refuse this unnumbered JSON file before they can append.
         marker = rigor_json({"work_schema_sha256": WorkItemSchema().sha256})
-        if bounded_bytes(entry) != (marker + "\n").encode("utf-8"):
-            raise ValueError("incompatible history schema")
+        raw = bounded_bytes(entry)
+        if raw != (marker + "\n").encode("utf-8"):
+            if re.fullmatch(rb'\{"work_schema_sha256":"[a-f0-9]{64}"\}\n', raw):
+                raise HistorySchemaMismatch("incompatible history schema")
+            raise ValueError("invalid history marker")
         return None
     if not entry.name.startswith("revision-"):
         if entry.suffix == ".json":

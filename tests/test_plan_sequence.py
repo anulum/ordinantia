@@ -144,12 +144,37 @@ def test_history_schema_marker(tmp_path: Path) -> None:
         b"{}",
         expected + b" ",
         expected.replace(b"sha256", b"other"),
-        b'{"work_schema_sha256":"' + b"0" * 64 + b'"}\n',
+        b'{"work_schema_sha256":"' + b"A" * 64 + b'"}\n',
+        expected + b"\n",
+        b'{"work_schema_sha256":"private-marker"}\n',
     ):
         marker.write_bytes(invalid)
-        assert _call(folder, "plan-head")[0] == 4
-        assert _advance(folder, second, start["base"])[0] == 4
+        for command, result in (
+            ("plan-head", _call(folder, "plan-head")),
+            ("plan-advance", _advance(folder, second, start["base"])),
+        ):
+            assert result == (4, {"command": command, "mode": "offline", "status": "invalid_input"})
         assert not (folder / "revision-00000002.json").exists()
+    original = {path.name: path.read_bytes() for path in folder.iterdir() if path != marker}
+    foreign = b'{"work_schema_sha256":"' + b"0" * 64 + b'"}\n'
+    marker.write_bytes(foreign)
+    for command, result in (
+        ("plan-head", _call(folder, "plan-head")),
+        ("plan-advance", _advance(folder, second, start["base"])),
+    ):
+        assert result == (
+            4,
+            {
+                "command": command,
+                "mode": "offline",
+                "status": "invalid_input",
+                "reason": "history_schema_mismatch",
+            },
+        )
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == {
+            **original,
+            marker.name: foreign,
+        }
     marker.unlink()
     other = tmp_path / "other"
     other.write_bytes(expected)

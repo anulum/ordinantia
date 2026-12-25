@@ -480,22 +480,35 @@ def _plan_command(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.jcs import canonicalise_jcs, rigor_json
 
     if args.work_command in {"plan-head", "plan-advance"}:
-        from ordinantia.plan_sequence import advance_plan, plan_head
+        from ordinantia.plan_sequence import HistorySchemaMismatch, advance_plan, plan_head
 
-        receipt = (
-            plan_head(args.directory)
-            if args.work_command == "plan-head"
-            else advance_plan(
-                args.directory,
-                args.base,
-                args.file,
-                args.expect_sha256,
-                registry_dir=args.closed_plan or args.closed_migration,
-                registry_pin=args.expect_registry_sha256,
-                schema_pin=args.expect_work_schema_sha256,
-                migration=args.closed_migration is not None,
+        try:
+            receipt = (
+                plan_head(args.directory)
+                if args.work_command == "plan-head"
+                else advance_plan(
+                    args.directory,
+                    args.base,
+                    args.file,
+                    args.expect_sha256,
+                    registry_dir=args.closed_plan or args.closed_migration,
+                    registry_pin=args.expect_registry_sha256,
+                    schema_pin=args.expect_work_schema_sha256,
+                    migration=args.closed_migration is not None,
+                )
             )
-        )
+        except HistorySchemaMismatch:
+            _emit(
+                {
+                    "command": args.work_command,
+                    "mode": "offline",
+                    "status": "invalid_input",
+                    "reason": "history_schema_mismatch",
+                },
+                as_json=args.json,
+                stream=stream,
+            )
+            return 4
         stream.write(canonicalise_jcs(receipt) + "\n")
         return 2 if receipt.get("status") == "revision_conflict" else 0
     from ordinantia.plans import plan_revision
