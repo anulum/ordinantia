@@ -88,6 +88,7 @@ def exercise(
     rigor_version: str = "0.1.0+test",
     *,
     qualified: bool = False,
+    withdraw: bool = False,
 ) -> None:
     """Accept a real issuer for cross-project replay without a runtime dependency."""
     pilot = Pilot(path)
@@ -245,6 +246,8 @@ def exercise(
         candidate = "d" * 64
         transcript = "e" * 64
 
+        plan_in_force = True
+
         def host(auth: publication.Authority | None) -> ExecutionService:
             return ExecutionService(
                 "loop",
@@ -284,7 +287,7 @@ def exercise(
                     approved.snapshot,
                     approved.graph_envelope,
                     approved.service_key,
-                    current=lambda: source,
+                    current=lambda: source if plan_in_force else None,
                 ),
             )
 
@@ -798,6 +801,15 @@ def exercise(
             done = live.dispatch(finish)
             assert json.loads(done.response_jcs)["state"] == "done"
             assert live.dispatch(finish).replayed
+            if withdraw:
+                plan_in_force = False
+                before = list(journal.verified_digests(db))
+                assert len(before) == 15
+                with pytest.raises(PermissionError, match="inactive build graph"):
+                    live.dispatch(dependent)
+                assert list(journal.verified_digests(db)) == before
+                assert not db.execute("SELECT 1 FROM uwg_leases WHERE item_id='ABC-2'").fetchall()
+                return
             released = live.dispatch(dependent)
             assert json.loads(released.response_jcs)["epoch"] == 2
             assert live.dispatch(dependent).replayed
@@ -834,6 +846,11 @@ def exercise(
 def test_publication(tmp_path: Path, qualified: bool) -> None:
     """Exercise verified batch admission through claim and rollback."""
     exercise(tmp_path, issue, qualified=qualified)
+
+
+def test_withdrawn_after_completion(tmp_path: Path) -> None:
+    """A completed input cannot authorize a claim under a withdrawn plan."""
+    exercise(tmp_path, issue, withdraw=True)
 
 
 def test_structured_plan_validation() -> None:
