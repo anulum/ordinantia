@@ -111,7 +111,7 @@ def test_conflict(case: Case) -> None:
 
 
 def test_authority(case: Case) -> None:
-    """Reject stale authority, missing independent stores and unauthorized reads."""
+    """Reject stale authority, missing independent stores and unauthorised reads."""
     r, log, rec, _ = case
     for alt, reason in (
         (replace(r, generation=6), "generation_mismatch"),

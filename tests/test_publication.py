@@ -849,7 +849,7 @@ def test_publication(tmp_path: Path, qualified: bool) -> None:
 
 
 def test_withdrawn_after_completion(tmp_path: Path) -> None:
-    """A completed input cannot authorize a claim under a withdrawn plan."""
+    """A completed input cannot authorise a claim under a withdrawn plan."""
     exercise(tmp_path, issue, withdraw=True)
 
 

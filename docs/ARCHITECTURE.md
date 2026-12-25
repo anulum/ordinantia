@@ -616,7 +616,7 @@ Independence from every builder and the normal resource,
 seat and cleanup checks still apply. The service retains both decisions.
 Only a fresh final review can support landing. If the candidate bytes
 change, this path is unavailable. A new submission requires separate
-authorization. If the new review expires, use the normal cleanup and
+authorisation. If the new review expires, use the normal cleanup and
 submitted review path with the host's required review policy.
 
 ### Withdraw a seat or permission during a write
@@ -1056,7 +1056,7 @@ Supply a private mapping from (consumer ID, producer ID) to
 `InputProof(current_epoch, digest)`. Verify publication, signatures and
 scope independently before approving each pair. Revoke and replace both
 policies together when the approval changes. The journal is trusted local
-service state. A digest supplied by a worker cannot authorize a start.
+service state. A digest supplied by a worker cannot authorise a start.
 
 | Explicit blocking requirement | Host-approved digest | Start | Land |
 | --- | --- | --- | --- |

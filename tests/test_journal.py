@@ -2297,7 +2297,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
         from ordinantia import verification
         from ordinantia.service import ReviewPermit
 
-        authorization: verification.ReviewEvidence | None = None
+        authorisation: verification.ReviewEvidence | None = None
         attested: str | None = None
         from ordinantia import completion, landing, receipts
 
@@ -2321,7 +2321,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
             clock=lambda: clock,
             build_policy=policy,
             review_policy=lambda *_: approval,
-            verification_evidence=lambda *_: authorization,
+            verification_evidence=lambda *_: authorisation,
             landing_policy=lambda *_: authority,
             local_landing=lambda *_: local,
             completion_policy=completion_policy,
@@ -2663,12 +2663,12 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                     dict(report, disposition="changes_requested"),
                     dict(report, qualification="unexpected"),
                 ):
-                    authorization = verification.ReviewEvidence(
+                    authorisation = verification.ReviewEvidence(
                         invalid_report, {}, bundle, str(invalid_report["disposition"])
                     )
                     with pytest.raises(PermissionError, match="evidence|disposition"):
                         resumed.dispatch(verification_frame(9, jcs_sha256(invalid_report)))
-            authorization = None
+            authorisation = None
             digest = commitment(
                 "ABC", "ABC-1", "reviewer", 11, pin, candidate, result_digest, nonce
             )
@@ -2698,22 +2698,22 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                     ed,
                     pq,
                 )
-                authorization = verification.ReviewEvidence(
+                authorisation = verification.ReviewEvidence(
                     weak, weak_signed, bundle, "verified_qualified", definition=graph["ABC-1"]
                 )
                 weak_frame = dict(
                     reviewer, method="verify", body=dict(item, key="weak", params=weak_params)
                 )
-                weak_evidence = authorization
+                weak_evidence = authorisation
                 for bad_definition in (
                     None,
                     graph["EXT-1"],
                     dict(graph["ABC-1"], definition_sha256="0" * 64),
                 ):
-                    authorization = replace(weak_evidence, definition=bad_definition)
+                    authorisation = replace(weak_evidence, definition=bad_definition)
                     with pytest.raises(PermissionError, match="acceptance definition"):
                         resumed.dispatch(weak_frame)
-                authorization = weak_evidence
+                authorisation = weak_evidence
                 with pytest.raises(PermissionError, match="insufficient acceptance review"):
                     resumed.dispatch(weak_frame)
                 assert not db.execute(
@@ -2734,7 +2734,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                     ed,
                     pq,
                 )
-                authorization = verification.ReviewEvidence(
+                authorisation = verification.ReviewEvidence(
                     preliminary, signed, bundle, "verified_interface"
                 )
                 first = dict(
@@ -2745,7 +2745,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 result = resumed.dispatch(first)
                 assert json.loads(result.response_jcs)["epoch"] == 10
                 assert resumed.dispatch(first).replayed
-                authorization = None
+                authorisation = None
                 approval = replace(approved, blind_review=True)
                 with pytest.raises(PermissionError, match="not reviewable"):
                     resumed.dispatch(review(reviewer, "next"))
@@ -2848,10 +2848,10 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 )
                 return verification.ReviewEvidence(report, envelope, bundle, "verified_exact")
 
-            authorization = signed_decision("b" * 64)
+            authorisation = signed_decision("b" * 64)
             with pytest.raises(PermissionError, match="scope"):
                 resumed.dispatch(verify_frame)
-            authorization = signed_decision(registration)
+            authorisation = signed_decision(registration)
             with pytest.raises(PermissionError, match="follow reveal"):
                 resumed.dispatch(verify_frame)
             clock += timedelta(microseconds=1)
@@ -3007,7 +3007,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 )
             with pytest.raises(PermissionError, match="unavailable"):
                 resumed.dispatch(land)
-            authorized = authority
+            authorised = authority
             authority = None
             with pytest.raises(PermissionError, match="designated"):
                 resumed.dispatch(land)
@@ -3043,13 +3043,13 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
                 definition=graph["ABC-1"],
             )
             local = facts
-            authority = replace(authorized, targets=(target,))
+            authority = replace(authorised, targets=(target,))
             with pytest.raises(PermissionError, match="stale landing"):
                 resumed.dispatch(land)
-            authority = replace(authorized, required_disposition="verified_interface")
+            authority = replace(authorised, required_disposition="verified_interface")
             with pytest.raises(PermissionError, match="invalid final"):
                 resumed.dispatch(land)
-            authority = authorized
+            authority = authorised
             for rejected_landing, reason in (
                 (replace(facts, action="release"), "unavailable"),
                 (replace(facts, remaining_bytes=1), "unavailable"),
@@ -3072,7 +3072,7 @@ def test_shared_work_service(tmp_path: Path, first_review: str) -> None:
             with pytest.raises(PermissionError, match="authority changed"):
                 resumed.dispatch(land)
             assert not db.execute("SELECT 1 FROM uwg_receipts").fetchone()
-            authority = authorized
+            authority = authorised
             local = facts
             before = journal.audit(db)["ABC"]
             if first_review == "blind":
