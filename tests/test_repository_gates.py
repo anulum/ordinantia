@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import runpy
 import shutil
 import struct
@@ -624,6 +625,18 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     assert current_spdx_end_year(start_2027) == 2027
 
     repo = _copy_repo(tmp_path / "git_boundary")
+    # Freeze the five historical inputs even after their live headers advance.
+    for name in (
+        "README.md",
+        "src/ordinantia/__init__.py",
+        "src/ordinantia/jcs.py",
+        "tools/preflight.py",
+        "codemeta.json.license",
+    ):
+        path = repo / name
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        header = re.sub(r"((?:1996|2020)[–-])[0-9]{4}", r"\g<1>2026", "".join(lines[:9]))
+        path.write_text(header + "".join(lines[9:]), encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     subprocess.run(
@@ -694,13 +707,10 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         encoding="utf-8",
     )
     assert validate_source_provenance(repo, now_utc=start_2027) == ()
-    assert validate_source_provenance(
+    explicit = validate_source_provenance(
         repo, now_utc=start_2027, touched_paths={"src/ordinantia/jcs.py"}
-    ) == (
-        validate_source_provenance(
-            repo, now_utc=start_2027, touched_paths={"src/ordinantia/jcs.py"}
-        )[0],
     )
+    assert [(i.path, i.code) for i in explicit] == [("src/ordinantia/jcs.py", "stale_header_year")]
 
     # Restore clean working tree for B1-B4 probes
     subprocess.run(["git", "-C", str(repo), "checkout", "--", "."], check=True)
