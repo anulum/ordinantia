@@ -817,7 +817,7 @@ def test_parent_closure(kind: str, reverse: bool) -> None:
             finding.subject for finding in validate_work_bundle(bundle) if finding.rule == "VAL-18"
         ]
 
-    assert blocked() == ["ALPHA-2"]
+    assert blocked() == ["ALPHA-2"], "native parent alone must block closure"
     assert "children" not in parent
     parent["children"] = ["ALPHA-1"]
     assert blocked() == ["ALPHA-2"]

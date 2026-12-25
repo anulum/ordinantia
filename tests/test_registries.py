@@ -406,7 +406,7 @@ def test_repository_default_lane(tmp_path: Path) -> None:
         assert validate_registries(RegistrySnapshot(root)) == refusal
     core["bound_repositories"] = ["alpha-site", "alpha-core"]
     lanes.write_text(json.dumps(doc))
-    assert validate_registries(root) == ()
+    assert validate_registries(root) == (), "default lane permits a second repository"
     namespaces = root / "namespaces.json"
     groups = json.loads(namespaces.read_bytes())
     for roster in (None, ["SEC"], ["CORE", "CORE"]):
