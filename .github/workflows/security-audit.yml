@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,16 +49,16 @@ jobs:
             8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
           tar -xzf actionlint.tar.gz actionlint
           download osv-scanner \
-            https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 \
-            fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+            https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 \
+            57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
           # Use the native engine and its bundled libraries without the Python CLI.
           base=https://files.pythonhosted.org/packages
-          directory=0b/79/02f1fcff3b474a5f46d3502f51c894bf4f1d99e401061474b0bf4cb723f0
+          directory=3f/42/7f8434f18c4a915ef59b444d074ad8a57cbec65d45df284f21654f94789d
           tags=cp310.cp311.cp312.cp313.cp314.cp315.py310.py311.py312.py313.py314.py315
           download semgrep.whl \
-            "$base/$directory/semgrep-1.189.0-$tags-none-manylinux_2_34_x86_64.whl" \
-            9e811f0c93b0ca03a3c7400aa9ba9626ff665ca077172070a0d0f97c45f88739
-          engine=semgrep-1.189.0.data/purelib/semgrep/bin
+            "$base/$directory/semgrep-1.190.0-$tags-none-manylinux_2_34_x86_64.whl" \
+            6a93bd55b979c9bbb9297bc30d6df287e38ddb77fc4102ea03247075d751cadb
+          engine=semgrep-1.190.0.data/purelib/semgrep/bin
           unzip -p semgrep.whl "$engine/semgrep-core" > osemgrep
           unzip -jq semgrep.whl "$engine/libs/*" -d libs
           chmod 755 actionlint osv-scanner osemgrep

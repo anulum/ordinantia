@@ -28,7 +28,7 @@ contents and the origin of any CI run.
 
 ## Check the rendered site
 
-Use Python 3.13 with the hashed development dependencies and Node 26.14.0.
+Use Python 3.13 with the hashed development dependencies and Node 26.15.1.
 Build the site from the repository root, then check local links relative to
 the generated site directory.
 

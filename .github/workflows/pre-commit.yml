@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,7 +31,7 @@ jobs:
           python-version: "3.13"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: "26.14.0"
+          node-version: "26.15.1"
       - name: Install locked hook dependencies
         shell: bash
         run: |
@@ -56,8 +56,8 @@ jobs:
             https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz \
             8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
           download vale.tar.gz \
-            https://github.com/vale-cli/vale/releases/download/v3.30.0/vale_3.30.0_Linux_64-bit.tar.gz \
-            7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819
+            https://github.com/vale-cli/vale/releases/download/v3.33.1/vale_3.33.1_Linux_64-bit.tar.gz \
+            72ea3b5b3fd73a06c036e30327feba0d0f90b76bb0921164be389f3feeea6bf1
           download typos.tar.gz \
             https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz \
             e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681
