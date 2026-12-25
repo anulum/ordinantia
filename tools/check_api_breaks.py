@@ -49,13 +49,28 @@ _IDENT_RE: Final[re.Pattern[str]] = re.compile(
 _BREAK_SUBSECTIONS: Final[frozenset[str]] = frozenset({"### changed", "### removed"})
 
 
-def _declared_breaking_identifiers(changelog_path: Path) -> frozenset[str] | None:
-    """Extract declared identifiers under ``## [Unreleased]`` Changed/Removed sections."""
+def _identifiers(text: str) -> set[str]:
+    """Return the names in backticks and the dotted names of a text."""
+    return {backticked or dotted for backticked, dotted in _IDENT_RE.findall(text)}
+
+
+def _declared_breaking_identifiers(root: Path) -> frozenset[str] | None:
+    """Extract the names that the unreleased changes declare as changed or removed.
+
+    They stand in the ``removal`` news fragments, and in the Changed and Removed
+    sections of ``## [Unreleased]`` for the entries older than the fragments.
+    """
     try:
-        text = changelog_path.read_text(encoding="utf-8")
+        text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+        fragments = [
+            path.read_text(encoding="utf-8")
+            for path in sorted((root / "changelog.d").glob("*.removal.md"))
+        ]
     except OSError:
         return None
     declared: set[str] = set()
+    for fragment in fragments:
+        declared |= _identifiers(fragment.rpartition("-->")[2])
     in_unreleased = False
     in_break_section = False
     for line in text.splitlines():
@@ -71,10 +86,8 @@ def _declared_breaking_identifiers(changelog_path: Path) -> frozenset[str] | Non
         if lower.startswith("### "):
             in_break_section = lower in _BREAK_SUBSECTIONS
             continue
-        if not in_break_section:
-            continue
-        for backticked, dotted in _IDENT_RE.findall(stripped):
-            declared.add(backticked or dotted)
+        if in_break_section:
+            declared |= _identifiers(stripped)
     return frozenset(declared)
 
 
@@ -118,7 +131,7 @@ def _export_base_src(repo: Repo, commit: Commit, dest: Path) -> bool:
 
 
 def _is_declared(obj_path: str, declared: frozenset[str]) -> bool:
-    """Return True when ``obj_path`` matches a declared identifier in CHANGELOG.md."""
+    """Return True when ``obj_path`` matches a declared identifier."""
     return any(tok == obj_path or obj_path.endswith(f".{tok}") for tok in declared)
 
 
@@ -130,7 +143,7 @@ def check_api_breaks(
     default_branch: str = "origin/main",
 ) -> tuple[int, tuple[str, ...]]:
     """Compare ``package`` public API at ``base`` against ``root/src`` using Griffe."""
-    declared = _declared_breaking_identifiers(root / "CHANGELOG.md")
+    declared = _declared_breaking_identifiers(root)
     if declared is None:
         return 2, ("missing_changelog",)
     with tempfile.TemporaryDirectory() as tmp:

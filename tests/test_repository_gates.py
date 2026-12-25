@@ -1085,6 +1085,29 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
     assert api_main(["--unknown-flag"], stdout=io.StringIO()) == 4
 
 
+def test_a_changed_interface_is_declared_in_a_removal_fragment(tmp_path: Path) -> None:
+    """The interface gate reads the removal fragments, and no other fragment and no header."""
+    repo = tmp_path / "repo"
+    source, fragments = repo / "src/demo/__init__.py", repo / "changelog.d"
+    source.parent.mkdir(parents=True)
+    fragments.mkdir()
+    source.write_text('"""Demo."""\n\ndef load(x: int) -> int:\n    return x\n', encoding="utf-8")
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n", encoding="utf-8")
+    who = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"]
+    for command in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "base"]):
+        subprocess.run(["git", "-C", str(repo), *who, *command], check=True)
+    changed = '"""Demo."""\n\ndef load(x: int, y: int) -> int:\n    return x + y\n'
+    source.write_text(changed, encoding="utf-8")
+    undeclared = (1, ("demo.load",))
+    assert check_api_breaks(repo, base="HEAD", package="demo") == undeclared
+    (fragments / "second.bugfix.md").write_text("`demo.load` adds two.\n", encoding="utf-8")
+    declaration = fragments / "second.removal.md"
+    declaration.write_text("<!--\ndemo.load\n-->\nAn argument is new.\n", encoding="utf-8")
+    assert check_api_breaks(repo, base="HEAD", package="demo") == undeclared
+    declaration.write_text("<!--\nheader\n-->\n`demo.load` needs `y`.\n", encoding="utf-8")
+    assert check_api_breaks(repo, base="HEAD", package="demo") == (0, ())
+
+
 def test_owner_brand_marks_reuse_override_and_kit_digests() -> None:
     """Pin REUSE override licence, licence text and Brand Kit v2 digests for all three logos."""
     expected_digests = {
