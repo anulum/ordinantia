@@ -265,6 +265,21 @@ def _entry_id(entry: dict[str, object]) -> str:
     return str(entry["practice_id"] if "practice_id" in entry else entry["standard_id"])
 
 
+def _check_standard_fields(item: dict[str, object], std_id: str) -> None:
+    if item.get("class") not in _STANDARD_CLASSES:
+        raise ValueError(f"unsupported standard class for {std_id}")
+    if item.get("audit_domain") not in RIGOR_AUDIT_DOMAINS:
+        raise ValueError(f"unsupported RIGOR audit_domain for {std_id}")
+    if item.get("target_level") not in _TARGET_LEVELS:
+        raise ValueError(f"unsupported target_level for {std_id}")
+    if item.get("severity") not in _SEVERITIES:
+        raise ValueError(f"unsupported severity for {std_id}")
+    if not isinstance(item.get("version_confirmation_needed"), bool):
+        raise ValueError(f"version_confirmation_needed must be boolean for {std_id}")
+    if not item.get("upstream_source_verified", False) and not item["version_confirmation_needed"]:
+        raise ValueError(f"unverified standard {std_id} must set version_confirmation_needed=true")
+
+
 def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, object]:
     """Load and validate ``standards.json`` structural invariants."""
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -281,23 +296,7 @@ def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, o
         if not isinstance(std_id, str) or not std_id or std_id in seen_ids:
             raise ValueError(f"invalid or duplicate standard_id: {std_id!r}")
         seen_ids.add(std_id)
-        if item.get("class") not in _STANDARD_CLASSES:
-            raise ValueError(f"unsupported standard class for {std_id}")
-        if item.get("audit_domain") not in RIGOR_AUDIT_DOMAINS:
-            raise ValueError(f"unsupported RIGOR audit_domain for {std_id}")
-        if item.get("target_level") not in _TARGET_LEVELS:
-            raise ValueError(f"unsupported target_level for {std_id}")
-        if item.get("severity") not in _SEVERITIES:
-            raise ValueError(f"unsupported severity for {std_id}")
-        if not isinstance(item.get("version_confirmation_needed"), bool):
-            raise ValueError(f"version_confirmation_needed must be boolean for {std_id}")
-        if (
-            not item.get("upstream_source_verified", False)
-            and not item["version_confirmation_needed"]
-        ):
-            raise ValueError(
-                f"unverified standard {std_id} must set version_confirmation_needed=true"
-            )
+        _check_standard_fields(item, std_id)
     _validate_practices(raw)
     return cast(dict[str, object], raw)
 

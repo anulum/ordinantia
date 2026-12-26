@@ -14,7 +14,6 @@ from pathlib import Path
 
 # New functions have a ceiling of ten. Reduce existing ceilings with each simplification.
 CEILINGS = {
-    "src/ordinantia/standard_packs.py:load_standards_registry": 12,
     "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
     "tools/check_source_provenance.py:_extract_png_metadata": 15,
     "tools/check_source_provenance.py:_extract_jpeg_metadata": 17,
