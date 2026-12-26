@@ -153,7 +153,15 @@ def test_history_schema_marker(tmp_path: Path) -> None:
             ("plan-head", _call(folder, "plan-head")),
             ("plan-advance", _advance(folder, second, start["base"])),
         ):
-            assert result == (4, {"command": command, "mode": "offline", "status": "invalid_input"})
+            assert result == (
+                4,
+                {
+                    "command": command,
+                    "mode": "offline",
+                    "status": "invalid_input",
+                    "permitted_effects": [],
+                },
+            )
         assert not (folder / "revision-00000002.json").exists()
     original = {path.name: path.read_bytes() for path in folder.iterdir() if path != marker}
     foreign = b'{"work_schema_sha256":"' + b"0" * 64 + b'"}\n'
@@ -169,6 +177,7 @@ def test_history_schema_marker(tmp_path: Path) -> None:
                 "mode": "offline",
                 "status": "invalid_input",
                 "reason": "history_schema_mismatch",
+                "permitted_effects": [],
             },
         )
         assert {p.name: p.read_bytes() for p in folder.iterdir()} == {

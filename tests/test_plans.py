@@ -34,7 +34,9 @@ def _run(source: Path, *args: str, code: int = 0) -> dict[str, Any]:
     stream = io.StringIO()
     command = "plan-write" if "--output" in args else "plan-read"
     assert main([command, "--file", str(source), *args], stdout=stream) == code, stream.getvalue()
-    return dict(json.loads(stream.getvalue()))
+    result = dict(json.loads(stream.getvalue()))
+    assert result["permitted_effects"] == []
+    return result
 
 
 def _compact(items: list[dict[str, Any]]) -> bytes:

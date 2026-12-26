@@ -505,6 +505,7 @@ def _plan_command(args: argparse.Namespace, stream: TextIO) -> int:
                     "mode": "offline",
                     "status": "invalid_input",
                     "reason": "history_schema_mismatch",
+                    "permitted_effects": [],
                 },
                 as_json=args.json,
                 stream=stream,
@@ -544,6 +545,17 @@ def _follow_up_command(args: argparse.Namespace, stream: TextIO) -> int:
     return 0
 
 
+_PLAN_COMMANDS = frozenset({"plan-head", "plan-advance", "plan-write", "plan-read"})
+
+
+def _refused_input(command: str) -> dict[str, object]:
+    """Return the answer to unusable input; a plan command also names its effects, none."""
+    payload: dict[str, object] = {"command": command, "mode": "offline", "status": "invalid_input"}
+    if command in _PLAN_COMMANDS:
+        payload["permitted_effects"] = []
+    return payload
+
+
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
     from ordinantia.context import (
@@ -555,12 +567,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
     from ordinantia.jcs import canonicalise_jcs, rigor_json
 
     try:
-        if args.work_command in {
-            "plan-head",
-            "plan-advance",
-            "plan-write",
-            "plan-read",
-        }:
+        if args.work_command in _PLAN_COMMANDS:
             return _plan_command(args, stream)
         if args.work_command in {"review-drafts", "definition-digest"}:
             return _native_definitions(args, stream)
@@ -621,7 +628,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
         OverflowError,
     ):
         code = 4
-        payload = {"command": args.work_command, "mode": "offline", "status": "invalid_input"}
+        payload = _refused_input(args.work_command)
     _emit(payload, as_json=args.json, stream=stream)
     return code
 
