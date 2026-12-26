@@ -26,21 +26,21 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.4"
-          python-version: "3.13"
+          version: "0.14.0"
+          python-version: "3.15"
       - name: Prepare separate generator and runtime environments
         shell: bash
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/sbom-tools"
           runtime="$RUNNER_TEMP/sbom-runtime"
-          uv venv --python 3.13 "$tools"
-          uv venv --python 3.13 "$runtime"
+          uv venv --python 3.15 "$tools"
+          uv venv --python 3.15 "$runtime"
           uv pip install --python "$tools/bin/python" --require-hashes -r requirements-dev.txt
           uv pip sync --python "$runtime/bin/python" --require-hashes --only-binary :all: pylock.toml
           uv pip check --python "$tools/bin/python"
           uv pip check --python "$runtime/bin/python"
-      - name: Generate and validate the Python 3.13 runtime inventory
+      - name: Generate and validate the Python 3.15 runtime inventory
         shell: bash
         run: |
           set -euo pipefail

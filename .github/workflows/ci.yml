@@ -88,7 +88,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.4"
+          version: "0.14.0"
           python-version: ${{ matrix.python-version }}
       - name: Check the bounded execution model with pinned TLC
         if: matrix.python-version == '3.12'
@@ -137,7 +137,7 @@ jobs:
           uv pip check --python "$tools/bin/python"
           ordinantia validate-registries --synthetic --json
           PYTHONPATH=src lint-imports --no-cache --no-logo .importlinter
-          if [ "$TEST_PYTHON" = "3.13" ]; then
+          if [ "$TEST_PYTHON" = "3.15" ]; then
             validate-pyproject pyproject.toml
             uv build --sdist --out-dir "$RUNNER_TEMP/primary/wheels"
             twine check --strict "$RUNNER_TEMP"/primary/wheels/*
@@ -160,6 +160,7 @@ jobs:
           git -C "$repo" fetch --quiet --no-tags --depth=1 https://github.com/anulum/rigor-foundry.git "$ref"
           test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$ref"
           git -C "$repo" restore --source="$ref" --worktree -- src requirements/runtime.txt
+          # 3.13 is the newest Python that this consumer revision declares.
           uv venv --python 3.13 "$RUNNER_TEMP/rigor-runtime"
           export RIGOR_PYTHON="$RUNNER_TEMP/rigor-runtime/bin/python"
           export RIGOR_FOUNDRY_SRC="$repo/src"
@@ -168,7 +169,7 @@ jobs:
           seed="$RANDOM"
           echo "Replay test order with --randomly-seed=$seed"
           pytest -q --randomly-seed="$seed" --cov=ordinantia --cov=tools --cov-branch --cov-fail-under=100
-          if [ "$TEST_PYTHON" = "3.13" ]; then
+          if [ "$TEST_PYTHON" = "3.15" ]; then
             pytest -q --randomly-seed="$seed" --typeguard-packages=ordinantia \
               --typeguard-collection-check-strategy=ALL_ITEMS
           fi
@@ -257,7 +258,7 @@ jobs:
             resolution: highest
             runner: ubuntu-24.04
           - lane: Linux ARM64
-            python: "3.13"
+            python: "3.15"
             resolution: highest
             runner: ubuntu-24.04-arm
           - lane: Preview interpreter (model and conditions)
@@ -276,7 +277,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.4"
+          version: "0.14.0"
           python-version: ${{ matrix.python }}
       - name: Exercise supported wheels and preview the interpreter
         shell: bash

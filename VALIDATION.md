@@ -40,7 +40,7 @@ Ordinantia follows SPEC 0 (`spec-0000`) for Python support windows, testing acro
 
 ## Runtime compatibility
 
-The main test run prints a random seed for replay. On Python 3.13 the same
+The main test run prints a random seed for replay. On Python 3.15 the same
 order runs again with Typeguard checking all collection elements. Invalid
 calls must fail at the first boundary, either the runtime type contract or
 the builder's own validation.
@@ -131,7 +131,7 @@ archives, remote release artefacts and signatures require separate checks.
 
 ## Distribution checks
 
-The Python 3.13 job checks the package metadata, the source distribution
+The Python 3.15 job checks the package metadata, the source distribution
 and the wheel with validate-pyproject, Twine and check-wheel-contents.
 The repository hooks job also runs Pyright using the locked development
 environment. Ruff measures complexity with `.github/complexity.toml`.

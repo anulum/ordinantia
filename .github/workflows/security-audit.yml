@@ -26,8 +26,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.4"
-          python-version: "3.13"
+          version: "0.14.0"
+          python-version: "3.15"
       - name: Install verified audit tools
         id: tools
         shell: bash
@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           audit="$RUNNER_TEMP/ordinantia-audit"
           mkdir "$audit"
-          uv venv --python 3.13 "$audit/venv"
+          uv venv --python 3.15 "$audit/venv"
           uv pip install --python "$audit/venv/bin/python" --require-hashes -r requirements-dev.txt
           uv pip check --python "$audit/venv/bin/python"
           cd "$audit"
