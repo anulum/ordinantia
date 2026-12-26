@@ -89,6 +89,37 @@ def _load_ledger(root: Path) -> tuple[list[tuple[str, str]], list[MarkerIssue]]:
     return parsed, issues
 
 
+def _check_file_markers(
+    file_path: Path,
+    rel_posix: str,
+    ledger_entries: list[tuple[str, str]],
+    issues: list[MarkerIssue],
+    used_indices: set[int],
+) -> int:
+    justified_hits = 0
+    for lineno, line in enumerate(
+        file_path.read_text(encoding="utf-8").splitlines(),
+        start=1,
+    ):
+        if _FORBIDDEN_MARKER_RE.search(line):
+            issues.append(MarkerIssue(rel_posix, lineno, "forbidden_suppression_marker"))
+        if _COVERAGE_EXCLUSION_RE.search(line):
+            matched_idx = next(
+                (
+                    idx
+                    for idx, (entry_path, entry_sub) in enumerate(ledger_entries)
+                    if entry_path == rel_posix and entry_sub in line
+                ),
+                None,
+            )
+            if matched_idx is None:
+                issues.append(MarkerIssue(rel_posix, lineno, "unledgered_coverage_exclusion"))
+            else:
+                used_indices.add(matched_idx)
+                justified_hits += 1
+    return justified_hits
+
+
 def validate_suppression_markers(root: Path) -> tuple[tuple[MarkerIssue, ...], int]:
     """Scan ``src/``, ``tools/`` and ``tests/`` against marker rules and ledger."""
     ledger_entries, issues = _load_ledger(root)
@@ -104,28 +135,9 @@ def validate_suppression_markers(root: Path) -> tuple[tuple[MarkerIssue, ...], i
             if any(part in _SKIP_PARTS for part in rel_parts):
                 continue
             rel_posix = file_path.relative_to(root).as_posix()
-            for lineno, line in enumerate(
-                file_path.read_text(encoding="utf-8").splitlines(),
-                start=1,
-            ):
-                if _FORBIDDEN_MARKER_RE.search(line):
-                    issues.append(MarkerIssue(rel_posix, lineno, "forbidden_suppression_marker"))
-                if _COVERAGE_EXCLUSION_RE.search(line):
-                    matched_idx = next(
-                        (
-                            idx
-                            for idx, (entry_path, entry_sub) in enumerate(ledger_entries)
-                            if entry_path == rel_posix and entry_sub in line
-                        ),
-                        None,
-                    )
-                    if matched_idx is None:
-                        issues.append(
-                            MarkerIssue(rel_posix, lineno, "unledgered_coverage_exclusion")
-                        )
-                    else:
-                        used_indices.add(matched_idx)
-                        justified_hits += 1
+            justified_hits += _check_file_markers(
+                file_path, rel_posix, ledger_entries, issues, used_indices
+            )
 
     for idx, (entry_path, _entry_sub) in enumerate(ledger_entries):
         if idx not in used_indices:

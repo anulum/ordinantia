@@ -12,10 +12,8 @@ import re
 import subprocess
 from pathlib import Path
 
-# New functions have a ceiling of ten. Reduce existing ceilings with each simplification.
-CEILINGS = {
-    "tools/check_suppression_markers.py:validate_suppression_markers": 11,
-}
+# All functions have a ceiling of ten.
+CEILINGS: dict[str, int] = {}
 
 
 def test_cyclomatic_complexity() -> None:
