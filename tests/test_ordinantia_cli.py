@@ -460,6 +460,24 @@ def test_closed_migration(tmp_path: Path) -> None:
         3: ["missing_target"],
     }
     assert run([draft(1, ("constrains_only", 2)), draft(2, ("remediates", 1))], 0) == {}
+    # Only the consumers of a held prerequisite inherit its hold.
+    chain = [
+        draft(1, ("blocks", 2), ("depends_on", 99)),
+        draft(2),
+        draft(3, ("needs_artifact", 2)),
+        draft(4, ("depends_on", 3)),
+        draft(5, ("constrains_only", 4)),
+        draft(6, ("remediates", 4)),
+        draft(7, ("blocks", 4)),
+    ]
+    expected_chain = {
+        1: ["missing_target"],
+        2: ["blocked_dependency"],
+        3: ["blocked_dependency"],
+        4: ["blocked_dependency"],
+    }
+    assert run(chain, 2) == expected_chain
+    assert run(chain[::-1], 2) == {8 - pos: codes for pos, codes in expected_chain.items()}
     cycle = run([first, draft(2, ("blocks", 1))], 2)
     assert any("VAL-01" in codes for codes in cycle.values())
     mixed = run(
