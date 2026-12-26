@@ -156,11 +156,9 @@ def _public_issues(profile: Mapping[str, object]) -> list[str]:
     return issues
 
 
-def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, ...]:
-    """Return refusal reasons preventing public emission; empty tuple means complete."""
-    reasons = _public_issues(profile)
-
-    raw_rows = profile.get("checker_row_statuses")
+def _check_practice_rows(
+    raw_rows: object, profile: Mapping[str, object], reasons: list[str]
+) -> None:
     if not isinstance(raw_rows, Mapping) or not raw_rows:
         reasons.append("missing or empty checker_row_statuses (ratified practice rows required)")
     else:
@@ -182,6 +180,14 @@ def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, 
                 "n/a practice rows require explicit group applicability sign-off "
                 "(na_applicability_signed_off must be true)"
             )
+
+
+def check_publication_completeness(profile: Mapping[str, object]) -> tuple[str, ...]:
+    """Return refusal reasons preventing public emission; empty tuple means complete."""
+    reasons = _public_issues(profile)
+
+    raw_rows = profile.get("checker_row_statuses")
+    _check_practice_rows(raw_rows, profile, reasons)
 
     raw_pending = profile.get("pending_signoff_count")
     if (
