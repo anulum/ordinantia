@@ -527,6 +527,232 @@ def _check_attempts(
         out.append(ValidationFinding("VAL-11", item_id, "scratch directory not reaped to 0 B"))
 
 
+def _check_review_separation(
+    item_id: str,
+    item: dict[str, object],
+    segments: list[dict[str, object]],
+    reviews: list[dict[str, object]],
+    out: list[ValidationFinding],
+) -> None:
+    """Compare all reviewers with executors since the last clean rewrite."""
+    active_seats: set[str] = set()
+    active_vendors: set[str] = set()
+    for seg in segments:
+        if seg.get("clean_rewrite") is True:
+            active_seats.clear()
+            active_vendors.clear()
+        active_seats.add(str(seg.get("seat", "")))
+        active_vendors.add(str(seg.get("vendor", "")))
+    cross_vendor = bool(item.get("cross_vendor", True))
+    for rev in reviews:
+        r_seat = str(rev.get("seat", ""))
+        r_vendor = str(rev.get("vendor", ""))
+        if r_seat in active_seats:
+            out.append(ValidationFinding("VAL-16", item_id, "executor/reviewer seat separation"))
+        if cross_vendor and r_vendor in active_vendors:
+            out.append(ValidationFinding("VAL-04", item_id, "all-segment cross-vendor separation"))
+
+
+def _check_review_policy(
+    item_id: str,
+    item: dict[str, object],
+    segments: list[dict[str, object]],
+    reviews: list[dict[str, object]],
+    out: list[ValidationFinding],
+) -> None:
+    """Enforce vendor restrictions and the blind review timeline."""
+    # VAL-05: security_non_openai enforced on claim and review
+    if item.get("lane_policy") == "security_non_openai":
+        for actor in (*segments, *reviews):
+            if str(actor.get("vendor", "")).lower() in {"openai", "codex"}:
+                out.append(
+                    ValidationFinding("VAL-05", item_id, "OpenAI vendor forbidden on security lane")
+                )
+
+    # VAL-06: blind_replay strict chronological order commit < reveal < verify
+    for rev in reviews:
+        if rev.get("blind_commit_sha256"):
+            t_c = _parse_utc(rev.get("blind_committed_at_utc"))
+            t_r = _parse_utc(rev.get("revealed_at_utc"))
+            t_v = _parse_utc(rev.get("verified_at_utc"))
+            if t_c is None or t_r is None or t_v is None or not (t_c < t_r < t_v):
+                out.append(
+                    ValidationFinding(
+                        "VAL-06", item_id, "blind_replay requires commit<reveal<verify"
+                    )
+                )
+
+
+def _check_verified_landing(
+    item_id: str,
+    item: dict[str, object],
+    kind: str,
+    state: str,
+    history: dict[str, dict[str, HistoryPin]],
+    out: list[ValidationFinding],
+) -> None:
+    """Check definition stability and the landing evidence for completed code."""
+    # VAL-07: definition_sha256 immutability vs verified_definition_sha256
+    def_sha = item.get("definition_sha256")
+    ver_sha = item.get("verified_definition_sha256")
+    if ver_sha is not None and def_sha != ver_sha:
+        out.append(ValidationFinding("VAL-07", item_id, "normative edit invalidated verification"))
+
+    # VAL-08: code item done only via landed, tree equality, base ancestry or stand-in base
+    if state == "done" and kind in {"task", "code", "release"}:
+        if item.get("was_landed") is not True:
+            out.append(ValidationFinding("VAL-08", item_id, "code item done without landed state"))
+        if not _landings_ok(item.get("work_landings"), history.get(item_id, {})):
+            out.append(ValidationFinding("VAL-08", item_id, "missing or invalid landing evidence"))
+
+
+def _check_publication_permit(
+    item_id: str,
+    item: dict[str, object],
+    kind: str,
+    permits_by_id: dict[str, dict[str, object]],
+    out: list[ValidationFinding],
+) -> None:
+    """Require an appropriate owner permit for external actions."""
+    # VAL-09: release/deployment/external publishing needs valid OWNER permit
+    action_kind = str(item.get("publish_action_kind", ""))
+    if kind in {"release", "deployment"} or action_kind:
+        pid = str(item.get("permit_id", ""))
+        permit = permits_by_id.get(pid)
+        if permit is None:
+            out.append(ValidationFinding("VAL-09", item_id, "missing OWNER permit"))
+        elif action_kind in _SINGLE_USE_ONLY_ACTIONS and permit.get("mode") != "single_use":
+            out.append(
+                ValidationFinding("VAL-09", item_id, f"{action_kind} requires single_use permit")
+            )
+
+
+def _check_required_fields(
+    item_id: str, item: dict[str, object], kind: str, out: list[ValidationFinding]
+) -> None:
+    """Check work metadata and request routing."""
+    # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
+    if kind != "container":
+        required_keys = ["owner_group", "class", "estimate_hours", "intake"]
+        if requires_severity(kind):
+            required_keys.append("severity")
+        for req_k in required_keys:
+            if (_estimate(item) if req_k == "estimate_hours" else item.get(req_k)) is None:
+                out.append(ValidationFinding("VAL-13", item_id, f"missing required field {req_k}"))
+    if kind == "request" and (not item.get("consumer_namespace") or not item.get("due_utc")):
+        out.append(ValidationFinding("VAL-13", item_id, "request requires consumer and due date"))
+
+
+def _check_completion_receipt(
+    item_id: str, item: dict[str, object], out: list[ValidationFinding]
+) -> None:
+    """VAL-15 and VAL-17 require typed history and UTC timestamps on completion."""
+    receipt = item.get("receipt")
+    if not isinstance(receipt, dict):
+        out.append(ValidationFinding("VAL-15", item_id, "done item missing completion receipt"))
+        return
+    if not _receipt_history_valid(receipt.get("segments"), execution=True):
+        out.append(
+            ValidationFinding("VAL-15", item_id, "receipt segments missing typed transcripts/host")
+        )
+    if not _receipt_history_valid(receipt.get("reviews", []), execution=False):
+        out.append(
+            ValidationFinding("VAL-15", item_id, "receipt reviews missing typed transcripts (E1)")
+        )
+    if receipt.get("trailers_match_receipt") is False:
+        out.append(ValidationFinding("VAL-15", item_id, "commit trailers differ from receipt"))
+    if item.get("published_externally") is True:
+        pubs = receipt.get("publications")
+        if (
+            not isinstance(pubs, list)
+            or not pubs
+            or any(
+                not isinstance(p, dict) or not p.get("kind") or not p.get("locator") for p in pubs
+            )
+        ):
+            out.append(
+                ValidationFinding(
+                    "VAL-15",
+                    item_id,
+                    "published item receipt missing valid publications[] entries (SDAE B2)",
+                )
+            )
+
+
+def _check_dates_and_children(
+    item_id: str,
+    item: dict[str, object],
+    kind: str,
+    state: str,
+    items_by_id: dict[str, dict[str, object]],
+    native_children: dict[str, list[str]],
+    out: list[ValidationFinding],
+) -> None:
+    """Check UTC dates and require all children of a closed container to be done."""
+    for ts_field in ("created_at_utc", "due_utc"):
+        if item.get(ts_field) is not None and _parse_utc(item.get(ts_field)) is None:
+            out.append(ValidationFinding("VAL-17", item_id, f"invalid UTC timestamp in {ts_field}"))
+
+    # VAL-18: executable 100% rule (container closes only when all children/obligations done)
+    if kind in {"container", "programme"} and state == "done":
+        children = cast(list[str], item.get("children", []))
+        for child_id in dict.fromkeys([*children, *native_children.get(item_id, [])]):
+            child = items_by_id.get(child_id)
+            if child is None or child.get("state") != "done":
+                out.append(
+                    ValidationFinding("VAL-18", item_id, f"container closed before {child_id} done")
+                )
+
+
+def _check_deliverable(
+    item_id: str, item: dict[str, object], state: str, out: list[ValidationFinding]
+) -> None:
+    """Check the external handoff and partner requirements of VAL-24 through VAL-28."""
+    if not item.get("conformance_evidence"):
+        out.append(ValidationFinding("VAL-24", item_id, "deliverable missing conformance_evidence"))
+    if not item.get("partner_profile"):
+        out.append(ValidationFinding("VAL-25", item_id, "deliverable missing partner_profile"))
+    if state == "done" and item.get("receiver_acceptance") not in {"accepted", "acknowledged"}:
+        out.append(ValidationFinding("VAL-26", item_id, "deliverable missing receiver acceptance"))
+    if not item.get("data_classification") or not item.get("export_control_cleared"):
+        out.append(
+            ValidationFinding("VAL-27", item_id, "deliverable missing classification/export gate")
+        )
+    if item.get("has_defect_change") and not item.get("change_notice_sent"):
+        out.append(ValidationFinding("VAL-28", item_id, "deliverable defect lacks change notice"))
+
+
+def _check_record_protection(
+    item_id: str,
+    item: dict[str, object],
+    frozen_digests: dict[str, str],
+    out: list[ValidationFinding],
+) -> None:
+    """Check privacy, designated roles and frozen artefacts."""
+    # VAL-31: zero personal, biometric or health/PHI data in UWG records
+    serialised = str(item)
+    if _PII_RE.search(serialised):
+        out.append(ValidationFinding("VAL-31", item_id, "personal/biometric/PHI data detected"))
+
+    # VAL-32: lease capabilities (land & publish reserved to designated lander/manager)
+    lease_cap = str(item.get("lease_capability", "build"))
+    if lease_cap in {"land", "publish"} and not item.get("actor_is_designated_lander", False):
+        out.append(
+            ValidationFinding(
+                "VAL-32", item_id, f"capability {lease_cap!r} requires designated lander"
+            )
+        )
+
+    # VAL-33: pinned-artefact & frozen-contract immutability
+    for path, sha in cast(dict[str, str], item.get("modified_frozen_paths", {})).items():
+        if path in frozen_digests and frozen_digests[path] != sha:
+            out.append(
+                ValidationFinding(
+                    "VAL-33", item_id, f"frozen artefact {path!r} mutated without waiver"
+                )
+            )
+
+
 def _check_item_rules(
     item: dict[str, object],
     items_by_id: dict[str, dict[str, object]],
@@ -554,70 +780,10 @@ def _check_item_rules(
     # VAL-04 & VAL-16: All-segment cross-vendor & cross-seat separation
     segments = _item_history(item, "segments", out)
     reviews = _item_history(item, "reviews", out)
-    active_seats: set[str] = set()
-    active_vendors: set[str] = set()
-    for seg in segments:
-        if seg.get("clean_rewrite") is True:
-            active_seats.clear()
-            active_vendors.clear()
-        active_seats.add(str(seg.get("seat", "")))
-        active_vendors.add(str(seg.get("vendor", "")))
-    cross_vendor = bool(item.get("cross_vendor", True))
-    for rev in reviews:
-        r_seat = str(rev.get("seat", ""))
-        r_vendor = str(rev.get("vendor", ""))
-        if r_seat in active_seats:
-            out.append(ValidationFinding("VAL-16", item_id, "executor/reviewer seat separation"))
-        if cross_vendor and r_vendor in active_vendors:
-            out.append(ValidationFinding("VAL-04", item_id, "all-segment cross-vendor separation"))
-
-    # VAL-05: security_non_openai enforced on claim and review
-    if item.get("lane_policy") == "security_non_openai":
-        for actor in (*segments, *reviews):
-            if str(actor.get("vendor", "")).lower() in {"openai", "codex"}:
-                out.append(
-                    ValidationFinding("VAL-05", item_id, "OpenAI vendor forbidden on security lane")
-                )
-
-    # VAL-06: blind_replay strict chronological order commit < reveal < verify
-    for rev in reviews:
-        if rev.get("blind_commit_sha256"):
-            t_c = _parse_utc(rev.get("blind_committed_at_utc"))
-            t_r = _parse_utc(rev.get("revealed_at_utc"))
-            t_v = _parse_utc(rev.get("verified_at_utc"))
-            if t_c is None or t_r is None or t_v is None or not (t_c < t_r < t_v):
-                out.append(
-                    ValidationFinding(
-                        "VAL-06", item_id, "blind_replay requires commit<reveal<verify"
-                    )
-                )
-
-    # VAL-07: definition_sha256 immutability vs verified_definition_sha256
-    def_sha = item.get("definition_sha256")
-    ver_sha = item.get("verified_definition_sha256")
-    if ver_sha is not None and def_sha != ver_sha:
-        out.append(ValidationFinding("VAL-07", item_id, "normative edit invalidated verification"))
-
-    # VAL-08: code item done only via landed, tree equality, base ancestry or stand-in base
-    receipt = cast(dict[str, object] | None, item.get("receipt"))
-    if state == "done" and kind in {"task", "code", "release"}:
-        if item.get("was_landed") is not True:
-            out.append(ValidationFinding("VAL-08", item_id, "code item done without landed state"))
-        if not _landings_ok(item.get("work_landings"), history.get(item_id, {})):
-            out.append(ValidationFinding("VAL-08", item_id, "missing or invalid landing evidence"))
-
-    # VAL-09: release/deployment/external publishing needs valid OWNER permit
-    action_kind = str(item.get("publish_action_kind", ""))
-    if kind in {"release", "deployment"} or action_kind:
-        pid = str(item.get("permit_id", ""))
-        permit = permits_by_id.get(pid)
-        if permit is None:
-            out.append(ValidationFinding("VAL-09", item_id, "missing OWNER permit"))
-        elif action_kind in _SINGLE_USE_ONLY_ACTIONS and permit.get("mode") != "single_use":
-            out.append(
-                ValidationFinding("VAL-09", item_id, f"{action_kind} requires single_use permit")
-            )
-
+    _check_review_separation(item_id, item, segments, reviews, out)
+    _check_review_policy(item_id, item, segments, reviews, out)
+    _check_verified_landing(item_id, item, kind, state, history, out)
+    _check_publication_permit(item_id, item, kind, permits_by_id, out)
     # VAL-10: verified_qualified does not satisfy verified_exact without cited qualification
     if item.get("required_disposition") == "verified_exact":
         for rev in reviews:
@@ -627,127 +793,22 @@ def _check_item_rules(
                 )
 
     _check_attempts(item_id, item, segments, out)
-
-    # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
-    if kind != "container":
-        required_keys = ["owner_group", "class", "estimate_hours", "intake"]
-        if requires_severity(kind):
-            required_keys.append("severity")
-        for req_k in required_keys:
-            if (_estimate(item) if req_k == "estimate_hours" else item.get(req_k)) is None:
-                out.append(ValidationFinding("VAL-13", item_id, f"missing required field {req_k}"))
-    if kind == "request" and (not item.get("consumer_namespace") or not item.get("due_utc")):
-        out.append(ValidationFinding("VAL-13", item_id, "request requires consumer and due date"))
-
+    _check_required_fields(item_id, item, kind, out)
     # VAL-14: file integrity digest matches computed canonical JCS digest
     rec_digest = item.get("recorded_file_sha256")
     comp_digest = item.get("computed_file_sha256")
     if rec_digest is not None and rec_digest != comp_digest:
         out.append(ValidationFinding("VAL-14", item_id, "hand-edit digest mismatch"))
-
-    # VAL-15 & VAL-17: complete receipt on done (typed segment + review transcripts, UTC timestamps)
     if state == "done":
-        if not isinstance(receipt, dict):
-            out.append(ValidationFinding("VAL-15", item_id, "done item missing completion receipt"))
-        else:
-            if not _receipt_history_valid(receipt.get("segments"), execution=True):
-                out.append(
-                    ValidationFinding(
-                        "VAL-15", item_id, "receipt segments missing typed transcripts/host"
-                    )
-                )
-            if not _receipt_history_valid(receipt.get("reviews", []), execution=False):
-                out.append(
-                    ValidationFinding(
-                        "VAL-15", item_id, "receipt reviews missing typed transcripts (E1)"
-                    )
-                )
-            if receipt.get("trailers_match_receipt") is False:
-                out.append(
-                    ValidationFinding("VAL-15", item_id, "commit trailers differ from receipt")
-                )
-            if item.get("published_externally") is True:
-                pubs = receipt.get("publications")
-                if (
-                    not isinstance(pubs, list)
-                    or not pubs
-                    or any(
-                        not isinstance(p, dict) or not p.get("kind") or not p.get("locator")
-                        for p in pubs
-                    )
-                ):
-                    out.append(
-                        ValidationFinding(
-                            "VAL-15",
-                            item_id,
-                            "published item receipt missing valid publications[] entries (SDAE B2)",
-                        )
-                    )
-
-    for ts_field in ("created_at_utc", "due_utc"):
-        if item.get(ts_field) is not None and _parse_utc(item.get(ts_field)) is None:
-            out.append(ValidationFinding("VAL-17", item_id, f"invalid UTC timestamp in {ts_field}"))
-
-    # VAL-18: executable 100% rule (container closes only when all children/obligations done)
-    if kind in {"container", "programme"} and state == "done":
-        children = cast(list[str], item.get("children", []))
-        for child_id in dict.fromkeys([*children, *native_children.get(item_id, [])]):
-            child = items_by_id.get(child_id)
-            if child is None or child.get("state") != "done":
-                out.append(
-                    ValidationFinding("VAL-18", item_id, f"container closed before {child_id} done")
-                )
-
+        _check_completion_receipt(item_id, item, out)
+    _check_dates_and_children(item_id, item, kind, state, items_by_id, native_children, out)
     # VAL-20: origin must be intake record or registered-template changeset
     origin = str(item.get("origin_kind", "intake"))
     if origin not in {"intake", "changeset"}:
         out.append(ValidationFinding("VAL-20", item_id, f"unapproved origin {origin!r}"))
-
-    # VAL-24..28: external deliverable rules
     if kind == "deliverable":
-        if not item.get("conformance_evidence"):
-            out.append(
-                ValidationFinding("VAL-24", item_id, "deliverable missing conformance_evidence")
-            )
-        if not item.get("partner_profile"):
-            out.append(ValidationFinding("VAL-25", item_id, "deliverable missing partner_profile"))
-        if state == "done" and item.get("receiver_acceptance") not in {"accepted", "acknowledged"}:
-            out.append(
-                ValidationFinding("VAL-26", item_id, "deliverable missing receiver acceptance")
-            )
-        if not item.get("data_classification") or not item.get("export_control_cleared"):
-            out.append(
-                ValidationFinding(
-                    "VAL-27", item_id, "deliverable missing classification/export gate"
-                )
-            )
-        if item.get("has_defect_change") and not item.get("change_notice_sent"):
-            out.append(
-                ValidationFinding("VAL-28", item_id, "deliverable defect lacks change notice")
-            )
-
-    # VAL-31: zero personal, biometric or health/PHI data in UWG records
-    serialised = str(item)
-    if _PII_RE.search(serialised):
-        out.append(ValidationFinding("VAL-31", item_id, "personal/biometric/PHI data detected"))
-
-    # VAL-32: lease capabilities (land & publish reserved to designated lander/manager)
-    lease_cap = str(item.get("lease_capability", "build"))
-    if lease_cap in {"land", "publish"} and not item.get("actor_is_designated_lander", False):
-        out.append(
-            ValidationFinding(
-                "VAL-32", item_id, f"capability {lease_cap!r} requires designated lander"
-            )
-        )
-
-    # VAL-33: pinned-artefact & frozen-contract immutability
-    for path, sha in cast(dict[str, str], item.get("modified_frozen_paths", {})).items():
-        if path in frozen_digests and frozen_digests[path] != sha:
-            out.append(
-                ValidationFinding(
-                    "VAL-33", item_id, f"frozen artefact {path!r} mutated without waiver"
-                )
-            )
+        _check_deliverable(item_id, item, state, out)
+    _check_record_protection(item_id, item, frozen_digests, out)
 
 
 def explain_priority(
@@ -899,6 +960,171 @@ def _approval_sets(
     return set(), set()
 
 
+def _check_vocabulary_and_events(
+    items: list[dict[str, object]], bundle: dict[str, object], findings: list[ValidationFinding]
+) -> None:
+    """Check vocabulary and the event hash chain."""
+    # VAL-12: Forbidden vocabulary / vendor disclosure + unbroken JCS event hash chain
+    for item in items:
+        text = f"{item.get('title', '')} {item.get('outcome', '')}".lower()
+        for bad_word in _FORBIDDEN_VOCAB:
+            if bad_word in text:
+                findings.append(
+                    ValidationFinding("VAL-12", str(item.get("id")), f"forbidden term {bad_word!r}")
+                )
+    try:
+        _validate_events(bundle.get("events", []))
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        findings.append(ValidationFinding("VAL-12", "events", "invalid event history"))
+
+
+def _check_commits_and_pins(bundle: dict[str, object], findings: list[ValidationFinding]) -> None:
+    """Check post-cutover commits and priority overrides."""
+    # VAL-19: No orphan commits on post-cut-over main (unless exempted bot/break-glass)
+    for commit in cast(list[dict[str, object]], bundle.get("main_commits", [])):
+        if (
+            commit.get("cutover_active")
+            and not commit.get("work_item_trailer")
+            and not commit.get("owner_break_glass")
+        ):
+            findings.append(
+                ValidationFinding("VAL-19", str(commit.get("sha")), "orphan commit on main")
+            )
+
+    # VAL-21: Priority pins require reason and valid UTC expiry
+    for pin in cast(list[dict[str, object]], bundle.get("priority_pins", [])):
+        if not pin.get("reason") or _parse_utc(pin.get("expires_at_utc")) is None:
+            findings.append(
+                ValidationFinding("VAL-21", str(pin.get("item_id")), "pin missing reason/expiry")
+            )
+
+
+def _check_changesets(
+    bundle: dict[str, object], owners_map: dict[str, object], findings: list[ValidationFinding]
+) -> None:
+    """Require approved changes or explicit pending stubs."""
+    # VAL-22: Change-set publication approvals + optimistic concurrency + RIGOR admission
+    for cs in cast(list[dict[str, object]], bundle.get("changesets", [])):
+        cs_id = str(cs.get("changeset_id", ""))
+        approvals, pending = _approval_sets(cs, findings)
+        for ns in cast(list[str], cs.get("namespaces", [])):
+            if ns not in approvals and ns not in pending:
+                findings.append(
+                    ValidationFinding("VAL-22", cs_id, f"namespace {ns!r} lacks approval or stub")
+                )
+            if owners_map and ns in owners_map and ns in approvals and not cs.get("approver_role"):
+                findings.append(ValidationFinding("VAL-22", cs_id, "missing approver_role"))
+        if cs.get("base_definition_mismatch") is True:
+            findings.append(ValidationFinding("VAL-22", cs_id, "optimistic concurrency mismatch"))
+        if not cs.get("plan_admission_attestation_sha256"):
+            findings.append(ValidationFinding("VAL-22", cs_id, "missing PlanAdmissionAttestation"))
+
+
+def _check_sarif_intake(bundle: dict[str, object], findings: list[ValidationFinding]) -> None:
+    """Check external evidence and redaction."""
+    # VAL-23 & VAL-29: Epistemic Level A/B evidence on SARIF intake + secret redactor
+    for res in cast(list[dict[str, object]], bundle.get("sarif_intake", [])):
+        rid = str(res.get("ruleId", "sarif"))
+        if res.get("evidence_kind") not in _VALID_EVIDENCE_KINDS or not res.get("evidence_ref"):
+            findings.append(
+                ValidationFinding("VAL-23", rid, "SARIF intake lacks Level A/B evidence")
+            )
+        if _SECRET_RE.search(str(res.get("message", ""))):
+            findings.append(
+                ValidationFinding("VAL-29", rid, "unredacted secret/token in external intake")
+            )
+
+
+def _check_surface_disclosures(
+    surface: str, content: str, findings: list[ValidationFinding]
+) -> None:
+    """Prevent disclosure of internal identifiers, vendor names and private previews."""
+    if _has_internal_work_item_id(content):
+        findings.append(
+            ValidationFinding("VAL-30", surface, "internal work-item ID leaked on public surface")
+        )
+    if _VENDOR_LEAK_RE.search(content):
+        findings.append(
+            ValidationFinding("VAL-30", surface, "vendor/model name leaked on public surface")
+        )
+    if "uwg-internal-preview: do-not-publish" in content:
+        findings.append(
+            ValidationFinding(
+                "VAL-30",
+                surface,
+                "internal preview surface cannot be published publicly",
+            )
+        )
+
+
+def _check_surface_headers(
+    surface: str, content: str, pub: dict[str, object], findings: list[ValidationFinding]
+) -> None:
+    """Verify generation digests and status on published profiles."""
+    expected_lock = pub.get("expected_lock_sha256")
+    if isinstance(expected_lock, str) and expected_lock:
+        m_lock = _LOCK_HEADER_RE.search(content)
+        if m_lock is None or m_lock.group(1) != expected_lock:
+            findings.append(
+                ValidationFinding(
+                    "VAL-30",
+                    surface,
+                    "generated surface EffectiveProfileLock mismatch or hand edit",
+                )
+            )
+    expected_agg = pub.get("expected_aggregate_sha256")
+    if isinstance(expected_agg, str) and expected_agg:
+        m_agg = _AGGREGATE_HEADER_RE.search(content)
+        if m_agg is None or m_agg.group(1) != expected_agg:
+            findings.append(
+                ValidationFinding(
+                    "VAL-30",
+                    surface,
+                    "generated surface ecosystem_aggregate mismatch or hand edit",
+                )
+            )
+    if (
+        (isinstance(expected_agg, str) and bool(expected_agg))
+        or surface in {"README.md", "PROFILE_README.md"}
+    ) and _README_PLANNED_RE.search(content):
+        findings.append(
+            ValidationFinding(
+                "VAL-30",
+                surface,
+                "planned status forbidden on README or profile public surface",
+            )
+        )
+
+
+def _check_surface_badges(surface: str, content: str, findings: list[ValidationFinding]) -> None:
+    """Distinguish third-party verification from self-asserted conformance."""
+    for alt_text, badge_url in _MD_BADGE_RE.findall(content):
+        if _THIRD_PARTY_VERIFIER_BADGE_RE.match(badge_url):
+            continue
+        if _SELF_ASSERTED_CONFORMANCE_RE.search(f"{alt_text} {badge_url}"):
+            findings.append(
+                ValidationFinding(
+                    "VAL-30",
+                    surface,
+                    "unverified self-asserted standard conformance badge",
+                )
+            )
+
+
+def _check_surface_claims(
+    surface: str, pub: dict[str, object], findings: list[ValidationFinding]
+) -> None:
+    """Require evidence for every implementation or certification claim."""
+    for claim in cast(list[dict[str, object]], pub.get("claims", [])):
+        status = str(claim.get("status", ""))
+        if status in {"implements", "conformance-tested", "certified"} and not claim.get(
+            "has_test_evidence"
+        ):
+            findings.append(
+                ValidationFinding("VAL-30", surface, f"status {status!r} lacks R41 test evidence")
+            )
+
+
 def validate_work_bundle(
     bundle: dict[str, object],
     *,
@@ -938,66 +1164,10 @@ def validate_work_bundle(
         _check_item_rules(
             item, items_by_id, native_children, permits_by_id, frozen_digests, pins, findings
         )
-
-    # VAL-12: Forbidden vocabulary / vendor disclosure + unbroken JCS event hash chain
-    for item in items:
-        text = f"{item.get('title', '')} {item.get('outcome', '')}".lower()
-        for bad_word in _FORBIDDEN_VOCAB:
-            if bad_word in text:
-                findings.append(
-                    ValidationFinding("VAL-12", str(item.get("id")), f"forbidden term {bad_word!r}")
-                )
-    try:
-        _validate_events(bundle.get("events", []))
-    except (ValueError, TypeError, OverflowError, RecursionError):
-        findings.append(ValidationFinding("VAL-12", "events", "invalid event history"))
-
-    # VAL-19: No orphan commits on post-cut-over main (unless exempted bot/break-glass)
-    for commit in cast(list[dict[str, object]], bundle.get("main_commits", [])):
-        if (
-            commit.get("cutover_active")
-            and not commit.get("work_item_trailer")
-            and not commit.get("owner_break_glass")
-        ):
-            findings.append(
-                ValidationFinding("VAL-19", str(commit.get("sha")), "orphan commit on main")
-            )
-
-    # VAL-21: Priority pins require reason and valid UTC expiry
-    for pin in cast(list[dict[str, object]], bundle.get("priority_pins", [])):
-        if not pin.get("reason") or _parse_utc(pin.get("expires_at_utc")) is None:
-            findings.append(
-                ValidationFinding("VAL-21", str(pin.get("item_id")), "pin missing reason/expiry")
-            )
-
-    # VAL-22: Change-set publication approvals + optimistic concurrency + RIGOR admission
-    for cs in cast(list[dict[str, object]], bundle.get("changesets", [])):
-        cs_id = str(cs.get("changeset_id", ""))
-        approvals, pending = _approval_sets(cs, findings)
-        for ns in cast(list[str], cs.get("namespaces", [])):
-            if ns not in approvals and ns not in pending:
-                findings.append(
-                    ValidationFinding("VAL-22", cs_id, f"namespace {ns!r} lacks approval or stub")
-                )
-            if owners_map and ns in owners_map and ns in approvals and not cs.get("approver_role"):
-                findings.append(ValidationFinding("VAL-22", cs_id, "missing approver_role"))
-        if cs.get("base_definition_mismatch") is True:
-            findings.append(ValidationFinding("VAL-22", cs_id, "optimistic concurrency mismatch"))
-        if not cs.get("plan_admission_attestation_sha256"):
-            findings.append(ValidationFinding("VAL-22", cs_id, "missing PlanAdmissionAttestation"))
-
-    # VAL-23 & VAL-29: Epistemic Level A/B evidence on SARIF intake + secret redactor
-    for res in cast(list[dict[str, object]], bundle.get("sarif_intake", [])):
-        rid = str(res.get("ruleId", "sarif"))
-        if res.get("evidence_kind") not in _VALID_EVIDENCE_KINDS or not res.get("evidence_ref"):
-            findings.append(
-                ValidationFinding("VAL-23", rid, "SARIF intake lacks Level A/B evidence")
-            )
-        if _SECRET_RE.search(str(res.get("message", ""))):
-            findings.append(
-                ValidationFinding("VAL-29", rid, "unredacted secret/token in external intake")
-            )
-
+    _check_vocabulary_and_events(items, bundle, findings)
+    _check_commits_and_pins(bundle, findings)
+    _check_changesets(bundle, owners_map, findings)
+    _check_sarif_intake(bundle, findings)
     # VAL-30: Public-surface overclaim guard (R41 test evidence, internal IDs, vendor leaks)
     for pub in cast(list[dict[str, object]], bundle.get("public_surfaces", [])):
         surface = str(pub.get("surface", ""))
@@ -1005,83 +1175,11 @@ def validate_work_bundle(
         is_public = pub.get("is_public", True) is not False and (
             surface in _PUBLIC_SURFACES or bool(surface)
         )
-        if is_public and _has_internal_work_item_id(content):
-            findings.append(
-                ValidationFinding(
-                    "VAL-30", surface, "internal work-item ID leaked on public surface"
-                )
-            )
-        if is_public and _VENDOR_LEAK_RE.search(content):
-            findings.append(
-                ValidationFinding("VAL-30", surface, "vendor/model name leaked on public surface")
-            )
-        if is_public and "uwg-internal-preview: do-not-publish" in content:
-            findings.append(
-                ValidationFinding(
-                    "VAL-30",
-                    surface,
-                    "internal preview surface cannot be published publicly",
-                )
-            )
-        expected_lock = pub.get("expected_lock_sha256")
-        if is_public and isinstance(expected_lock, str) and expected_lock:
-            m_lock = _LOCK_HEADER_RE.search(content)
-            if m_lock is None or m_lock.group(1) != expected_lock:
-                findings.append(
-                    ValidationFinding(
-                        "VAL-30",
-                        surface,
-                        "generated surface EffectiveProfileLock mismatch or hand edit",
-                    )
-                )
-        expected_agg = pub.get("expected_aggregate_sha256")
-        if is_public and isinstance(expected_agg, str) and expected_agg:
-            m_agg = _AGGREGATE_HEADER_RE.search(content)
-            if m_agg is None or m_agg.group(1) != expected_agg:
-                findings.append(
-                    ValidationFinding(
-                        "VAL-30",
-                        surface,
-                        "generated surface ecosystem_aggregate mismatch or hand edit",
-                    )
-                )
-        if (
-            is_public
-            and (
-                (isinstance(expected_agg, str) and bool(expected_agg))
-                or surface in {"README.md", "PROFILE_README.md"}
-            )
-            and _README_PLANNED_RE.search(content)
-        ):
-            findings.append(
-                ValidationFinding(
-                    "VAL-30",
-                    surface,
-                    "planned status forbidden on README or profile public surface",
-                )
-            )
         if is_public:
-            for alt_text, badge_url in _MD_BADGE_RE.findall(content):
-                if _THIRD_PARTY_VERIFIER_BADGE_RE.match(badge_url):
-                    continue
-                if _SELF_ASSERTED_CONFORMANCE_RE.search(f"{alt_text} {badge_url}"):
-                    findings.append(
-                        ValidationFinding(
-                            "VAL-30",
-                            surface,
-                            "unverified self-asserted standard conformance badge",
-                        )
-                    )
-        for claim in cast(list[dict[str, object]], pub.get("claims", [])):
-            status = str(claim.get("status", ""))
-            if status in {"implements", "conformance-tested", "certified"} and not claim.get(
-                "has_test_evidence"
-            ):
-                findings.append(
-                    ValidationFinding(
-                        "VAL-30", surface, f"status {status!r} lacks R41 test evidence"
-                    )
-                )
+            _check_surface_disclosures(surface, content, findings)
+            _check_surface_headers(surface, content, pub, findings)
+            _check_surface_badges(surface, content, findings)
+        _check_surface_claims(surface, pub, findings)
 
     return tuple(findings)
 
