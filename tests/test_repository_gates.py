@@ -1222,10 +1222,11 @@ def test_public_coverage_delivery_scope() -> None:
     assert publish["with"]["files"] == "./coverage.xml"
     assert publish["with"]["disable_search"] is True
     assert publish["with"]["fail_ci_if_error"] is True
-    assert (
-        "codecov.io/gh/anulum/ordinantia/branch/main/graph/badge.svg"
-        not in (REPO_ROOT / "README.md").read_text()
-    )
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    destination = "https://codecov.io/gh/anulum/ordinantia"
+    assert readme.count(f'<a href="{destination}">') == 1
+    assert f'src="{destination}/branch/main/graph/badge.svg"' in readme
+    assert "Public coverage reporting is pending hosted validation." not in readme
 
 
 def test_public_coverage_receipt(tmp_path: Path) -> None:

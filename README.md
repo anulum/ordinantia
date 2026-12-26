@@ -13,12 +13,11 @@ ORDINANTIA — repository foundation
 <p>
   <a href="https://github.com/anulum/ordinantia/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/anulum/ordinantia/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="Repository correctness"></a>
   <a href="https://github.com/anulum/ordinantia/actions/workflows/docs.yml?query=branch%3Amain+event%3Apush"><img src="https://github.com/anulum/ordinantia/actions/workflows/docs.yml/badge.svg?branch=main&amp;event=push" alt="Documentation checks"></a>
+  <a href="https://codecov.io/gh/anulum/ordinantia"><img src="https://codecov.io/gh/anulum/ordinantia/branch/main/graph/badge.svg" alt="Python test coverage on main"></a>
   <a href="https://github.com/sponsors/anulum"><img src="https://img.shields.io/badge/GitHub-Sponsors-ea4aaa?logo=githubsponsors" alt="Sponsor Ordinantia on GitHub"></a>
   <a href="https://buymeacoffee.com/anulum"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-ffdd00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL%20v3-blue.svg" alt="License: AGPL v3"></a>
 </p>
-
-Public coverage reporting is pending hosted validation.
 
 Ordinantia is the standalone Unified Work Graph, task architecture, workflow
 compilation, and execution governance package for the ANULUM ecosystem. It
