@@ -457,3 +457,26 @@ def test_receive_rejects_invalid_review_without_returning_any_body(tmp_path: Pat
             "status": "invalid_input",
         }
     assert _receive(source, "--review", str(review), code=4)["status"] == "invalid_input"
+
+
+def test_ordinary_delta_envelope(tmp_path: Path) -> None:
+    """A valid snapshot digest cannot identify the command or its response shape."""
+    bundle, prior = tmp_path / "bundle", tmp_path / "prior"
+    bundle.write_text(json.dumps({"items": [json.loads(ITEM.read_bytes())]}))
+    full = _call(bundle)
+    prior.write_text(json.dumps(full))
+    delta = _call(bundle, "--previous", str(prior))
+    assert apply_delta(full, delta, expected_digest=full["digest"]) == full
+    refused: tuple[dict[str, Any], ...] = (
+        dict(delta, command="plan-read"),
+        dict(delta, mode="unknown"),
+        dict(delta, permitted_effects=["unexpected"]),
+        dict(delta, snapshot=full["snapshot"]),
+        dict(delta, remove=""),
+        dict(delta, replace=[]),
+        dict(delta, remove=["task"], replace={"task": full["snapshot"]["task"]}),
+        {k: v for k, v in delta.items() if k != "mode"},
+    )
+    for invalid in refused:
+        with pytest.raises(ValueError):
+            apply_delta(full, invalid, expected_digest=full["digest"])

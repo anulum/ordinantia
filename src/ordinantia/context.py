@@ -591,27 +591,41 @@ def _compact_delta(delta: Record, old: Record) -> Record:
     return compact if len(rigor_json(compact).encode()) < len(rigor_json(delta).encode()) else delta
 
 
+def _check_delta_envelope(delta: Record) -> None:
+    """Require the same offline brief identity on both wire formats."""
+    required = {"command", "mode", "item_id", "permitted_effects", "status", "base", "digest"}
+    if delta.get("status") == "dependency_delta":
+        required.update(("changed", "plan_sha256"))
+    else:
+        required.update(("replace", "remove"))
+        if "plan_sha256" in delta:
+            required.add("plan_sha256")
+    if delta.keys() != required or (
+        delta.get("command"),
+        delta.get("mode"),
+        delta.get("permitted_effects"),
+    ) != ("brief", "offline", []):
+        raise ValueError("invalid brief delta envelope")
+
+
+def _merge_delta(old: Record, delta: Record) -> Record:
+    """Require disjoint operations and remove each existing field at most once."""
+    remove, replace = delta["remove"], delta["replace"]
+    if not isinstance(remove, list) or not isinstance(replace, dict):
+        raise ValueError("invalid brief delta operations")
+    merged = dict(old)
+    for key in remove:
+        if not isinstance(key, str) or key not in merged or key in replace:
+            raise ValueError("invalid brief delta removal")
+        del merged[key]
+    merged.update(replace)
+    return merged
+
+
 def _expand_dependencies(delta: Record, old: Record) -> Record:
     """Expand only unambiguous replacements before verifying the complete snapshot."""
-    rows = delta.get("changed")
-    required = {
-        "command",
-        "mode",
-        "item_id",
-        "permitted_effects",
-        "status",
-        "plan_sha256",
-        "base",
-        "digest",
-        "changed",
-    }
-    if (delta.get("command"), delta.get("mode"), delta.get("permitted_effects")) != (
-        "brief",
-        "offline",
-        [],
-    ):
-        raise ValueError("invalid dependency envelope")
-    if delta.keys() != required or not isinstance(rows, list) or not rows:
+    rows = delta["changed"]
+    if not isinstance(rows, list) or not rows:
         raise ValueError("invalid dependency delta")
     changes: dict[str, Record] = {}
     for row in rows:
@@ -701,11 +715,10 @@ def apply_delta(
     """Reconstruct a read-only snapshot using an independently trusted current digest."""
     check_text(previous)
     check_text(delta)
+    _check_delta_envelope(delta)
     old = cast(Record, previous["snapshot"])
     if delta["status"] == "dependency_delta":
         delta = _expand_dependencies(delta, old)
-    elif "changed" in delta:
-        raise ValueError("unexpected dependency replacements")
     item_id = cast(Record, old["task"])["id"]
     if (
         delta["status"] != "delta"
@@ -714,10 +727,7 @@ def apply_delta(
         or jcs_sha256(old) != previous["digest"]
     ):
         raise ValueError("snapshot required")
-    merged = dict(old)
-    for key in cast(list[str], delta["remove"]):
-        del merged[key]
-    merged.update(cast(Record, delta["replace"]))
+    merged = _merge_delta(old, delta)
     if (
         delta["digest"] != expected_digest
         or jcs_sha256(merged) != expected_digest

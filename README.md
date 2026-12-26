@@ -366,6 +366,12 @@ the source of either expected digest. On mismatch fetch a fresh snapshot. Hashes
 the UTF-8 byte budget would be exceeded. Code 4 means invalid input. Discard
 the error response in either case. No partial task is returned.
 
+Both update formats require an offline `brief` response with an empty
+`permitted_effects` list. An ordinary update must list each removal
+once and keep removals separate from replacements. If `apply_delta`
+raises `ValueError`, keep the previous snapshot and request a fresh
+one for the reviewed revision.
+
 ### Check a task digest
 
 On the trusted producer, use the same item, plan pin and any catalogue
