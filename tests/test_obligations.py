@@ -408,3 +408,60 @@ def test_require_history_checks_empty_export_time(tmp_path: Path) -> None:
     assert _run(path, data, *args, code=4)["status"] == "invalid_input"
     data["as_of_utc"] = "2026-10-25T01:00:00Z"
     assert _run(path, data, *args)["total"] == 0
+
+
+@pytest.mark.parametrize(
+    ("actor", "candidate"),
+    [("outsider", "next"), ("original", "original")],
+    ids=["foreign-offer", "self-offer"],
+)
+def test_invalid_offer(actor: str, candidate: str) -> None:
+    """Only the current owner may nominate a different person."""
+    data = _bundle()
+    _add(data, "offer", actor, successor=candidate)
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+@pytest.mark.parametrize(
+    ("kind", "actor", "fields"),
+    [("offer", "original", {"successor": "other"}), ("accept", "other", {})],
+    ids=["overwrite-offer", "wrong-acceptor"],
+)
+def test_outstanding_offer(kind: str, actor: str, fields: dict[str, str]) -> None:
+    """Neither another nomination nor a third party can take over an open offer."""
+    data = _bundle()
+    _add(data, "offer", "original", successor="next")
+    assert _read(data)["owner"] == "original"
+    _add(data, kind, actor, **fields)
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+def test_stale_revision() -> None:
+    """An old approval cannot be replayed as evidence for a new revision."""
+    data = _bundle()
+    _add(data, "revise", "original", replacement=B)
+    _add(data, "approve", "reviewer", evidence="1" * 64)
+    data["obligation_history"][REF]["events"][-1]["revision"] = A
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+def test_wrong_observation() -> None:
+    """An absence report for a different operation cannot clear a pending attempt."""
+    data = _pending()
+    _add(data, "observe", "observer", operation="another", outcome="absent", evidence=B)
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
+def test_early_verification() -> None:
+    """An open offer blocks verification even with a confirmed delivery."""
+    data = _pending()
+    _add(data, "observe", "observer", operation="delivery-1", outcome="delivered", evidence=B)
+    _add(data, "offer", "original", successor="next")
+    assert _read(data)["remaining_condition"] == "acknowledge_handover"
+    _add(data, "verify", "independent", evidence="3" * 64)
+    with pytest.raises(ValueError):
+        follow_up(data)
