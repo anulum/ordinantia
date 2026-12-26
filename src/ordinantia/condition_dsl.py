@@ -127,6 +127,63 @@ def _scalar_equal(left: object, right: JsonScalar) -> bool:
     return _scalar_identity(left) == _scalar_identity(right)
 
 
+def _validate_leaf(
+    operator: ConditionOperator,
+    reference: str,
+    value: ConditionValue,
+    children: tuple[ConditionExpression, ...],
+) -> None:
+    """Validate the reference and operand of a leaf, including one-of uniqueness."""
+    _reference(reference)
+    if operator == "exists":
+        if value is not None or children:
+            raise ValueError("exists accepts only ref")
+    elif operator in _COMPARISONS:
+        if isinstance(value, tuple) or children:
+            raise ValueError(f"{operator} accepts one scalar value and no children")
+        require_json_scalar(value, "condition.value")
+    else:
+        if not isinstance(value, tuple) or not value or children:
+            raise ValueError("one-of requires a non-empty scalar tuple")
+        for index, item in enumerate(value):
+            require_json_scalar(item, f"condition.value[{index}]")
+        if len(value) != len({_scalar_identity(item) for item in value}):
+            raise ValueError("one-of values must be unique")
+
+
+def _validate_operator(
+    operator: ConditionOperator,
+    reference: str,
+    value: ConditionValue,
+    children: tuple[ConditionExpression, ...],
+) -> None:
+    """Check arity before computing the digest of the expression."""
+    if operator in _COMPARISONS or operator in ("exists", "one-of"):
+        _validate_leaf(operator, reference, value, children)
+    elif operator in _GROUPS:
+        if reference or value is not None:
+            raise ValueError(f"{operator} accepts children only")
+        if not 1 <= len(children) <= MAX_GROUP_CHILDREN:
+            raise ValueError(f"{operator} requires 1..{MAX_GROUP_CHILDREN} children")
+    elif operator == "not":
+        if reference or value is not None or len(children) != 1:
+            raise ValueError("not requires exactly one child")
+    else:
+        raise ValueError("unsupported condition operator")
+
+
+def _ordered_comparison(operator: ConditionOperator, actual: object, value: ConditionValue) -> bool:
+    left = _numeric(actual, "condition context value")
+    right = _numeric(value, "condition.value")
+    if operator == "lt":
+        return left < right
+    if operator == "lte":
+        return left <= right
+    if operator == "gt":
+        return left > right
+    return left >= right
+
+
 @dataclass(frozen=True)
 class ConditionExpression:
     """One immutable node in the bounded 12-operator declarative condition language."""
@@ -147,33 +204,7 @@ class ConditionExpression:
         children: tuple[ConditionExpression, ...] = (),
     ) -> ConditionExpression:
         """Build one validated expression and derive its integrity digest."""
-        if operator == "exists":
-            _reference(reference)
-            if value is not None or children:
-                raise ValueError("exists accepts only ref")
-        elif operator in _COMPARISONS:
-            _reference(reference)
-            if isinstance(value, tuple) or children:
-                raise ValueError(f"{operator} accepts one scalar value and no children")
-            require_json_scalar(value, "condition.value")
-        elif operator == "one-of":
-            _reference(reference)
-            if not isinstance(value, tuple) or not value or children:
-                raise ValueError("one-of requires a non-empty scalar tuple")
-            for index, item in enumerate(value):
-                require_json_scalar(item, f"condition.value[{index}]")
-            if len(value) != len({_scalar_identity(item) for item in value}):
-                raise ValueError("one-of values must be unique")
-        elif operator in _GROUPS:
-            if reference or value is not None:
-                raise ValueError(f"{operator} accepts children only")
-            if not 1 <= len(children) <= MAX_GROUP_CHILDREN:
-                raise ValueError(f"{operator} requires 1..{MAX_GROUP_CHILDREN} children")
-        elif operator == "not":
-            if reference or value is not None or len(children) != 1:
-                raise ValueError("not requires exactly one child")
-        else:
-            raise ValueError("unsupported condition operator")
+        _validate_operator(operator, reference, value, children)
         body: dict[str, object] = {
             "schema_version": CONDITION_SCHEMA_VERSION,
             "op": operator,
@@ -290,6 +321,10 @@ class ConditionExpression:
             return actual is not _MISSING
         if actual is _MISSING:
             return False
+        return self._compare(actual)
+
+    def _compare(self, actual: object) -> bool:
+        """Compare a present value after group, negation and existence checks."""
         if self.operator == "eq":
             return _scalar_equal(actual, cast(JsonScalar, self.value))
         if self.operator == "ne":
@@ -305,15 +340,7 @@ class ConditionExpression:
             if isinstance(actual, (list, tuple)):
                 return any(_scalar_equal(item, cast(JsonScalar, self.value)) for item in actual)
             raise ValueError("contains requires a string or array context value")
-        left = _numeric(actual, "condition context value")
-        right = _numeric(self.value, "condition.value")
-        if self.operator == "lt":
-            return left < right
-        if self.operator == "lte":
-            return left <= right
-        if self.operator == "gt":
-            return left > right
-        return left >= right
+        return _ordered_comparison(self.operator, actual, self.value)
 
     def _lookup(self, context: Mapping[str, object]) -> object:
         """Resolve one dotted path without attribute access or callbacks."""

@@ -14,8 +14,6 @@ from pathlib import Path
 
 # New functions have a ceiling of ten. Reduce existing ceilings with each simplification.
 CEILINGS = {
-    "src/ordinantia/condition_dsl.py:build": 15,
-    "src/ordinantia/condition_dsl.py:evaluate": 14,
     "src/ordinantia/crypto.py:verify_hybrid_dsse": 11,
     "src/ordinantia/crypto.py:_verify_chain_from_root": 12,
     "src/ordinantia/crypto.py:verify_delegation_chain": 18,
