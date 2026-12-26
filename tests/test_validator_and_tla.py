@@ -314,33 +314,6 @@ def test_clean_bundle_passes_all_33_rules_and_priority_why_cli(tmp_path: Path) -
     assert validate_work_bundle(bundle, registry_dir=None) == ()
     assert not _has_cycle(frozenset({("A", "B"), ("A", "C"), ("B", "D"), ("C", "D")}))
 
-    diamond_items: list[dict[str, object]] = [
-        {"id": "D1", "severity": "S2", "estimate_hours": 1.0, "edges": []},
-        {
-            "id": "D2",
-            "severity": "S2",
-            "estimate_hours": 1.0,
-            "edges": [{"kind": "blocked_by", "target": "D1"}],
-        },
-        {
-            "id": "D3",
-            "severity": "S2",
-            "estimate_hours": 1.0,
-            "edges": [{"kind": "blocked_by", "target": "D1"}],
-        },
-        {
-            "id": "D4",
-            "severity": "S0",
-            "estimate_hours": 1.0,
-            "edges": [
-                {"kind": "blocked_by", "target": "D2"},
-                {"kind": "blocked_by", "target": "D3"},
-                {"kind": "blocked_by", "target": "EXTERNAL-9"},
-            ],
-        },
-    ]
-    assert explain_priority("D1", diamond_items)["inherited_band"] == "P0"
-
     items = cast(list[dict[str, object]], bundle["items"])
     why = explain_priority("ALPHA-1", items)
     assert why["inherited_band"] == "P0"
@@ -375,6 +348,54 @@ def test_clean_bundle_passes_all_33_rules_and_priority_why_cli(tmp_path: Path) -
     out_w = io.StringIO()
     assert main(["why", "ALPHA-1", "--bundle", str(bpath), "--json"], stdout=out_w) == 0
     assert json.loads(out_w.getvalue())["explanation"]["inherited_band"] == "P0"
+
+
+def test_priority_diamond_score(tmp_path: Path) -> None:
+    """Preserve the strongest band even when another branch has the larger cost."""
+    diamond_items: list[dict[str, object]] = [
+        {"id": "D1", "severity": "S2", "requires": {"estimate_hours": 4.5}, "edges": []},
+        {
+            "id": "D2",
+            "severity": "S1",
+            "strategic_weight": 2.0,
+            "estimate_hours": 1.0,
+            "edges": [{"kind": "blocked_by", "target": "D1"}],
+        },
+        {
+            "id": "D3",
+            "severity": "S2",
+            "estimate_hours": 1.0,
+            "edges": [{"kind": "blocked_by", "target": "D1"}],
+        },
+        {
+            "id": "D4",
+            "severity": "S0",
+            "estimate_hours": 1.0,
+            "edges": [
+                {"kind": "blocked_by", "target": "D2"},
+                {"kind": "blocked_by", "target": "D3"},
+                {"kind": "blocked_by", "target": "EXTERNAL-9"},
+            ],
+        },
+    ]
+    # D2 costs 120 before inheritance, more than the P0 leaf's 100.
+    # Both branches add 0.15 * ln(101). D1 inherits the larger cost plus
+    # 0.15 * ln(1 + both branch costs). Divide before rounding the score.
+    expected = {
+        "item_id": "D1",
+        "own_cod": 30.0,
+        "effective_cod": 121.5029,
+        "fan_out_bonus": 0.8107,
+        "inherited_band": "P0",
+        "wsjf_score": 27.0007,
+    }
+    path = tmp_path / "diamond.json"
+    for rows in (diamond_items, diamond_items[::-1]):
+        assert explain_priority("D1", rows) == expected
+        path.write_text(json.dumps({"items": rows}), encoding="utf-8")
+        out = io.StringIO()
+        assert main(["why", "D1", "--bundle", str(path), "--json"], stdout=out) == 0
+        assert json.loads(out.getvalue())["explanation"] == expected
 
 
 def test_hostile_bundle_exercises_secondary_error_branches_and_cli(tmp_path: Path) -> None:
