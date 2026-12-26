@@ -96,6 +96,7 @@ class _Case:
             _require(revision not in self.revisions)
             self.revisions.add(revision)
             self.revision, self.approval, self.verification = revision, "", ""
+            self.successor = ""
         elif kind == "approve":
             self.bind(actor, "approver")
             _require(not self.approval)

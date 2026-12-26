@@ -102,6 +102,37 @@ def _pending() -> Data:
     return data
 
 
+def test_handover_requires_an_offer_for_the_current_revision(tmp_path: Path) -> None:
+    """An amendment ends the offer, even if the nominee cites the new revision."""
+    data = _bundle()
+    _add(data, "offer", "original", successor="next")
+    _add(data, "revise", "original", replacement=B)
+    row = _read(data)
+    _add(data, "accept", "next")
+    result = _run(tmp_path / "amended", data, "follow-up", "--require-history", code=4)
+    assert result["status"] == "invalid_input"
+    assert row["owner"] == "original" and row["successor"] is None
+    assert row["remaining_condition"] == "review"
+    data["obligation_history"][REF]["events"].pop()
+    _add(data, "offer", "original", successor="next")
+    assert _read(data)["remaining_condition"] == "acknowledge_handover"
+    _add(data, "accept", "next")
+    assert _read(data)["owner"] == "next"
+
+
+def test_amended_offer_preserves_unsettled_delivery_and_actor_roles() -> None:
+    """Clearing a nomination cannot clear an attempt or make its nominee an approver."""
+    data = _pending()
+    _add(data, "offer", "original", successor="next")
+    _add(data, "revise", "original", replacement=B)
+    row = _read(data)
+    assert row["unknown_effects"] == ["delivery-1"] and row["successor"] is None
+    assert row["remaining_condition"] == "reconcile"
+    _add(data, "approve", "next", evidence="2" * 64)
+    with pytest.raises(ValueError):
+        follow_up(data)
+
+
 def test_revised_annex_handover_and_late_confirmation(tmp_path: Path) -> None:
     """A changed annex cannot erase an earlier effect or inherit its approval."""
     data = _pending()

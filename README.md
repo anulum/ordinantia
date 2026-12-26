@@ -645,6 +645,12 @@ Exact repeats are idempotent. Conflicting repeats and gaps fail.
 | observe | operation, outcome, evidence | An independent observer reports delivered or absent for the original operation |
 | verify | evidence | A separate verifier confirms delivery of the current revision |
 
+An offer covers only the revision that the owner offered. After an
+amendment the current owner keeps the duty and must make a new offer
+before the successor can accept. If an older history contains an
+acceptance across revisions, retain the original and refer it to the
+owner for review. Never insert a missing offer during replay.
+
 Each actor keeps one role within the history. A prior delivery of a
 superseded revision remains open for corrective review. An overdue item
 escalates without disappearing. The projection cannot send, retry, sign
