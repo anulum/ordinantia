@@ -817,16 +817,7 @@ def _extract_badge_lines(block_text: str) -> list[str]:
     return preserved
 
 
-def render_readme_standards_section(
-    readme_text: str,
-    profile: dict[str, object],
-    *,
-    internal_preview: bool = False,
-) -> str:
-    """Render ``<!-- standards:start -->...<!-- standards:end -->`` obeying Checker r8 P10."""
-    _require_flags(profile)
-    if not internal_preview:
-        enforce_publication_gate(profile)
+def _readme_logo_start(readme_text: str) -> re.Match[str]:
     l0_hits = _find_comment_markers(readme_text, "logo-block:start")
     l1_hits = _find_comment_markers(readme_text, "logo-block:end")
     if len(l0_hits) != 1 or len(l1_hits) != 1 or l0_hits[0].end() > l1_hits[0].start():
@@ -846,6 +837,20 @@ def render_readme_standards_section(
         raise ValueError(
             "OD-1/R35/P10: TDM and scraping reservation must be the last README section"
         )
+    return l0
+
+
+def render_readme_standards_section(
+    readme_text: str,
+    profile: dict[str, object],
+    *,
+    internal_preview: bool = False,
+) -> str:
+    """Render ``<!-- standards:start -->...<!-- standards:end -->`` obeying Checker r8 P10."""
+    _require_flags(profile)
+    if not internal_preview:
+        enforce_publication_gate(profile)
+    l0 = _readme_logo_start(readme_text)
 
     standards = cast(list[dict[str, object]], profile["standards"])
     _validate_standards_rows(standards)
@@ -1374,6 +1379,62 @@ def _format_standard_items(
     return " · ".join(parts)
 
 
+def _append_p12_standards(
+    lines: list[str],
+    locale: str,
+    eco_stds: dict[str, list[dict[str, object]]],
+    dom_stds: dict[str, dict[str, list[dict[str, object]]]],
+    total_public: int,
+    sk_prep: str,
+) -> None:
+    tr = _P12_LOCALE_TEXT[locale]
+    if eco_stds["conforms"] or eco_stds["implements"]:
+        lines.extend(["", f"**{tr['ecosystem_label']}:**", ""])
+        if eco_stds["conforms"]:
+            joined = _format_standard_items(
+                eco_stds["conforms"],
+                total_public=total_public,
+                count_tpl=tr["count_suffix"],
+                sk_prep=sk_prep,
+            )
+            lines.append(f"- **{tr['conforms_label']}:** {joined}")
+        if eco_stds["implements"]:
+            joined = _format_standard_items(
+                eco_stds["implements"],
+                total_public=total_public,
+                count_tpl=tr["count_suffix"],
+                sk_prep=sk_prep,
+            )
+            lines.append(f"- **{tr['implements_label']}:** {joined}")
+
+    if dom_stds:
+        lines.extend(["", f"**{tr['domains_label']}:**", ""])
+        for domain, buckets in dom_stds.items():
+            dom_label = _P12_DOMAIN_LABELS.get(domain, {}).get(locale, domain)
+            segments: list[str] = []
+            if buckets["conforms"]:
+                segments.append(
+                    f"{tr['conforms_label']}: "
+                    + _format_standard_items(
+                        buckets["conforms"],
+                        total_public=total_public,
+                        count_tpl=tr["count_suffix"],
+                        sk_prep=sk_prep,
+                    )
+                )
+            if buckets["implements"]:
+                segments.append(
+                    f"{tr['implements_label']}: "
+                    + _format_standard_items(
+                        buckets["implements"],
+                        total_public=total_public,
+                        count_tpl=tr["count_suffix"],
+                        sk_prep=sk_prep,
+                    )
+                )
+            lines.append(f"- **{dom_label}:** " + "; ".join(segments))
+
+
 def _render_p12_markdown_for_locale(
     aggregate_core: Mapping[str, object],
     aggregate_sha256: str,
@@ -1430,51 +1491,7 @@ def _render_p12_markdown_for_locale(
                 )
             )
 
-    if eco_stds["conforms"] or eco_stds["implements"]:
-        lines.extend(["", f"**{tr['ecosystem_label']}:**", ""])
-        if eco_stds["conforms"]:
-            joined = _format_standard_items(
-                eco_stds["conforms"],
-                total_public=total_public,
-                count_tpl=tr["count_suffix"],
-                sk_prep=sk_prep,
-            )
-            lines.append(f"- **{tr['conforms_label']}:** {joined}")
-        if eco_stds["implements"]:
-            joined = _format_standard_items(
-                eco_stds["implements"],
-                total_public=total_public,
-                count_tpl=tr["count_suffix"],
-                sk_prep=sk_prep,
-            )
-            lines.append(f"- **{tr['implements_label']}:** {joined}")
-
-    if dom_stds:
-        lines.extend(["", f"**{tr['domains_label']}:**", ""])
-        for domain, buckets in dom_stds.items():
-            dom_label = _P12_DOMAIN_LABELS.get(domain, {}).get(locale, domain)
-            segments: list[str] = []
-            if buckets["conforms"]:
-                segments.append(
-                    f"{tr['conforms_label']}: "
-                    + _format_standard_items(
-                        buckets["conforms"],
-                        total_public=total_public,
-                        count_tpl=tr["count_suffix"],
-                        sk_prep=sk_prep,
-                    )
-                )
-            if buckets["implements"]:
-                segments.append(
-                    f"{tr['implements_label']}: "
-                    + _format_standard_items(
-                        buckets["implements"],
-                        total_public=total_public,
-                        count_tpl=tr["count_suffix"],
-                        sk_prep=sk_prep,
-                    )
-                )
-            lines.append(f"- **{dom_label}:** " + "; ".join(segments))
+    _append_p12_standards(lines, locale, eco_stds, dom_stds, total_public, sk_prep)
 
     lines.extend(["", f"{tr['overview_prefix']} [{tr['overview_link']}]({eco_url})."])
 
@@ -1490,25 +1507,11 @@ def _render_p12_markdown_for_locale(
     return "\n".join(lines)
 
 
-def generate_p12_profile_aggregate(
+def _public_profile_scope(
     profiles: Sequence[Mapping[str, object]],
-    *,
-    total_public_repositories: int | None = None,
-    public_repositories: Sequence[str] | None = None,
-    ecosystem_standards_url: str = DEFAULT_ECOSYSTEM_STANDARDS_URL,
-    locale: str = "en",
-    coord_root: Path | None = None,
-    sealed_decision_dates: Mapping[str, str] | None = None,
-    internal_preview: bool = False,
-) -> dict[str, object]:
-    """Generate the GitHub profile aggregate (JSON + 5-locale Markdown)."""
-    if locale not in SUPPORTED_P12_LOCALES:
-        raise ValueError(
-            f"unsupported P12 locale {locale!r}; expected one of {SUPPORTED_P12_LOCALES}"
-        )
-    clean_eco_url = _validate_https_url(
-        ecosystem_standards_url, field_name="ecosystem_standards_url"
-    )
+    public_repositories: Sequence[str] | None,
+    total_public_repositories: int | None,
+) -> tuple[set[str] | None, int]:
     allowed_public: set[str] | None = None
     if public_repositories is not None:
         allowed_public = set()
@@ -1544,6 +1547,56 @@ def generate_p12_profile_aggregate(
                 "or public_repositories manifest is required"
             )
         total_public = total_public_repositories
+    return allowed_public, total_public
+
+
+def _public_profile_name(
+    prof: dict[str, object], seen_repos: set[str], allowed_public: set[str] | None
+) -> str:
+    _require_flags(prof)
+    repo_name = str(prof.get("repository", "")).strip()
+    if not repo_name or _has_forbidden_public_token(repo_name):
+        raise ValueError(f"VAL-30/P12: invalid repository name {repo_name!r}")
+    repo_key = repo_name.lower()
+    if repo_key in seen_repos:
+        raise ValueError(f"VAL-30/P12: duplicate repository profile {repo_name!r}")
+    seen_repos.add(repo_key)
+    if allowed_public is not None and repo_key not in allowed_public:
+        raise ValueError(
+            f"VAL-30/P12: repository {repo_name!r} is not listed in public_repositories"
+        )
+
+    access = str(prof.get("access", "public")).strip().lower()
+    if access != "public" or prof.get("is_public", True) is False:
+        raise ValueError(
+            f"VAL-30/P12: non-public repository profile {repo_name!r} cannot enter "
+            "public profile aggregate"
+        )
+    return repo_name
+
+
+def generate_p12_profile_aggregate(
+    profiles: Sequence[Mapping[str, object]],
+    *,
+    total_public_repositories: int | None = None,
+    public_repositories: Sequence[str] | None = None,
+    ecosystem_standards_url: str = DEFAULT_ECOSYSTEM_STANDARDS_URL,
+    locale: str = "en",
+    coord_root: Path | None = None,
+    sealed_decision_dates: Mapping[str, str] | None = None,
+    internal_preview: bool = False,
+) -> dict[str, object]:
+    """Generate the GitHub profile aggregate (JSON + 5-locale Markdown)."""
+    if locale not in SUPPORTED_P12_LOCALES:
+        raise ValueError(
+            f"unsupported P12 locale {locale!r}; expected one of {SUPPORTED_P12_LOCALES}"
+        )
+    clean_eco_url = _validate_https_url(
+        ecosystem_standards_url, field_name="ecosystem_standards_url"
+    )
+    allowed_public, total_public = _public_profile_scope(
+        profiles, public_repositories, total_public_repositories
+    )
 
     seen_repos: set[str] = set()
     adopted_profiles: list[dict[str, object]] = []
@@ -1553,25 +1606,7 @@ def generate_p12_profile_aggregate(
 
     for raw_prof in sorted(profiles, key=lambda p: str(p.get("repository", "")).lower()):
         prof = dict(raw_prof)
-        _require_flags(prof)
-        repo_name = str(prof.get("repository", "")).strip()
-        if not repo_name or _has_forbidden_public_token(repo_name):
-            raise ValueError(f"VAL-30/P12: invalid repository name {repo_name!r}")
-        repo_key = repo_name.lower()
-        if repo_key in seen_repos:
-            raise ValueError(f"VAL-30/P12: duplicate repository profile {repo_name!r}")
-        seen_repos.add(repo_key)
-        if allowed_public is not None and repo_key not in allowed_public:
-            raise ValueError(
-                f"VAL-30/P12: repository {repo_name!r} is not listed in public_repositories"
-            )
-
-        access = str(prof.get("access", "public")).strip().lower()
-        if access != "public" or prof.get("is_public", True) is False:
-            raise ValueError(
-                f"VAL-30/P12: non-public repository profile {repo_name!r} cannot enter "
-                "public profile aggregate"
-            )
+        repo_name = _public_profile_name(prof, seen_repos, allowed_public)
 
         if check_publication_completeness(prof):
             excluded_incomplete += 1
