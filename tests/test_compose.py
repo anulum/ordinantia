@@ -130,3 +130,36 @@ def test_opaque_spec(tmp_path: Path) -> None:
     result = _call("plan-write", "--compose", "--file", str(source), "--output", str(target))
     row = _call("plan-read", "--file", str(target), "--expect-sha256", result["sha256"])["plan"]
     assert row["acceptance"][1] == gate
+
+
+@pytest.mark.parametrize("kind", ["command", "simulation"])
+def test_compose_condition_with_spec(tmp_path: Path, kind: str) -> None:
+    """Resolve the condition on a gate with a specification and leave its text intact."""
+    item = _item("@new")
+    gate = item["acceptance"][0]
+    spec = {"criterion": "Check @new against @reference"}
+    gate.update(kind=kind, spec=spec)
+    source, target = tmp_path / "draft", tmp_path / "saved"
+    args = ("plan-write", "--compose", "--file", str(source), "--output", str(target))
+    source.write_text(json.dumps([item]))
+    receipt = _call(*args)
+    (row,) = _call("plan-read", "--file", str(target), "--expect-sha256", receipt["sha256"])["plan"]
+    (saved,) = row["acceptance"]
+    assert saved["kind"] == kind and saved["spec"] == spec
+    expression = ConditionExpression.from_dict(saved["condition"])
+    assert expression.evaluate({"binding": {"item": row["id"]}, "observations": {"count": 1.0}})
+    assert not expression.evaluate({"binding": {"item": "@new"}, "observations": {"count": 1.0}})
+    assert receipt["permitted_effects"] == [] and row["claimable"] is False
+
+
+@pytest.mark.parametrize("change", [{"value": "@missing"}, {"expression_digest": "a" * 64}])
+def test_reject_unresolved_command_condition(tmp_path: Path, change: dict[str, str]) -> None:
+    """Keep unknown names and stale digests from reaching the saved plan."""
+    item = _item("@new")
+    gate = item["acceptance"][0]
+    gate.update(kind="command", spec={"criterion": "Check the export"})
+    source, target = tmp_path / "draft", tmp_path / "never"
+    gate["condition"]["children"][0].update(change)
+    source.write_text(json.dumps([item]))
+    _call("plan-write", "--compose", "--file", str(source), "--output", str(target), code=4)
+    assert not target.exists()

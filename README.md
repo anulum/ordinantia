@@ -270,7 +270,9 @@ ordinantia brief "$item" --plan v1.json --expect-sha256 "$sha"
 
 For a new plan, add `--compose` to the write command to use local IDs
 such as `@build` in the draft. Use them for parents, edge targets and
-`binding.item` condition values. Inspect the saved definitions and retain
+`binding.item` condition values. This works on every gate with a condition,
+including a command. The writer fills missing condition digests and
+leaves the text in `spec` unchanged. Inspect the saved definitions and retain
 their generated IDs on revision. Repeating the original composition creates
 different IDs. Text outside these references remains unchanged.
 

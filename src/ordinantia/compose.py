@@ -80,7 +80,7 @@ def compose_drafts(items: list[Record]) -> None:
         for edge in cast(list[Record], item.get("edges", [])):
             edge["target"] = _resolve(edge["target"], names)
         for gate in cast(list[Record], item.get("acceptance", [])):
-            if gate.get("kind") == "condition" and "condition" in gate:
+            if "condition" in gate:
                 node = cast(Record, gate["condition"])
                 _condition(node, names, 1, MAX_CONDITION_NODES)
                 ConditionExpression.from_dict(node)
