@@ -530,6 +530,27 @@ def verify_bare_pae_ed25519(envelope: Mapping[str, object], ed25519_pub_raw: byt
         raise CryptoVerificationError("bare-PAE Ed25519 signature verification failed") from exc
 
 
+def _envelope_signatures(
+    envelope: Mapping[str, object], expected_stem: str, pqc_alg: str
+) -> dict[str, bytes]:
+    sigs_by_alg: dict[str, bytes] = {}
+    for entry in cast(list[dict[str, str]], envelope["signatures"]):
+        parsed = parse_dsse_keyid(entry["keyid"])
+        if parsed.stem != expected_stem:
+            raise CryptoVerificationError(
+                f"signature stem mismatch: expected {expected_stem!r}, got {parsed.stem!r}"
+            )
+        if parsed.alg in sigs_by_alg:
+            raise CryptoVerificationError(f"duplicate signature algorithm: {parsed.alg!r}")
+        sigs_by_alg[parsed.alg] = decode_strict_base64(entry["sig"], field_name="sig")
+
+    if set(sigs_by_alg) != {"ed25519", pqc_alg}:
+        raise CryptoVerificationError(
+            f"hybrid envelope must contain exactly ed25519 and {pqc_alg} signatures"
+        )
+    return sigs_by_alg
+
+
 def verify_hybrid_dsse(
     envelope: Mapping[str, object],
     key_bundle: Mapping[str, object],
@@ -557,21 +578,7 @@ def verify_hybrid_dsse(
             f"key role mismatch: expected {expected_role!r}, got {role!r}"
         )
 
-    sigs_by_alg: dict[str, bytes] = {}
-    for entry in cast(list[dict[str, str]], envelope["signatures"]):
-        parsed = parse_dsse_keyid(entry["keyid"])
-        if parsed.stem != expected_stem:
-            raise CryptoVerificationError(
-                f"signature stem mismatch: expected {expected_stem!r}, got {parsed.stem!r}"
-            )
-        if parsed.alg in sigs_by_alg:
-            raise CryptoVerificationError(f"duplicate signature algorithm: {parsed.alg!r}")
-        sigs_by_alg[parsed.alg] = decode_strict_base64(entry["sig"], field_name="sig")
-
-    if set(sigs_by_alg) != {"ed25519", pqc_alg}:
-        raise CryptoVerificationError(
-            f"hybrid envelope must contain exactly ed25519 and {pqc_alg} signatures"
-        )
+    sigs_by_alg = _envelope_signatures(envelope, expected_stem, pqc_alg)
 
     payload_type = cast(str, envelope["payloadType"])
     payload = decode_strict_base64(cast(str, envelope["payload"]), field_name="payload")
@@ -665,6 +672,24 @@ def _decode_json_object(payload: bytes, *, label: str) -> dict[str, object]:
     return cast(dict[str, object], parsed)
 
 
+def _delegation_certificate(
+    verified: HybridVerificationResult, current_issuer_stem: str, allow_dry_run: bool
+) -> dict[str, object]:
+    if verified.payload_type != DELEGATION_PAYLOAD_TYPE:
+        raise CryptoVerificationError(
+            f"unexpected delegation payloadType: {verified.payload_type!r}"
+        )
+    cert = _decode_json_object(verified.payload, label="delegation_certificate")
+    cert_errors = validate_instance("delegation_certificate.v1", cert)
+    if cert_errors:
+        raise CryptoVerificationError(f"invalid delegation_certificate.v1: {cert_errors[0]}")
+    if bool(cert.get("dry_run", False)) and not allow_dry_run:
+        raise CryptoVerificationError("dry-run delegation certificate is refused")
+    if cert["issuer_stem"] != current_issuer_stem:
+        raise CryptoVerificationError("delegation issuer_stem does not match signing key")
+    return cert
+
+
 def _verify_chain_from_root(
     root_bundle: dict[str, object],
     computed_root_stem: str,
@@ -684,18 +709,7 @@ def _verify_chain_from_root(
 
     for idx, env in enumerate(delegation_envelopes):
         verified = verify_hybrid_dsse(env, current_issuer_bundle, allow_dry_run=allow_dry_run)
-        if verified.payload_type != DELEGATION_PAYLOAD_TYPE:
-            raise CryptoVerificationError(
-                f"unexpected delegation payloadType: {verified.payload_type!r}"
-            )
-        cert = _decode_json_object(verified.payload, label="delegation_certificate")
-        cert_errors = validate_instance("delegation_certificate.v1", cert)
-        if cert_errors:
-            raise CryptoVerificationError(f"invalid delegation_certificate.v1: {cert_errors[0]}")
-        if bool(cert.get("dry_run", False)) and not allow_dry_run:
-            raise CryptoVerificationError("dry-run delegation certificate is refused")
-        if cert["issuer_stem"] != current_issuer_stem:
-            raise CryptoVerificationError("delegation issuer_stem does not match signing key")
+        cert = _delegation_certificate(verified, current_issuer_stem, allow_dry_run)
 
         subject_bundle = cast(dict[str, object], cert["subject_key_bundle"])
         decode_key_bundle_pubkeys(subject_bundle)
@@ -736,6 +750,49 @@ def _verify_chain_from_root(
         current_scope = cert_scope
 
     return current_issuer_bundle, current_scope, chain_stems
+
+
+def _revocation_document(
+    rev_verified: HybridVerificationResult, revoker_scope: str, allow_dry_run: bool
+) -> tuple[dict[str, object], str]:
+    if rev_verified.payload_type != REVOCATIONS_PAYLOAD_TYPE:
+        raise CryptoVerificationError(
+            f"unexpected revocations payloadType: {rev_verified.payload_type!r}"
+        )
+    if rev_verified.role not in _REVOKER_ROLES:
+        raise CryptoVerificationError(
+            f"role {rev_verified.role!r} is not authorised to issue revocations"
+        )
+    rev_doc = _decode_json_object(rev_verified.payload, label="revocations")
+    rev_errors = validate_instance("revocations.v1", rev_doc)
+    if rev_errors:
+        raise CryptoVerificationError(f"invalid revocations.v1: {rev_errors[0]}")
+    if bool(rev_doc.get("dry_run", False)) and not allow_dry_run:
+        raise CryptoVerificationError("dry-run revocations list is refused")
+    if rev_doc["issuer_stem"] != rev_verified.stem:
+        raise CryptoVerificationError("revocations issuer_stem does not match signing key")
+    list_scope = cast(str, rev_doc["delegation_scope"])
+    if not scope_contains(revoker_scope, list_scope):
+        raise CryptoVerificationError(
+            f"revocation list scope {list_scope!r} escapes delegate scope {revoker_scope!r}"
+        )
+    return rev_doc, list_scope
+
+
+def _check_revoked_stems(
+    rev_doc: dict[str, object], list_scope: str, chain_stems: list[str], anchored_dt: datetime
+) -> None:
+    for entry in cast(list[dict[str, str]], rev_doc["entries"]):
+        if not scope_contains(list_scope, entry["revoked_scope"]):
+            raise CryptoVerificationError(
+                f"revocation entry scope {entry['revoked_scope']!r} escapes "
+                f"delegation scope {list_scope!r}"
+            )
+        effective_dt = parse_utc_timestamp(entry["effective_at_utc"])
+        if entry["revoked_stem"] in chain_stems and effective_dt <= anchored_dt:
+            raise CryptoVerificationError(
+                f"key {entry['revoked_stem']} was revoked at {entry['effective_at_utc']}"
+            )
 
 
 def verify_delegation_chain(
@@ -801,38 +858,8 @@ def verify_delegation_chain(
             revoker_bundle = root_bundle
             revoker_scope = "*"
         rev_verified = verify_hybrid_dsse(rev_env, revoker_bundle, allow_dry_run=allow_dry_run)
-        if rev_verified.payload_type != REVOCATIONS_PAYLOAD_TYPE:
-            raise CryptoVerificationError(
-                f"unexpected revocations payloadType: {rev_verified.payload_type!r}"
-            )
-        if rev_verified.role not in _REVOKER_ROLES:
-            raise CryptoVerificationError(
-                f"role {rev_verified.role!r} is not authorised to issue revocations"
-            )
-        rev_doc = _decode_json_object(rev_verified.payload, label="revocations")
-        rev_errors = validate_instance("revocations.v1", rev_doc)
-        if rev_errors:
-            raise CryptoVerificationError(f"invalid revocations.v1: {rev_errors[0]}")
-        if bool(rev_doc.get("dry_run", False)) and not allow_dry_run:
-            raise CryptoVerificationError("dry-run revocations list is refused")
-        if rev_doc["issuer_stem"] != rev_verified.stem:
-            raise CryptoVerificationError("revocations issuer_stem does not match signing key")
-        list_scope = cast(str, rev_doc["delegation_scope"])
-        if not scope_contains(revoker_scope, list_scope):
-            raise CryptoVerificationError(
-                f"revocation list scope {list_scope!r} escapes delegate scope {revoker_scope!r}"
-            )
-        for entry in cast(list[dict[str, str]], rev_doc["entries"]):
-            if not scope_contains(list_scope, entry["revoked_scope"]):
-                raise CryptoVerificationError(
-                    f"revocation entry scope {entry['revoked_scope']!r} escapes "
-                    f"delegation scope {list_scope!r}"
-                )
-            effective_dt = parse_utc_timestamp(entry["effective_at_utc"])
-            if entry["revoked_stem"] in chain_stems and effective_dt <= anchored_dt:
-                raise CryptoVerificationError(
-                    f"key {entry['revoked_stem']} was revoked at {entry['effective_at_utc']}"
-                )
+        rev_doc, list_scope = _revocation_document(rev_verified, revoker_scope, allow_dry_run)
+        _check_revoked_stems(rev_doc, list_scope, chain_stems, anchored_dt)
 
     return dict(leaf_bundle)
 
@@ -946,6 +973,17 @@ def generate_consistency_proof(
     )
 
 
+def _consistency_path(first_root: bytes, proof: MerkleConsistencyProof) -> list[bytes]:
+    if not proof.consistency_path:
+        raise CryptoVerificationError("empty consistency proof for growing tree")
+
+    path = list(proof.consistency_path)
+    is_power_of_two = (proof.first_size & (proof.first_size - 1)) == 0
+    if is_power_of_two:
+        path.insert(0, first_root)
+    return path
+
+
 def verify_consistency_proof(
     first_root: bytes,
     second_root: bytes,
@@ -958,13 +996,7 @@ def verify_consistency_proof(
         if proof.consistency_path or not hmac.compare_digest(first_root, second_root):
             raise CryptoVerificationError("equal-size consistency proof mismatch")
         return
-    if not proof.consistency_path:
-        raise CryptoVerificationError("empty consistency proof for growing tree")
-
-    path = list(proof.consistency_path)
-    is_power_of_two = (proof.first_size & (proof.first_size - 1)) == 0
-    if is_power_of_two:
-        path.insert(0, first_root)
+    path = _consistency_path(first_root, proof)
 
     fn = proof.first_size - 1
     sn = proof.second_size - 1
