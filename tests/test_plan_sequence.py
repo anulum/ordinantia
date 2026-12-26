@@ -433,3 +433,49 @@ def test_assignment_review(tmp_path: Path) -> None:
         "issues": ["blocked_dependency"],
         "incomplete_gates": [],
     }
+
+
+def test_command_condition_binds_to_revision_item(tmp_path: Path) -> None:
+    """A command specification must not conceal a condition for another item."""
+    from ordinantia.condition_dsl import ConditionExpression as Expr
+
+    history = tmp_path / "history"
+    history.mkdir()
+    good = _draft(tmp_path / "good", "Check the export")
+    code, receipt = _advance(history, good, "empty")
+    assert code == 0
+    prior = history / receipt["file"]
+    before = prior.read_bytes()
+    head = _call(history, "plan-head")
+    rows = json.loads(before)
+    del rows[0]["definition_sha256"]
+    gate = rows[0]["acceptance"][0]
+    gate.update(kind="command", spec={"criterion": "Check the export"})
+    for subject in ("ALPHA-2", "ALPHA-1"):
+        gate["condition"] = Expr.build("eq", reference="binding.item", value=subject).to_dict()
+        raw = tmp_path / "raw"
+        raw.write_text(json.dumps(rows))
+        draft = tmp_path / subject
+        plan_revision(raw, expected=None, output=draft)
+        output = io.StringIO()
+        args = [
+            "review-drafts",
+            "--file",
+            str(draft),
+            "--expect-source-sha256",
+            hashlib.sha256(draft.read_bytes()).hexdigest(),
+            *_pins(),
+        ]
+        review = main(args, stdout=output)
+        code, _ = _advance(history, draft, head[1]["base"])
+        if subject == "ALPHA-2":
+            assert (review, code) == (2, 4)
+            assert json.loads(output.getvalue())["findings"] == [
+                {"position": 1, "issues": ["invalid_gate_condition"], "incomplete_gates": [1]}
+            ]
+            assert _call(history, "plan-head") == head
+            assert list(history.iterdir()) == [prior]
+        else:
+            assert (review, code) == (0, 0)
+            assert _call(history, "plan-head")[1]["revision"] == 2
+        assert prior.read_bytes() == before

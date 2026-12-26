@@ -162,7 +162,7 @@ def _review_acceptance(item: Record, gaps: list[str], closed: bool) -> list[int]
         if not gate.get(field):
             missing = True
             incomplete.append(number)
-        elif field == "condition" and not _valid_gate_condition(gate, item, closed):
+        elif "condition" in gate and not _valid_gate_condition(gate, item, closed):
             invalid = True
             incomplete.append(number)
     if invalid:

@@ -159,7 +159,8 @@ ordinantia review-drafts --file plan.json --closed-plan "$registry" \
 Give each non-container at least one acceptance gate for closed review.
 Every gate needs an ID of its own within the item. Use the same ID in
 different items only when the checks are intentionally shared. If a
-condition names `binding.item`, bind it to that item. Keep the scope
+condition names `binding.item`, bind it to that item. This applies to every
+gate kind, including a command with its own specification. Keep the scope
 digest in the condition consistent with the gate specification.
 Closed review checks the definitions. It never records a passing result
 for a gate. An unfinished draft can be stored before closure.
