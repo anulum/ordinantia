@@ -16,6 +16,7 @@ import re
 import stat
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, cast
 
@@ -131,6 +132,16 @@ _ROW_CONTENT_RULES: Final[dict[str, tuple[re.Pattern[str], re.Pattern[str], bool
 }
 
 
+def _matches_content(raw: bytes, needle: re.Pattern[str], strip_spdx: bool) -> bool:
+    """Ignore header-only mentions for practices that require substantive text."""
+    text = raw.decode("utf-8", errors="replace")
+    if strip_spdx:
+        text = "\n".join(
+            line for line in text.splitlines() if "spdx-license-identifier" not in line.lower()
+        )
+    return needle.search(text) is not None
+
+
 def _committed_rows(
     git_dir: Path,
     row_ids: Sequence[str],
@@ -171,16 +182,11 @@ def _committed_rows(
             raw = repo.object_store.get_raw(entry.sha)[1]
             if blob_cache is not None:
                 blob_cache[rel] = raw
-            for code, (_, needle, strip_spdx) in rules.items():
-                text = raw.decode("utf-8", errors="replace")
-                if strip_spdx:
-                    text = "\n".join(
-                        line
-                        for line in text.splitlines()
-                        if "spdx-license-identifier" not in line.lower()
-                    )
-                if needle.search(text):
-                    matches.add(code)
+            matches.update(
+                code
+                for code, (_, needle, strip_spdx) in rules.items()
+                if _matches_content(raw, needle, strip_spdx)
+            )
             digest = hashlib.sha256(raw).hexdigest()
             for code in matches:
                 rows[code][rel] = digest
@@ -309,6 +315,213 @@ def _resolve_framework_mapping(
     return mapping_sha, None
 
 
+@dataclass
+class _LocalEvidence:
+    paths: frozenset[str] = frozenset()
+    config_parts: list[str] = field(default_factory=list)
+    blocking_findings: list[dict[str, str]] = field(default_factory=list)
+    triage_items: list[dict[str, str]] = field(default_factory=list)
+
+
+def _check_processors(
+    rel: str,
+    manifest_text: str,
+    allowed_processors: AbstractSet[str],
+    blocking_findings: list[dict[str, str]],
+) -> None:
+    for proc in _EXTERNAL_PROCESSORS:
+        if proc not in allowed_processors and re.search(rf"\b{re.escape(proc)}\b", manifest_text):
+            blocking_findings.append(
+                {
+                    "rule": "R41-PROCESSOR",
+                    "path": rel,
+                    "detail": f"undeclared external processor dependency: {proc}",
+                }
+            )
+
+
+def _inspect_file(
+    local: _LocalEvidence,
+    rel: str,
+    path: Path,
+    reuse_patterns: tuple[str, ...],
+    allowed_processors: AbstractSet[str],
+) -> None:
+    """Classify each path once, with binary rules taking priority over manifest signals."""
+    suffix = path.suffix.lower()
+    if suffix in _PICKLE_EXTS:
+        local.blocking_findings.append(
+            {
+                "rule": "R42",
+                "path": rel,
+                "detail": ("pickle artefact prohibited in release repository (use safetensors)"),
+            }
+        )
+    elif suffix in _MEDIA_FONT_EXTS and not _is_covered_by_reuse(rel, path, reuse_patterns):
+        local.blocking_findings.append(
+            {
+                "rule": "R43",
+                "path": rel,
+                "detail": "font or media asset lacks REUSE.toml match or .license sidecar",
+            }
+        )
+    elif suffix in _UNKNOWN_BINARY_EXTS:
+        local.triage_items.append(
+            {
+                "rule": "R41-TRIAGE",
+                "path": rel,
+                "detail": "unknown binary artefact format requires triage",
+            }
+        )
+    elif (
+        path.name == "pyproject.toml"
+        or (path.name.startswith("requirements") and suffix == ".txt")
+        or rel.startswith(".github/workflows/")
+        or path.name == ".pre-commit-config.yaml"
+    ):
+        manifest_text = path.read_text(encoding="utf-8", errors="replace").lower()
+        local.config_parts.append(manifest_text)
+        if path.name == "pyproject.toml" or (
+            path.name.startswith("requirements") and suffix == ".txt"
+        ):
+            _check_processors(rel, manifest_text, allowed_processors, local.blocking_findings)
+
+
+def _local_evidence(repo_root: Path | None, allowed_processors: AbstractSet[str]) -> _LocalEvidence:
+    local = _LocalEvidence()
+    if repo_root is None:
+        return local
+    reuse_path = repo_root / "REUSE.toml"
+    reuse_patterns = (
+        _extract_reuse_patterns(reuse_path.read_text(encoding="utf-8"))
+        if reuse_path.is_file()
+        else ()
+    )
+    rel_files: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS)
+        dir_p = Path(dirpath)
+        for fname in sorted(filenames):
+            p = dir_p / fname
+            rel_files.append((p.relative_to(repo_root).as_posix(), p))
+    local.paths = frozenset(rel for rel, _ in rel_files)
+
+    for rel, path in rel_files:
+        _inspect_file(local, rel, path, reuse_patterns, allowed_processors)
+    return local
+
+
+def _committed_evidence(
+    repo_root: Path | None, git_dir: Path | None, row_map: Mapping[str, str]
+) -> dict[str, dict[str, str]]:
+    effective_git_dir: Path | None = git_dir
+    if effective_git_dir is None and repo_root is not None and (repo_root / ".git").exists():
+        effective_git_dir = repo_root / ".git"
+    active_rows = [code for code, status in row_map.items() if status == "y"]
+    return (
+        _committed_rows(effective_git_dir, active_rows)
+        if effective_git_dir is not None and active_rows
+        else {}
+    )
+
+
+@dataclass(frozen=True)
+class _Sources:
+    rows: Mapping[str, str]
+    committed: dict[str, dict[str, str]]
+    artifacts: Mapping[str, Sequence[dict[str, str]]]
+    mappings: Mapping[str, Mapping[str, str]]
+    tests: Mapping[str, dict[str, str]]
+    tools: Mapping[str, str]
+
+
+@dataclass
+class _Assessment:
+    status: str
+    digest: str | None = None
+    artifacts: list[dict[str, str]] = field(default_factory=list)
+    mapping_sha: str | None = None
+    badge: str | None = None
+
+
+def _assess_rows(
+    std_id: str, mapped_rows: Sequence[str], local_signal: bool, sources: _Sources
+) -> _Assessment:
+    """Promote only complete checker rows backed by per-standard artefacts."""
+    fallback = "aligned" if local_signal else "planned"
+    if not sources.rows or not mapped_rows:
+        return _Assessment(fallback)
+    cell_vals = [sources.rows.get(code, "gap") for code in mapped_rows]
+    if not all(val == "y" for val in cell_vals):
+        return _Assessment(
+            "aligned" if any(val in {"y", "check"} for val in cell_vals) else fallback
+        )
+    if std_id in FRAMEWORK_STANDARD_IDS and std_id not in sources.mappings:
+        return _Assessment("aligned")
+    explicit = sources.artifacts.get(std_id)
+    artifacts = (
+        list(explicit) if explicit is not None else _row_artifacts(sources.committed, mapped_rows)
+    )
+    if not artifacts:
+        raise ValueError(f"E1/R41: per-standard artefact evidence missing for {std_id}")
+    digest = artifacts[0]["sha256"] if len(artifacts) == 1 else jcs_sha256({"artifacts": artifacts})
+    return _Assessment("implements", digest, artifacts)
+
+
+def _assess_standard(
+    std_id: str, mapped_rows: Sequence[str], local_signal: bool, sources: _Sources
+) -> _Assessment:
+    """Prefer verified tests to tool reports and tool reports to checker rows."""
+    verified = sources.tests.get(std_id)
+    tool_sha = sources.tools.get(std_id)
+    if verified is not None:
+        req_status = verified.get("status", "implements")
+        ev_sha = verified.get("evidence_sha256", "")
+        if req_status in _PROMOTED_STATUSES and _HEX64_RE.fullmatch(ev_sha):
+            return _Assessment(req_status, ev_sha)
+        raise ValueError(
+            f"R41: promoting {std_id} to {req_status!r} needs 64-hex test evidence_sha256"
+        )
+    if tool_sha is not None:
+        if _HEX64_RE.fullmatch(tool_sha) is None:
+            raise ValueError(f"R41: tool verification for {std_id} needs 64-hex digest")
+        return _Assessment(
+            "conformance-tested",
+            tool_sha,
+            [{"path": f"{std_id} conformance tool report", "sha256": tool_sha}],
+        )
+    return _assess_rows(std_id, mapped_rows, local_signal, sources)
+
+
+def _candidate(
+    entry: dict[str, object],
+    identity: dict[str, str],
+    assessment: _Assessment,
+    local_signal: bool,
+    passed_rows: list[str],
+) -> dict[str, object]:
+    status = assessment.status
+    row_obj: dict[str, object] = {
+        **identity,
+        "class": str(entry["class"]),
+        "scope_domain": str(entry["scope_domain"]),
+        "status": status,
+        "evidence_sha256": assessment.digest,
+        "signal_present": local_signal or (status in _PROMOTED_STATUSES),
+    }
+    if passed_rows:
+        row_obj["checker_rows"] = passed_rows
+    if assessment.artifacts:
+        row_obj["evidence_artifacts"] = assessment.artifacts
+    if assessment.mapping_sha is not None:
+        row_obj["practice_mapping_sha256"] = assessment.mapping_sha
+    if assessment.badge is not None:
+        row_obj["achieved_badge_level"] = assessment.badge
+    if status == "planned":
+        row_obj["applicability_signed_off"] = True
+    return row_obj
+
+
 def scan_repository_evidence(
     repo_root: Path | None = None,
     *,
@@ -339,89 +552,16 @@ def scan_repository_evidence(
         raise ValueError("R41: checker_row_statuses requires a 64-hex checker_evidence_sha256")
     allowed_processors = {p.strip().lower() for p in declared_processors if p.strip()}
 
-    effective_git_dir: Path | None = git_dir
-    if effective_git_dir is None and repo_root is not None and (repo_root / ".git").exists():
-        effective_git_dir = repo_root / ".git"
-    active_rows = [code for code, status in row_map.items() if status == "y"]
-    committed = (
-        _committed_rows(effective_git_dir, active_rows)
-        if effective_git_dir is not None and active_rows
-        else {}
+    sources = _Sources(
+        row_map,
+        _committed_evidence(repo_root, git_dir, row_map),
+        artifacts_map,
+        mapping_map,
+        evidence_map,
+        tool_map,
     )
-
-    rel_set: frozenset[str] = frozenset()
-    config_parts: list[str] = []
-    blocking_findings: list[dict[str, str]] = []
-    triage_items: list[dict[str, str]] = []
-
-    if repo_root is not None:
-        reuse_path = repo_root / "REUSE.toml"
-        reuse_patterns = (
-            _extract_reuse_patterns(reuse_path.read_text(encoding="utf-8"))
-            if reuse_path.is_file()
-            else ()
-        )
-        rel_files: list[tuple[str, Path]] = []
-        for dirpath, dirnames, filenames in os.walk(repo_root):
-            dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS)
-            dir_p = Path(dirpath)
-            for fname in sorted(filenames):
-                p = dir_p / fname
-                rel_files.append((p.relative_to(repo_root).as_posix(), p))
-        rel_set = frozenset(rel for rel, _ in rel_files)
-
-        for rel, path in rel_files:
-            suffix = path.suffix.lower()
-            if suffix in _PICKLE_EXTS:
-                blocking_findings.append(
-                    {
-                        "rule": "R42",
-                        "path": rel,
-                        "detail": (
-                            "pickle artefact prohibited in release repository (use safetensors)"
-                        ),
-                    }
-                )
-            elif suffix in _MEDIA_FONT_EXTS and not _is_covered_by_reuse(rel, path, reuse_patterns):
-                blocking_findings.append(
-                    {
-                        "rule": "R43",
-                        "path": rel,
-                        "detail": "font or media asset lacks REUSE.toml match or .license sidecar",
-                    }
-                )
-            elif suffix in _UNKNOWN_BINARY_EXTS:
-                triage_items.append(
-                    {
-                        "rule": "R41-TRIAGE",
-                        "path": rel,
-                        "detail": "unknown binary artefact format requires triage",
-                    }
-                )
-            elif (
-                path.name == "pyproject.toml"
-                or (path.name.startswith("requirements") and suffix == ".txt")
-                or rel.startswith(".github/workflows/")
-                or path.name == ".pre-commit-config.yaml"
-            ):
-                manifest_text = path.read_text(encoding="utf-8", errors="replace").lower()
-                config_parts.append(manifest_text)
-                if path.name == "pyproject.toml" or (
-                    path.name.startswith("requirements") and suffix == ".txt"
-                ):
-                    for proc in _EXTERNAL_PROCESSORS:
-                        if proc not in allowed_processors and re.search(
-                            rf"\b{re.escape(proc)}\b", manifest_text
-                        ):
-                            blocking_findings.append(
-                                {
-                                    "rule": "R41-PROCESSOR",
-                                    "path": rel,
-                                    "detail": f"undeclared external processor dependency: {proc}",
-                                }
-                            )
-
-    config_blob = "\n".join(config_parts)
+    local = _local_evidence(repo_root, allowed_processors)
+    config_blob = "\n".join(local.config_parts)
     registry = load_standards_registry()
     raw_standards = cast(list[dict[str, object]], registry["standards"])
     applicable = [
@@ -439,108 +579,32 @@ def scan_repository_evidence(
     pending_signoff: list[dict[str, str]] = []
     for entry in applicable:
         std_id = str(entry["standard_id"])
-        title = str(entry["title"])
-        edition = str(entry["edition_or_version"])
-        local_signal = _detect_local_signal(std_id, rel_set, config_blob)
+        identity = {
+            "standard_id": std_id,
+            "title": str(entry["title"]),
+            "edition_or_version": str(entry["edition_or_version"]),
+        }
+        local_signal = _detect_local_signal(std_id, local.paths, config_blob)
         mapped_rows = STANDARD_CHECKER_ROWS.get(std_id, ())
         passed_rows = [code for code in mapped_rows if row_map.get(code) == "y"]
 
-        evidence_sha: str | None = None
-        evidence_artifacts: list[dict[str, str]] = []
-        practice_mapping_sha: str | None = None
-        achieved_badge_level: str | None = None
-
-        verified = evidence_map.get(std_id)
-        tool_sha = tool_map.get(std_id)
-        if verified is not None:
-            req_status = verified.get("status", "implements")
-            ev_sha = verified.get("evidence_sha256", "")
-            if req_status in _PROMOTED_STATUSES and _HEX64_RE.fullmatch(ev_sha):
-                status = req_status
-                evidence_sha = ev_sha
-            else:
-                raise ValueError(
-                    f"R41: promoting {std_id} to {req_status!r} needs 64-hex test evidence_sha256"
-                )
-        elif tool_sha is not None:
-            if _HEX64_RE.fullmatch(tool_sha) is None:
-                raise ValueError(f"R41: tool verification for {std_id} needs 64-hex digest")
-            status = "conformance-tested"
-            evidence_sha = tool_sha
-            evidence_artifacts = [{"path": f"{std_id} conformance tool report", "sha256": tool_sha}]
-        elif row_map and mapped_rows:
-            cell_vals = [row_map.get(code, "gap") for code in mapped_rows]
-            if all(val == "y" for val in cell_vals):
-                if std_id in FRAMEWORK_STANDARD_IDS and std_id not in mapping_map:
-                    status = "aligned"
-                else:
-                    explicit_arts = artifacts_map.get(std_id)
-                    resolved_arts = (
-                        list(explicit_arts)
-                        if explicit_arts is not None
-                        else _row_artifacts(committed, mapped_rows)
-                    )
-                    if not resolved_arts:
-                        raise ValueError(
-                            f"E1/R41: per-standard artefact evidence missing for {std_id}"
-                        )
-                    evidence_artifacts = resolved_arts
-                    evidence_sha = (
-                        resolved_arts[0]["sha256"]
-                        if len(resolved_arts) == 1
-                        else jcs_sha256({"artifacts": resolved_arts})
-                    )
-                    status = "implements"
-            elif any(val in {"y", "check"} for val in cell_vals) or local_signal:
-                status = "aligned"
-            else:
-                status = "planned"
-        else:
-            status = "aligned" if local_signal else "planned"
-
-        if std_id in FRAMEWORK_STANDARD_IDS and status in _PROMOTED_STATUSES:
+        assessment = _assess_standard(std_id, mapped_rows, local_signal, sources)
+        if std_id in FRAMEWORK_STANDARD_IDS and assessment.status in _PROMOTED_STATUSES:
             fw_mapping = mapping_map.get(std_id)
             if fw_mapping is None:
-                status = "aligned"
-                evidence_sha = None
-                evidence_artifacts = []
+                assessment = _Assessment("aligned")
             else:
-                practice_mapping_sha, achieved_badge_level = _resolve_framework_mapping(
+                assessment.mapping_sha, assessment.badge = _resolve_framework_mapping(
                     std_id, fw_mapping
                 )
 
-        if status == "planned" and not (applicability_signed_off or std_id in signed_off_standards):
-            pending_signoff.append(
-                {
-                    "standard_id": std_id,
-                    "title": title,
-                    "edition_or_version": edition,
-                    "status": "applicability pending group sign-off",
-                }
-            )
+        if assessment.status == "planned" and not (
+            applicability_signed_off or std_id in signed_off_standards
+        ):
+            pending_signoff.append({**identity, "status": "applicability pending group sign-off"})
             continue
 
-        row_obj: dict[str, object] = {
-            "standard_id": std_id,
-            "title": title,
-            "edition_or_version": edition,
-            "class": str(entry["class"]),
-            "scope_domain": str(entry["scope_domain"]),
-            "status": status,
-            "evidence_sha256": evidence_sha,
-            "signal_present": local_signal or (status in _PROMOTED_STATUSES),
-        }
-        if passed_rows:
-            row_obj["checker_rows"] = passed_rows
-        if evidence_artifacts:
-            row_obj["evidence_artifacts"] = evidence_artifacts
-        if practice_mapping_sha is not None:
-            row_obj["practice_mapping_sha256"] = practice_mapping_sha
-        if achieved_badge_level is not None:
-            row_obj["achieved_badge_level"] = achieved_badge_level
-        if status == "planned":
-            row_obj["applicability_signed_off"] = True
-        candidates.append(row_obj)
+        candidates.append(_candidate(entry, identity, assessment, local_signal, passed_rows))
 
     repo_label = (
         repository_name
@@ -557,6 +621,6 @@ def scan_repository_evidence(
         "provenance_root_sha256": checker_evidence_sha256,
         "candidates": candidates,
         "pending_applicability_signoff": pending_signoff,
-        "blocking_findings": blocking_findings,
-        "triage_items": triage_items,
+        "blocking_findings": local.blocking_findings,
+        "triage_items": local.triage_items,
     }

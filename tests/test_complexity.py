@@ -27,8 +27,6 @@ CEILINGS = {
     "src/ordinantia/model_check.py:check_invariants": 13,
     "src/ordinantia/model_check.py:_next_transitions": 29,
     "src/ordinantia/publication_gate.py:check_publication_completeness": 14,
-    "src/ordinantia/scanner.py:_committed_rows": 12,
-    "src/ordinantia/scanner.py:scan_repository_evidence": 32,
     "src/ordinantia/standard_packs.py:load_standards_registry": 12,
     "tools/check_repository_metadata.py:validate_repository_metadata": 28,
     "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
