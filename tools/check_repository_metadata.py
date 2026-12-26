@@ -167,8 +167,25 @@ def _version_issues(root: Path, version: str) -> list[MetadataIssue]:
     return issues
 
 
-def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
-    """Validate identity, licence parity, domain descriptor and tree boundaries."""
+def _workgraph_issues(root: Path) -> list[MetadataIssue]:
+    """Prune excluded trees before descent and retain the original path order."""
+    stores: list[Path] = []
+    for parent, directories, files in root.walk():
+        directories[:] = [name for name in directories if name not in EXCLUDED_WALK_DIRS]
+        stores.extend(parent / name for name in directories if name in FORBIDDEN_WORKGRAPH_DIRS)
+        for name in files:
+            path = parent / name
+            if name in FORBIDDEN_WORKGRAPH_DIRS or (
+                path.suffix.lower() in FORBIDDEN_WORKGRAPH_SUFFIXES and path.is_file()
+            ):
+                stores.append(path)
+    return [
+        MetadataIssue(path.relative_to(root).as_posix(), "forbidden_workgraph_store")
+        for path in sorted(stores)
+    ]
+
+
+def _path_issues(root: Path) -> list[MetadataIssue]:
     issues = _fragment_issues(root)
     for rel in REQUIRED_PATHS:
         if not (root / rel).is_file():
@@ -176,43 +193,43 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
     for forbidden in sorted(FORBIDDEN_NAMES):
         if (root / forbidden).exists():
             issues.append(MetadataIssue(forbidden, "forbidden_path_present"))
-    for path in sorted(root.rglob("*")):
-        rel_parts = path.relative_to(root).parts
-        if any(part in EXCLUDED_WALK_DIRS for part in rel_parts):
-            continue
-        if path.name in FORBIDDEN_WORKGRAPH_DIRS or (
-            path.is_file() and path.suffix.lower() in FORBIDDEN_WORKGRAPH_SUFFIXES
-        ):
-            issues.append(
-                MetadataIssue(path.relative_to(root).as_posix(), "forbidden_workgraph_store")
-            )
+    issues.extend(_workgraph_issues(root))
+    return issues
 
-    pyproject_path = root / "pyproject.toml"
-    version = ""
-    if pyproject_path.is_file():
-        try:
-            py = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        except tomllib.TOMLDecodeError:
-            issues.append(MetadataIssue("pyproject.toml", "invalid_toml"))
-        else:
-            proj = py.get("project")
-            if not isinstance(proj, dict):
-                issues.append(MetadataIssue("pyproject.toml", "missing_project_table"))
-            else:
-                if proj.get("name") != "ordinantia":
-                    issues.append(MetadataIssue("pyproject.toml", "wrong_project_name"))
-                version = str(proj.get("version", ""))
-                if not version:
-                    issues.append(MetadataIssue("pyproject.toml", "missing_version"))
-                else:
-                    issues.extend(_version_issues(root, version))
-                if proj.get("license") != SPDX_LICENCE:
-                    issues.append(MetadataIssue("pyproject.toml", "wrong_licence"))
-                if not proj.get("requires-python"):
-                    issues.append(MetadataIssue("pyproject.toml", "missing_requires_python"))
-                if not proj.get("license-files"):
-                    issues.append(MetadataIssue("pyproject.toml", "missing_license_files"))
 
+def _project_version(root: Path, issues: list[MetadataIssue]) -> str:
+    """Check package metadata and return the version used by the other records."""
+    path = root / "pyproject.toml"
+    if not path.is_file():
+        return ""
+    try:
+        py = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError:
+        issues.append(MetadataIssue("pyproject.toml", "invalid_toml"))
+        return ""
+    proj = py.get("project")
+    if not isinstance(proj, dict):
+        issues.append(MetadataIssue("pyproject.toml", "missing_project_table"))
+        return ""
+    if proj.get("name") != "ordinantia":
+        issues.append(MetadataIssue("pyproject.toml", "wrong_project_name"))
+    version = str(proj.get("version", ""))
+    if not version:
+        issues.append(MetadataIssue("pyproject.toml", "missing_version"))
+    else:
+        issues.extend(_version_issues(root, version))
+    if proj.get("license") != SPDX_LICENCE:
+        issues.append(MetadataIssue("pyproject.toml", "wrong_licence"))
+    if not proj.get("requires-python"):
+        issues.append(MetadataIssue("pyproject.toml", "missing_requires_python"))
+    if not proj.get("license-files"):
+        issues.append(MetadataIssue("pyproject.toml", "missing_license_files"))
+    return version
+
+
+def _licence_issues(root: Path, version: str) -> list[MetadataIssue]:
+    """Compare licence, version and repository declarations across public records."""
+    issues: list[MetadataIssue] = []
     license_path = root / "LICENSE"
     if license_path.is_file() and (
         "GNU AFFERO GENERAL PUBLIC LICENSE" not in license_path.read_text(encoding="utf-8")
@@ -239,7 +256,11 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
             issues.append(MetadataIssue(rel, "version_mismatch"))
         if check_repo and doc.get("codeRepository") != PUBLIC_REMOTE:
             issues.append(MetadataIssue(rel, "wrong_repository_url"))
+    return issues
 
+
+def _domain_issues(root: Path) -> list[MetadataIssue]:
+    issues: list[MetadataIssue] = []
     schema_doc = _load_unique_json(root / "schemas/repository-domain.schema.json")
     fields: object = None
     if isinstance(schema_doc, str) or schema_doc.get("type") != "object":
@@ -258,7 +279,15 @@ def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
         or sorted(dom) != fields
     ):
         issues.append(MetadataIssue("repository-domain.json", "descriptor_mismatch"))
+    return issues
 
+
+def validate_repository_metadata(root: Path) -> tuple[MetadataIssue, ...]:
+    """Validate identity, licence parity, domain descriptor and tree boundaries."""
+    issues = _path_issues(root)
+    version = _project_version(root, issues)
+    issues.extend(_licence_issues(root, version))
+    issues.extend(_domain_issues(root))
     return tuple(issues)
 
 

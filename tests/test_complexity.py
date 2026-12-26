@@ -26,7 +26,6 @@ CEILINGS = {
     "src/ordinantia/jcs.py:canonicalise_jcs": 11,
     "src/ordinantia/publication_gate.py:check_publication_completeness": 14,
     "src/ordinantia/standard_packs.py:load_standards_registry": 12,
-    "tools/check_repository_metadata.py:validate_repository_metadata": 28,
     "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
     "tools/check_source_provenance.py:_extract_png_metadata": 15,
     "tools/check_source_provenance.py:_extract_jpeg_metadata": 17,

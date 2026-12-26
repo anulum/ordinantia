@@ -195,6 +195,33 @@ def test_coverage_counts_a_copy_of_the_package_as_its_source(tmp_path: Path, fol
     assert combined.get_data().measured_files() == {str(source)}
 
 
+def test_metadata_gate_orders_stores_and_skips_only_excluded_subtrees(tmp_path: Path) -> None:
+    """Keep nested stores visible and distinguish directory names from file suffixes."""
+    repo = _copy_repo(tmp_path)
+    for rel in ("z/work.git", "a/uwg_runtime", "a/.venv", "a/build", "data.db", "builds"):
+        (repo / rel).mkdir(parents=True)
+    for rel in (
+        "z/work.git/db.sqlite",
+        "a/uwg_runtime/a.DB",
+        "a/.venv/test.db",
+        "a/build/test.db",
+        "builds/keep.sqlite-wal",
+        "a.db",
+        "a/notes",
+    ):
+        (repo / rel).touch()
+    issues = validate_repository_metadata(repo)
+    assert [issue.path for issue in issues] == [
+        "a/uwg_runtime",
+        "a/uwg_runtime/a.DB",
+        "a.db",
+        "builds/keep.sqlite-wal",
+        "z/work.git",
+        "z/work.git/db.sqlite",
+    ]
+    assert all(issue.code == "forbidden_workgraph_store" for issue in issues)
+
+
 def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
     """Metadata gate refuses missing files, forbidden files, bad JSON/TOML and drift."""
     repo = _copy_repo(tmp_path)
