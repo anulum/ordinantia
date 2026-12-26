@@ -206,6 +206,21 @@ def _validate_license_sidecar_year(lines: Sequence[str], *, active_year: int) ->
     return year
 
 
+def _changed_tree_paths(repo: Repo, clean_base: str, in_ci: bool, touched: set[str]) -> bool:
+    head = parse_commit(repo, repo.head())
+    base = parse_commit(repo, parse_object(repo, clean_base).id)
+    bases = find_merge_base(repo, [base.id, head.id])
+    if not bases:
+        return False
+    common = parse_commit(repo, bases[0])
+    # A first CI push has no parent tree. Check every file in that snapshot.
+    initial = in_ci and clean_base == "HEAD" and not head.parents
+    for delta in tree_changes(repo.object_store, None if initial else common.tree, head.tree):
+        if delta.new is not None:
+            touched.add(delta.new.path.decode("utf-8"))
+    return True
+
+
 def _detect_git_touched_paths(
     root: Path,
     *,
@@ -234,20 +249,8 @@ def _detect_git_touched_paths(
         with Repo(root) as repo:
             if not (Path(repo.controldir()) / "HEAD").is_file():
                 return frozenset(), (ProvenanceIssue(".", failure),)
-            if clean_base:
-                head = parse_commit(repo, repo.head())
-                base = parse_commit(repo, parse_object(repo, clean_base).id)
-                bases = find_merge_base(repo, [base.id, head.id])
-                if not bases:
-                    return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
-                common = parse_commit(repo, bases[0])
-                # A first CI push has no parent tree. Check every file in that snapshot.
-                initial = in_ci and clean_base == "HEAD" and not head.parents
-                for delta in tree_changes(
-                    repo.object_store, None if initial else common.tree, head.tree
-                ):
-                    if delta.new is not None:
-                        touched.add(delta.new.path.decode("utf-8"))
+            if clean_base and not _changed_tree_paths(repo, clean_base, in_ci, touched):
+                return frozenset(), (ProvenanceIssue(".", "git_diff_failed"),)
             failure = "git_status_failed"
             state = status(repo, untracked_files="all", optional_locks=False)
             for group in (
@@ -282,6 +285,36 @@ def _decompress_zlib_strict(payload: bytes) -> bytes | None:
     return out
 
 
+def _append_png_metadata(out: bytearray, kind: bytes, body: bytes) -> bool:
+    if kind in {b"zTXt", b"iCCP"}:
+        nul = body.find(b"\x00")
+        if nul < 0 or nul + 2 > len(body) or body[nul + 1] != 0:
+            return False
+        decomp = _decompress_zlib_strict(body[nul + 2 :])
+        if decomp is None:
+            return False
+        out.extend(body[: nul + 1])
+        out.extend(decomp)
+    elif kind == b"iTXt":
+        nul = body.find(b"\x00")
+        lang_end = body.find(b"\x00", nul + 3) if nul >= 0 and nul + 3 <= len(body) else -1
+        trans_end = body.find(b"\x00", lang_end + 1) if lang_end >= 0 else -1
+        if trans_end < 0 or body[nul + 1] not in {0, 1}:
+            return False
+        out.extend(body[: trans_end + 1])
+        text_bytes = body[trans_end + 1 :]
+        if body[nul + 1] == 1:
+            decomp = _decompress_zlib_strict(text_bytes)
+            if decomp is None:
+                return False
+            out.extend(decomp)
+        else:
+            out.extend(text_bytes)
+    else:
+        out.extend(body)
+    return True
+
+
 def _extract_png_metadata(data: bytes) -> bytes:
     """Extract all non-pixel PNG chunks (except IDAT/fdAT), failing closed on parse errors."""
     out = bytearray()
@@ -303,35 +336,52 @@ def _extract_png_metadata(data: bytes) -> bytes:
             break
         if kind in _PNG_PIXEL_CHUNKS:
             continue
-        if kind in {b"zTXt", b"iCCP"}:
-            nul = body.find(b"\x00")
-            if nul < 0 or nul + 2 > len(body) or body[nul + 1] != 0:
-                return _FAIL_CLOSED_SENTINEL
-            decomp = _decompress_zlib_strict(body[nul + 2 :])
-            if decomp is None:
-                return _FAIL_CLOSED_SENTINEL
-            out.extend(body[: nul + 1])
-            out.extend(decomp)
-        elif kind == b"iTXt":
-            nul = body.find(b"\x00")
-            lang_end = body.find(b"\x00", nul + 3) if nul >= 0 and nul + 3 <= len(body) else -1
-            trans_end = body.find(b"\x00", lang_end + 1) if lang_end >= 0 else -1
-            if trans_end < 0 or body[nul + 1] not in {0, 1}:
-                return _FAIL_CLOSED_SENTINEL
-            out.extend(body[: trans_end + 1])
-            text_bytes = body[trans_end + 1 :]
-            if body[nul + 1] == 1:
-                decomp = _decompress_zlib_strict(text_bytes)
-                if decomp is None:
-                    return _FAIL_CLOSED_SENTINEL
-                out.extend(decomp)
-            else:
-                out.extend(text_bytes)
-        else:
-            out.extend(body)
+        if not _append_png_metadata(out, kind, body):
+            return _FAIL_CLOSED_SENTINEL
     if not saw_iend:
         return _FAIL_CLOSED_SENTINEL
     return bytes(out)
+
+
+def _jpeg_scan_end(data: bytes, idx: int) -> int | None:
+    while idx < len(data):
+        if data[idx] != 0xFF:
+            idx += 1
+            continue
+        ff_pos = idx
+        while idx < len(data) and data[idx] == 0xFF:
+            idx += 1
+        if idx >= len(data):
+            return None
+        if data[idx] == 0x00 or 0xD0 <= data[idx] <= 0xD7:
+            idx += 1
+            continue
+        idx = ff_pos
+        break
+    return idx
+
+
+def _jpeg_marker(data: bytes, idx: int) -> tuple[int, int] | None:
+    if data[idx] != 0xFF:
+        return None
+    while idx < len(data) and data[idx] == 0xFF:
+        idx += 1
+    if idx >= len(data):
+        return None
+    marker = data[idx]
+    idx += 1
+    return marker, idx
+
+
+def _jpeg_segment_end(data: bytes, idx: int, marker: int, out: bytearray) -> int | None:
+    if marker in {0x00, 0xD8} or idx + 2 > len(data):
+        return None
+    seg_len: int = struct.unpack(">H", data[idx : idx + 2])[0]
+    if seg_len < 2 or idx + seg_len > len(data):
+        return None
+    out.extend(data[idx + 2 : idx + seg_len])
+    idx += seg_len
+    return idx
 
 
 def _extract_jpeg_metadata(data: bytes) -> bytes:
@@ -340,14 +390,10 @@ def _extract_jpeg_metadata(data: bytes) -> bytes:
     idx = 2
     saw_eoi = False
     while idx < len(data):
-        if data[idx] != 0xFF:
+        parsed = _jpeg_marker(data, idx)
+        if parsed is None:
             return _FAIL_CLOSED_SENTINEL
-        while idx < len(data) and data[idx] == 0xFF:
-            idx += 1
-        if idx >= len(data):
-            return _FAIL_CLOSED_SENTINEL
-        marker = data[idx]
-        idx += 1
+        marker, idx = parsed
         if marker == 0xD9:
             if idx != len(data):
                 return _FAIL_CLOSED_SENTINEL
@@ -355,28 +401,15 @@ def _extract_jpeg_metadata(data: bytes) -> bytes:
             break
         if marker == 0x01 or 0xD0 <= marker <= 0xD7:
             continue
-        if marker in {0x00, 0xD8} or idx + 2 > len(data):
+        end = _jpeg_segment_end(data, idx, marker, out)
+        if end is None:
             return _FAIL_CLOSED_SENTINEL
-        seg_len = struct.unpack(">H", data[idx : idx + 2])[0]
-        if seg_len < 2 or idx + seg_len > len(data):
-            return _FAIL_CLOSED_SENTINEL
-        out.extend(data[idx + 2 : idx + seg_len])
-        idx += seg_len
+        idx = end
         if marker == 0xDA:
-            while idx < len(data):
-                if data[idx] != 0xFF:
-                    idx += 1
-                    continue
-                ff_pos = idx
-                while idx < len(data) and data[idx] == 0xFF:
-                    idx += 1
-                if idx >= len(data):
-                    return _FAIL_CLOSED_SENTINEL
-                if data[idx] == 0x00 or 0xD0 <= data[idx] <= 0xD7:
-                    idx += 1
-                    continue
-                idx = ff_pos
-                break
+            scan_end = _jpeg_scan_end(data, idx)
+            if scan_end is None:
+                return _FAIL_CLOSED_SENTINEL
+            idx = scan_end
     if not saw_eoi:
         return _FAIL_CLOSED_SENTINEL
     return bytes(out)
@@ -418,20 +451,27 @@ def _extract_webp_metadata(data: bytes) -> bytes:
     return bytes(out)
 
 
-def _extract_xml_asset_metadata_bytes(path: Path) -> bytes:
-    """Return validated UTF-8 raw + ElementTree-decoded XML bytes for .xmp/.svg assets."""
-    raw = path.read_bytes()
+def _xml_text(raw: bytes) -> str | None:
     if raw.startswith(_UTF_NON8_BOMS):
-        return _FAIL_CLOSED_SENTINEL
+        return None
     try:
         text = raw.decode("utf-8", "strict")
     except UnicodeDecodeError:
-        return _FAIL_CLOSED_SENTINEL
+        return None
     enc_match = _XML_ENCODING_RE.match(text)
     if enc_match is not None and enc_match.group(1).strip().lower() != "utf-8":
-        return _FAIL_CLOSED_SENTINEL
+        return None
     upper = text.upper()
     if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
+    return text
+
+
+def _extract_xml_asset_metadata_bytes(path: Path) -> bytes:
+    """Return validated UTF-8 raw + ElementTree-decoded XML bytes for .xmp/.svg assets."""
+    raw = path.read_bytes()
+    text = _xml_text(raw)
+    if text is None:
         return _FAIL_CLOSED_SENTINEL
     try:
         root_elem = ET.fromstring(text, forbid_dtd=True)
@@ -500,6 +540,49 @@ def _iter_source_files(root: Path) -> list[Path]:
     return _without_private_files(root, files)
 
 
+def _check_header(
+    path: Path,
+    rel: str,
+    text: str,
+    active_year: int,
+    touched: frozenset[str],
+    issues: list[ProvenanceIssue],
+) -> None:
+    lines = text.splitlines()
+    header_year: int | None = None
+    if path.suffix in HASH_SUFFIXES or path.name in {"Makefile", "CITATION.cff"}:
+        header_year = _validate_hash_header_year(lines, active_year=active_year)
+        if header_year is None:
+            issues.append(ProvenanceIssue(rel, "missing_hash_header"))
+    elif path.suffix == ".md":
+        header_year = _validate_html_header_year(lines, active_year=active_year)
+        if header_year is None:
+            issues.append(ProvenanceIssue(rel, "missing_html_header"))
+    elif path.suffix == ".license":
+        header_year = _validate_license_sidecar_year(lines, active_year=active_year)
+        if header_year is None:
+            issues.append(ProvenanceIssue(rel, "missing_license_header"))
+    if header_year is not None and rel in touched and header_year < active_year:
+        issues.append(ProvenanceIssue(rel, "stale_header_year"))
+
+
+def _check_public_text(path: Path, rel: str, text: str, issues: list[ProvenanceIssue]) -> None:
+    # Skip self-definition lines inside check_source_provenance.py / tests
+    is_preview_leak = path.suffix != ".py" and INTERNAL_PREVIEW_LEAK_RE.search(text) is not None
+    if is_preview_leak or (
+        rel
+        not in {
+            ".gitignore",
+            "LICENSE",
+            "tools/check_source_provenance.py",
+            "tools/check_commit_message.py",
+            "tests/test_repository_gates.py",
+        }
+        and FORBIDDEN_PUBLIC_RE.search(text)
+    ):
+        issues.append(ProvenanceIssue(rel, "forbidden_public_text"))
+
+
 def validate_source_provenance(
     root: Path,
     *,
@@ -533,36 +616,8 @@ def validate_source_provenance(
         except (OSError, UnicodeDecodeError):
             issues.append(ProvenanceIssue(rel, "unreadable_text"))
             continue
-        lines = text.splitlines()
-        header_year: int | None = None
-        if path.suffix in HASH_SUFFIXES or path.name in {"Makefile", "CITATION.cff"}:
-            header_year = _validate_hash_header_year(lines, active_year=active_year)
-            if header_year is None:
-                issues.append(ProvenanceIssue(rel, "missing_hash_header"))
-        elif path.suffix == ".md":
-            header_year = _validate_html_header_year(lines, active_year=active_year)
-            if header_year is None:
-                issues.append(ProvenanceIssue(rel, "missing_html_header"))
-        elif path.suffix == ".license":
-            header_year = _validate_license_sidecar_year(lines, active_year=active_year)
-            if header_year is None:
-                issues.append(ProvenanceIssue(rel, "missing_license_header"))
-        if header_year is not None and rel in touched and header_year < active_year:
-            issues.append(ProvenanceIssue(rel, "stale_header_year"))
-        # Skip self-definition lines inside check_source_provenance.py / tests
-        is_preview_leak = path.suffix != ".py" and INTERNAL_PREVIEW_LEAK_RE.search(text) is not None
-        if is_preview_leak or (
-            rel
-            not in {
-                ".gitignore",
-                "LICENSE",
-                "tools/check_source_provenance.py",
-                "tools/check_commit_message.py",
-                "tests/test_repository_gates.py",
-            }
-            and FORBIDDEN_PUBLIC_RE.search(text)
-        ):
-            issues.append(ProvenanceIssue(rel, "forbidden_public_text"))
+        _check_header(path, rel, text, active_year, touched, issues)
+        _check_public_text(path, rel, text, issues)
     return tuple(issues)
 
 

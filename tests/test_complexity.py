@@ -14,11 +14,6 @@ from pathlib import Path
 
 # New functions have a ceiling of ten. Reduce existing ceilings with each simplification.
 CEILINGS = {
-    "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
-    "tools/check_source_provenance.py:_extract_png_metadata": 15,
-    "tools/check_source_provenance.py:_extract_jpeg_metadata": 17,
-    "tools/check_source_provenance.py:_extract_xml_asset_metadata_bytes": 13,
-    "tools/check_source_provenance.py:validate_source_provenance": 17,
     "tools/check_suppression_markers.py:validate_suppression_markers": 11,
 }
 
