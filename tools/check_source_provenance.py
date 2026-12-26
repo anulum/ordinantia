@@ -33,6 +33,7 @@ from dulwich.errors import (
     WrongObjectException,
 )
 from dulwich.graph import find_merge_base
+from dulwich.ignore import IgnoreFilterManager
 from dulwich.objectspec import parse_commit, parse_object
 from dulwich.porcelain import status
 from dulwich.repo import Repo
@@ -471,6 +472,22 @@ def _extract_image_metadata_bytes(path: Path) -> bytes:
     return _FAIL_CLOSED_SENTINEL
 
 
+def _without_private_files(root: Path, files: list[Path]) -> list[Path]:
+    """Leave out what Git ignores and does not track: no commit can publish it."""
+    try:
+        with Repo(root) as repo:
+            tracked = repo.open_index()
+            ignored = IgnoreFilterManager.from_repo(repo)
+            return [
+                path
+                for path in files
+                if (name := path.relative_to(root).as_posix()).encode() in tracked
+                or not ignored.is_ignored(name)
+            ]
+    except (OSError, ValueError, NotGitRepository, FileFormatException):
+        return files
+
+
 def _iter_source_files(root: Path) -> list[Path]:
     """Return sorted maintained source files outside excluded cache directories."""
     files: list[Path] = []
@@ -480,7 +497,7 @@ def _iter_source_files(root: Path) -> list[Path]:
             continue
         if path.is_file():
             files.append(path)
-    return files
+    return _without_private_files(root, files)
 
 
 def validate_source_provenance(

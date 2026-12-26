@@ -63,6 +63,27 @@ def _copy_repo(tmp_path: Path) -> Path:
     return dest
 
 
+def test_provenance_reads_only_what_git_can_publish(tmp_path: Path) -> None:
+    """A private note is left out while Git ignores it, and refused once it is tracked."""
+    note = tmp_path / "docs/internal/TODO.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("See /home/anulum for the open rows.\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("/docs/internal/\n", encoding="utf-8")
+    found = [
+        ("docs/internal/TODO.md", "missing_html_header"),
+        ("docs/internal/TODO.md", "forbidden_public_text"),
+    ]
+
+    # Without Git nothing says that the note is private.
+    assert [(i.path, i.code) for i in validate_source_provenance(tmp_path, env={})] == found
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q", "-b", "main"], check=True)
+    assert validate_source_provenance(tmp_path, env={}) == ()
+
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", "docs/internal/TODO.md"], check=True)
+    assert [(i.path, i.code) for i in validate_source_provenance(tmp_path, env={})] == found
+
+
 def test_scorecard_follows_pushes_to_main_alone() -> None:
     """The action fails on a push to another branch, such as one of Dependabot."""
     workflow = REPO_ROOT / ".github/workflows/scorecard.yml"

@@ -80,7 +80,7 @@ repos:
         types: [markdown]
       - id: vale
         name: Prose style check with Vale
-        entry: vale docs README.md
+        entry: vale --glob='!docs/internal/**' docs README.md
         language: system
         pass_filenames: false
         always_run: true
