@@ -1,6 +1,17 @@
+Actionlint
+Codecov
+Dulwich
+Gitleaks
 Merkle
 Miroslav
 Ordinantia
+Pyright
+Taplo
+Typeguard
+autocommit
 canonicalisation
+coreutils
+liboqs
 overclaim
 rightsholder
+subshell

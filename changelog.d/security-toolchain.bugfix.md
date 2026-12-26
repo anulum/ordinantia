@@ -9,4 +9,4 @@ ORDINANTIA — reproducible security checks
 -->
 The audit job installs verified scanners, checks runtime and development
 dependencies and runs each scanner independently. Update the development
-filelock pin to 4.5.1.
+`filelock` pin to 4.5.1.

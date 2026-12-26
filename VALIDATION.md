@@ -32,7 +32,7 @@ For a standalone checkout, set `RIGOR_FOUNDRY_SRC` to the consumer's
 `src` directory and `RIGOR_PYTHON` to a Python 3.13 interpreter provisioned
 with its hashed `requirements/runtime.txt`. Use the exact RIGOR revision in
 the correctness workflow. Run `python -m pytest -q tests/test_service_store.py
-tests/test_standard_packs.py` in the ORDINANTIA development environment.
+tests/test_standard_packs.py` in the Ordinantia development environment.
 
 ## Support Window Policy (SPEC 0)
 
@@ -251,7 +251,7 @@ ordinantia review-drafts --file "$batch" --expect-source-sha256 "$pin" \
 The equivalent plugin command starts with `synapse work review-drafts`.
 Without `--closed-migration` the command supports partial draft review.
 The closed mode requires embedded definition digests, migration intake,
-nonclaimable items, and a target in the array for each edge and parent.
+items that cannot be claimed, and a target in the array for each edge and parent.
 It applies the offline work and migration grade validators with the
 supplied registries. A schema failure stops the graph checks until the
 shape is corrected. Findings use one-based positions and omit source text.
@@ -368,7 +368,7 @@ encoded as lowercase hex in the surface inventory.
 Use `ordinantia.regeneration.regeneration_receipt` in a fresh, immutable,
 verified installation. Supply a Snapshot of independently verified regular
 files from the stated source and audited revisions, the original surface
-inventory bytes and one Export per listed ORDINANTIA output. Supply the
+inventory bytes and one Export per listed Ordinantia output. Supply the
 original README at its output path and any previous compliance document and
 REUSE.toml in the source snapshot. P12 takes a verified RFC 8785 JSON array of sorted,
 unique bare public repository names as UTF-8 bytes. Its count comes from

@@ -11,7 +11,7 @@ ORDINANTIA — repository foundation
 # Security Policy
 
 Report suspected security vulnerabilities privately to `protoscience@anulum.li`.
-Do not file public issues for unpatched vulnerabilities.
+Do not file public issues for vulnerabilities awaiting a fix.
 See `SECURITY-INSIGHTS.yml` for structured security metadata.
 
 ## Signed commits

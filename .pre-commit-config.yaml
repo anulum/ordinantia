@@ -84,6 +84,12 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: vale-markdown
+        name: Check Markdown outside the documentation tree
+        entry: vale --no-global --config=.vale.ini --output=line --
+        language: system
+        files: '\.md$'
+        exclude: '^(docs/|README\.md$)'
       - id: commit-message
         name: Conventional Commit and trailer policy
         entry: python3 -B tools/check_commit_message.py

@@ -7,4 +7,4 @@ ORCID: 0009-0009-3560-0851
 Contact: www.anulum.li | protoscience@anulum.li
 ORDINANTIA — bind RIGOR surface inventories
 -->
-Accept RIGOR's exact short inventory name while preserving the qualified repository and the original inventory digest in signed receipts.
+Accept the exact short inventory name used by RIGOR while preserving the qualified repository and the original inventory digest in signed receipts.
