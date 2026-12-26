@@ -33,8 +33,11 @@ REQUIRED_WORKFLOWS = frozenset(
 PINNED_ACTION_RE = re.compile(
     r"^(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}|docker://[^\s@]+@sha256:[0-9a-f]{64})$"
 )
-USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)\s*$", re.MULTILINE)
-TIMEOUT_RE = re.compile(r"^\s*timeout-minutes:\s*(\d+)\s*$", re.MULTILINE)
+# Both patterns read a value of any form, with or without a comment behind it, so that a line
+# which the policy does not know is refused instead of being passed over.
+USES_RE = re.compile(r"^[ \t]*(?:-[ \t]+)?uses:[ \t]*(.*?)(?:[ \t]+#.*)?[ \t]*$", re.MULTILINE)
+TIMEOUT_RE = re.compile(r"^[ \t]*timeout-minutes:[ \t]*(.*?)(?:[ \t]+#.*)?[ \t]*$", re.MULTILINE)
+BOUNDED_TIMEOUT_RE = re.compile(r"[1-9]|[12][0-9]|30")
 WRITE_PERM_RE = re.compile(r"^\s*[a-z-]+:\s*write\b", re.MULTILINE | re.IGNORECASE)
 
 
@@ -62,8 +65,8 @@ def validate_workflow_policy(root: Path) -> tuple[WorkflowIssue, ...]:
         text = (wf_dir / name).read_text(encoding="utf-8")
         if "contents: read" not in text or WRITE_PERM_RE.search(text):
             issues.append(WorkflowIssue(rel, "permissions_not_read_only"))
-        timeouts = [int(m.group(1)) for m in TIMEOUT_RE.finditer(text)]
-        if not timeouts or any(not 1 <= t <= 30 for t in timeouts):
+        timeouts = TIMEOUT_RE.findall(text)
+        if not timeouts or any(BOUNDED_TIMEOUT_RE.fullmatch(t) is None for t in timeouts):
             issues.append(WorkflowIssue(rel, "timeout_unbounded"))
         uses = USES_RE.findall(text)
         if not uses or any(PINNED_ACTION_RE.fullmatch(u) is None for u in uses):

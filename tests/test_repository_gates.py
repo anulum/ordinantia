@@ -912,6 +912,28 @@ def test_workflow_policy_gate_catches_missing_extra_write_timeout_and_unpinned(
     assert wf_main(["--root", str(repo)], stdout=io.StringIO()) == 2
 
 
+def _workflow_codes(repo: Path, uses: str, timeout: str) -> set[str]:
+    """Judge one workflow with a pinned first step, a second action and a time limit."""
+    (repo / ".github/workflows/ci.yml").write_text(
+        "permissions:\n  contents: read\njobs:\n  j:\n"
+        f"    timeout-minutes: {timeout}\n    steps:\n"
+        f"      - uses: actions/checkout@{'a' * 40}\n      - name: second\n        uses: {uses}\n",
+        encoding="utf-8",
+    )
+    return {i.code for i in validate_workflow_policy(repo) if i.path.endswith("/ci.yml")}
+
+
+def test_workflow_policy_reads_values_in_front_of_a_comment(tmp_path: Path) -> None:
+    """A comment neither spoils a pinned action nor hides an open one."""
+    repo = _copy_repo(tmp_path)
+    pinned = f"actions/setup-node@{'b' * 40}"
+    assert _workflow_codes(repo, f"{pinned}  # v7.2.0", "30 # the longest one allowed") == set()
+    for action in ("actions/setup-node@v7  # v7.2.0", f'"{pinned}"', "", "# none"):
+        assert _workflow_codes(repo, action, "10") == {"unpinned_action"}
+    for limit in ("99  # long", "0", "31", "${{ inputs.limit }}", ""):
+        assert _workflow_codes(repo, pinned, limit) == {"timeout_unbounded"}
+
+
 def test_commit_message_gate_validates_conventional_subject_and_uwg_trailers(
     tmp_path: Path,
 ) -> None:
