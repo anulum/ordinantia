@@ -85,6 +85,14 @@ def _utf16_key(key: str) -> bytes:
     return key.encode("utf-16-be")
 
 
+def _jcs_integer(value: int) -> str:
+    if not IJSON_MIN_INTEGER <= value <= IJSON_MAX_INTEGER:
+        raise ValueError(
+            f"integer {value} is outside the RFC 7493 I-JSON exact range (±(2**53 - 1))"
+        )
+    return str(value)
+
+
 def canonicalise_jcs(value: object) -> str:
     """Serialise ``value`` as canonical RFC 8785 JSON text."""
     if value is None:
@@ -92,11 +100,7 @@ def canonicalise_jcs(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        if not IJSON_MIN_INTEGER <= value <= IJSON_MAX_INTEGER:
-            raise ValueError(
-                f"integer {value} is outside the RFC 7493 I-JSON exact range (±(2**53 - 1))"
-            )
-        return str(value)
+        return _jcs_integer(value)
     if isinstance(value, float):
         return es_number(value)
     if isinstance(value, str):

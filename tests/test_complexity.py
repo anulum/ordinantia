@@ -17,7 +17,6 @@ CEILINGS = {
     "src/ordinantia/generators.py:render_readme_standards_section": 11,
     "src/ordinantia/generators.py:_render_p12_markdown_for_locale": 14,
     "src/ordinantia/generators.py:generate_p12_profile_aggregate": 18,
-    "src/ordinantia/jcs.py:canonicalise_jcs": 11,
     "src/ordinantia/publication_gate.py:check_publication_completeness": 14,
     "src/ordinantia/standard_packs.py:load_standards_registry": 12,
     "tools/check_source_provenance.py:_detect_git_touched_paths": 12,
