@@ -134,8 +134,26 @@ def _has_cycle(edges: frozenset[tuple[str, str]]) -> bool:
     return False
 
 
+def _item_violation(it: ItemModelState) -> str | None:
+    """Check each item in the same order as the execution model."""
+    if len(it.exec_lease) > 1:
+        return "AtMostOneExecLease"
+    if it.state == "done" and not it.receipt_complete:
+        return "NoDoneWithoutCompleteReceipt"
+    if (
+        it.state in {"submitted", "review_claimed", "landed", "done"}
+        and it.last_submitted_epoch != it.epoch
+    ):
+        return "FencingTokenMonotonicity"
+    if it.reviewer_vendor is not None and it.reviewer_vendor in it.exec_vendors:
+        return "AllSegmentCrossVendorSeparation"
+    if it.lander_used is not None and it.lander_used not in _LANDER_SEATS:
+        return "LeaseCapabilitySeparation"
+    return None
+
+
 def check_invariants(state: ModelState, *, prev: ModelState | None = None) -> str | None:
-    """Check all 8 state invariants plus the ``NoActiveLeaseTakeover`` transition property."""
+    """Check state and lease transitions. The search checks WAL action availability."""
     if prev is not None:
         for (_k, old_it), (_k2, new_it) in zip(prev.items, state.items, strict=True):
             if old_it.exec_lease and new_it.exec_lease and old_it.exec_lease != new_it.exec_lease:
@@ -152,29 +170,16 @@ def check_invariants(state: ModelState, *, prev: ModelState | None = None) -> st
     if _has_cycle(state.edges):
         return "AcyclicBlockingGraphAndTerminatingPriorityInheritance"
     for _item_id, it in state.items:
-        if len(it.exec_lease) > 1:
-            return "AtMostOneExecLease"
-        if it.state == "done" and not it.receipt_complete:
-            return "NoDoneWithoutCompleteReceipt"
-        if (
-            it.state in {"submitted", "review_claimed", "landed", "done"}
-            and it.last_submitted_epoch != it.epoch
-        ):
-            return "FencingTokenMonotonicity"
-        if it.reviewer_vendor is not None and it.reviewer_vendor in it.exec_vendors:
-            return "AllSegmentCrossVendorSeparation"
-        if it.lander_used is not None and it.lander_used not in _LANDER_SEATS:
-            return "LeaseCapabilitySeparation"
+        violation = _item_violation(it)
+        if violation is not None:
+            return violation
     return None
 
 
-def _next_transitions(
-    state: ModelState,
-    disabled_guard: DisabledGuard,
-) -> list[tuple[str, ModelState]]:
-    """Generate all enabled transitions mirroring ``Next`` in ``UWGExecution.tla`` 1:1."""
-    out: list[tuple[str, ModelState]] = []
+_Transitions = list[tuple[str, ModelState]]
 
+
+def _hub_steps(state: ModelState, disabled_guard: DisabledGuard, out: _Transitions) -> None:
     # 1. HubCrash (drops volatile applied_log) / HubRecover (Guard G5: replays durable_log)
     if state.hub_online:
         out.append(("HubCrash", replace(state, hub_online=False, applied_log=())))
@@ -216,8 +221,10 @@ def _next_transitions(
             )
         )
 
-    total_epochs = state.total_epochs()
 
+def _claim_steps(
+    state: ModelState, disabled_guard: DisabledGuard, total_epochs: int, out: _Transitions
+) -> None:
     # 3. ClaimExec(i, s) — Guards G1 (online) and G2 (lease exclusivity / no takeover)
     guard_g1 = state.hub_online or (disabled_guard == "G1_offline_claim")  # GUARD:G1
     if guard_g1 and total_epochs < _MAX_TOTAL_EPOCHS:
@@ -244,92 +251,103 @@ def _next_transitions(
                     )
                     out.append((f"ClaimExec({item_id},{seat_id},e={new_ep})", nxt_state))
 
-    if not state.hub_online:
-        return out
 
-    # 4..9. Per-item online actions matching UWGExecution.tla
-    for item_id, it in state.items:
-        # 4. PreemptOrYield(i): revokes lease & advances epoch; preempted seat retains stale token
-        if it.state == "claimed" and it.exec_lease and total_epochs < _MAX_TOTAL_EPOCHS:
-            nxt_item = replace(
-                it,
-                state="ready",
-                exec_lease=frozenset(),
-                epoch=it.epoch + 1,
-            )
-            out.append((f"PreemptOrYield({item_id})", state.with_item(item_id, nxt_item)))
+def _work_steps(
+    state: ModelState,
+    item_id: str,
+    it: ItemModelState,
+    disabled_guard: DisabledGuard,
+    total_epochs: int,
+    out: _Transitions,
+) -> None:
+    # 4. PreemptOrYield(i): revokes lease & advances epoch; preempted seat retains stale token
+    if it.state == "claimed" and it.exec_lease and total_epochs < _MAX_TOTAL_EPOCHS:
+        nxt_item = replace(
+            it,
+            state="ready",
+            exec_lease=frozenset(),
+            epoch=it.epoch + 1,
+        )
+        out.append((f"PreemptOrYield({item_id})", state.with_item(item_id, nxt_item)))
 
-        # 5. SubmitWork(i, s) — Guard G3: holder must own lease AND present current epoch
-        if it.state in {"ready", "claimed"}:
-            for seat_id, _vendor, _can_land in _SEATS:
-                tok = it.token_for(seat_id)
-                if tok <= 0:
-                    continue
-                guard_g3 = (
-                    it.state == "claimed" and seat_id in it.exec_lease and tok == it.epoch
-                ) or (disabled_guard == "G3_stale_fencing_submit")  # GUARD:G3
-                if guard_g3:
+    # 5. SubmitWork(i, s) — Guard G3: holder must own lease AND present current epoch
+    if it.state in {"ready", "claimed"}:
+        for seat_id, _vendor, _can_land in _SEATS:
+            tok = it.token_for(seat_id)
+            if tok <= 0:
+                continue
+            current_holder = it.state == "claimed" and seat_id in it.exec_lease and tok == it.epoch
+            guard_g3 = current_holder or (disabled_guard == "G3_stale_fencing_submit")  # GUARD:G3
+            if guard_g3:
+                nxt_item = replace(
+                    it,
+                    state="submitted",
+                    exec_lease=frozenset(),
+                    last_submitted_epoch=tok,
+                )
+                out.append(
+                    (
+                        f"SubmitWork({item_id},{seat_id},tok={tok})",
+                        state.with_item(item_id, nxt_item),
+                    )
+                )
+
+
+def _review_steps(
+    state: ModelState,
+    item_id: str,
+    it: ItemModelState,
+    disabled_guard: DisabledGuard,
+    out: _Transitions,
+) -> None:
+    # 6. ClaimReview(i, s) — Guard G7: all-segment cross-vendor separation
+    if it.state == "submitted" and not it.review_lease:
+        for seat_id, vendor, _can_land in _SEATS:
+            guard_g7 = (vendor not in it.exec_vendors) or (
+                disabled_guard == "G7_same_vendor_review"
+            )  # GUARD:G7
+            if guard_g7:
+                nxt_item = replace(
+                    it,
+                    state="review_claimed",
+                    review_lease=frozenset({seat_id}),
+                    reviewer_vendor=vendor,
+                )
+                out.append(
+                    (f"ClaimReview({item_id},{seat_id})", state.with_item(item_id, nxt_item))
+                )
+
+    # 7. VerifyAndLand(i, s, has_transcripts) — Guard G8: lander capability (all Seats)
+    if it.state == "review_claimed":
+        for seat_id, _vendor, _can_land in _SEATS:
+            guard_g8 = (seat_id in _LANDER_SEATS) or (
+                disabled_guard == "G8_non_lander_land"
+            )  # GUARD:G8
+            if guard_g8:
+                for has_transcripts in (True, False):
                     nxt_item = replace(
                         it,
-                        state="submitted",
-                        exec_lease=frozenset(),
-                        last_submitted_epoch=tok,
+                        state="landed",
+                        review_lease=frozenset(),
+                        lander_used=seat_id,
+                        receipt_complete=has_transcripts,
                     )
                     out.append(
                         (
-                            f"SubmitWork({item_id},{seat_id},tok={tok})",
+                            f"VerifyAndLand({item_id},{seat_id},ok={has_transcripts})",
                             state.with_item(item_id, nxt_item),
                         )
                     )
 
-        # 6. ClaimReview(i, s) — Guard G7: all-segment cross-vendor separation
-        if it.state == "submitted" and not it.review_lease:
-            for seat_id, vendor, _can_land in _SEATS:
-                guard_g7 = (vendor not in it.exec_vendors) or (
-                    disabled_guard == "G7_same_vendor_review"
-                )  # GUARD:G7
-                if guard_g7:
-                    nxt_item = replace(
-                        it,
-                        state="review_claimed",
-                        review_lease=frozenset({seat_id}),
-                        reviewer_vendor=vendor,
-                    )
-                    out.append(
-                        (f"ClaimReview({item_id},{seat_id})", state.with_item(item_id, nxt_item))
-                    )
+    # 8. MarkDone(i) — Guard G4: complete receipt required
+    if it.state == "landed":
+        guard_g4 = it.receipt_complete or (disabled_guard == "G4_done_without_receipt")  # GUARD:G4
+        if guard_g4:
+            nxt_item = replace(it, state="done")
+            out.append((f"MarkDone({item_id})", state.with_item(item_id, nxt_item)))
 
-        # 7. VerifyAndLand(i, s, has_transcripts) — Guard G8: lander capability (all Seats)
-        if it.state == "review_claimed":
-            for seat_id, _vendor, _can_land in _SEATS:
-                guard_g8 = (seat_id in _LANDER_SEATS) or (
-                    disabled_guard == "G8_non_lander_land"
-                )  # GUARD:G8
-                if guard_g8:
-                    for has_transcripts in (True, False):
-                        nxt_item = replace(
-                            it,
-                            state="landed",
-                            review_lease=frozenset(),
-                            lander_used=seat_id,
-                            receipt_complete=has_transcripts,
-                        )
-                        out.append(
-                            (
-                                f"VerifyAndLand({item_id},{seat_id},ok={has_transcripts})",
-                                state.with_item(item_id, nxt_item),
-                            )
-                        )
 
-        # 8. MarkDone(i) — Guard G4: complete receipt required
-        if it.state == "landed":
-            guard_g4 = it.receipt_complete or (
-                disabled_guard == "G4_done_without_receipt"
-            )  # GUARD:G4
-            if guard_g4:
-                nxt_item = replace(it, state="done")
-                out.append((f"MarkDone({item_id})", state.with_item(item_id, nxt_item)))
-
+def _edge_steps(state: ModelState, disabled_guard: DisabledGuard, out: _Transitions) -> None:
     # 9. PublishCrossEdge(src, dst) — Guard G6: ordered 2-partition cycle check
     for src in ITEMS:
         for dst in ITEMS:
@@ -342,6 +360,21 @@ def _next_transitions(
             if guard_g6:
                 out.append((f"PublishCrossEdge({src}->{dst})", replace(state, edges=candidate)))
 
+
+def _next_transitions(
+    state: ModelState,
+    disabled_guard: DisabledGuard,
+) -> list[tuple[str, ModelState]]:
+    """Preserve successor order so breadth-first search reports the same first counterexample."""
+    out: _Transitions = []
+    _hub_steps(state, disabled_guard, out)
+    total_epochs = state.total_epochs()
+    _claim_steps(state, disabled_guard, total_epochs, out)
+    if state.hub_online:
+        for item_id, it in state.items:
+            _work_steps(state, item_id, it, disabled_guard, total_epochs, out)
+            _review_steps(state, item_id, it, disabled_guard, out)
+        _edge_steps(state, disabled_guard, out)
     return out
 
 

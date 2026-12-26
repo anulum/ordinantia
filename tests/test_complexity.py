@@ -24,8 +24,6 @@ CEILINGS = {
     "src/ordinantia/generators.py:_render_p12_markdown_for_locale": 14,
     "src/ordinantia/generators.py:generate_p12_profile_aggregate": 18,
     "src/ordinantia/jcs.py:canonicalise_jcs": 11,
-    "src/ordinantia/model_check.py:check_invariants": 13,
-    "src/ordinantia/model_check.py:_next_transitions": 29,
     "src/ordinantia/publication_gate.py:check_publication_completeness": 14,
     "src/ordinantia/standard_packs.py:load_standards_registry": 12,
     "tools/check_repository_metadata.py:validate_repository_metadata": 28,
