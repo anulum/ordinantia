@@ -28,6 +28,7 @@ packaging==26.4
 pip-audit==2.10.1
 pre-commit==4.7.0
 pydoclint==0.12.1
+pymdown-extensions==14.1
 pytest==9.2.0
 pytest-cov==7.1.0
 pytest-randomly==5.1.0
