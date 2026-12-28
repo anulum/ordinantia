@@ -249,10 +249,20 @@ def _check_val01_acyclic(items: list[dict[str, object]], out: list[ValidationFin
         out.append(ValidationFinding("VAL-01", min(exc.args[1]), "blocking edge cycle detected"))
 
 
-def _estimate(item: dict[str, object]) -> object:
-    """Resolve the offline estimate or the nested schema estimate."""
-    requirements = cast(dict[str, object], item.get("requires") or {})
-    return item.get("estimate_hours", requirements.get("estimate_hours"))
+def _estimate(item: dict[str, object]) -> float | None:
+    """Check both estimates before giving the flat offline field precedence."""
+    requirements = item.get("requires", {})
+    if not isinstance(requirements, dict):
+        raise ValueError("requires must be an object for estimate_hours")
+    estimate = None
+    for source in (requirements, item):
+        if "estimate_hours" not in source:
+            continue
+        value = require_json_scalar(source["estimate_hours"], "estimate_hours")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0.1:
+            raise ValueError("estimate_hours must be a number of at least 0.1")
+        estimate = float(value)
+    return estimate
 
 
 def _check_val02_ids_refs(
@@ -632,12 +642,21 @@ def _check_required_fields(
 ) -> None:
     """Check work metadata and request routing."""
     # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
+    try:
+        estimate = _estimate(item)
+    except ValueError as exc:
+        out.append(ValidationFinding("VAL-13", item_id, str(exc)))
+    else:
+        if estimate is None and kind != "container":
+            out.append(
+                ValidationFinding("VAL-13", item_id, "missing required field estimate_hours")
+            )
     if kind != "container":
-        required_keys = ["owner_group", "class", "estimate_hours", "intake"]
+        required_keys = ["owner_group", "class", "intake"]
         if requires_severity(kind):
             required_keys.append("severity")
         for req_k in required_keys:
-            if (_estimate(item) if req_k == "estimate_hours" else item.get(req_k)) is None:
+            if item.get(req_k) is None:
                 out.append(ValidationFinding("VAL-13", item_id, f"missing required field {req_k}"))
     if kind == "request" and (not item.get("consumer_namespace") or not item.get("due_utc")):
         out.append(ValidationFinding("VAL-13", item_id, "request requires consumer and due date"))
@@ -811,6 +830,21 @@ def _check_item_rules(
     _check_record_protection(item_id, item, frozen_digests, out)
 
 
+def _priority_hours(
+    by_id: dict[str, dict[str, object]], item_ids: frozenset[str]
+) -> dict[str, float]:
+    """Check the full graph before scoring and retain only the requested divisors."""
+    estimates: dict[str, float] = {}
+    for uid, row in by_id.items():
+        estimate = _estimate(row)
+        if uid in item_ids:
+            estimates[uid] = 1.0 if estimate is None else max(0.25, estimate)
+        parent = row.get("parent")
+        if parent is not None and (not isinstance(parent, str) or parent not in by_id):
+            raise ValueError("unresolved priority parent")
+    return estimates
+
+
 def explain_priority(
     item_id: str,
     items: list[dict[str, object]],
@@ -834,13 +868,10 @@ def explain_priorities(
         raise ValueError(f"unknown work item: {min(missing)}")
     if len(by_id) != len(items):
         raise ValueError("duplicate work item")
+    estimates = _priority_hours(by_id, item_ids)
     consumers: dict[str, set[str]] = {k: set() for k in by_id}
     # Intersecting a set with a dict iterates the full mapping even for a leaf.
     known = frozenset(by_id)
-    for row in items:
-        parent = row.get("parent")
-        if parent is not None and (not isinstance(parent, str) or parent not in known):
-            raise ValueError("unresolved priority parent")
     for child, parents in snapshot_dependencies(items).items():
         if child in by_id:
             for parent in parents.intersection(known):
@@ -861,15 +892,13 @@ def explain_priorities(
     result: dict[str, dict[str, object]] = {}
     for item_id in sorted(item_ids):
         eff_cod, band_idx, fan_bonus, own_cost = scores[item_id]
-        estimate = _estimate(by_id[item_id])
-        est = max(0.25, float(cast(float, 1.0 if estimate is None else estimate)))
         result[item_id] = {
             "item_id": item_id,
             "own_cod": round(own_cost, 4),
             "effective_cod": round(eff_cod, 4),
             "fan_out_bonus": round(fan_bonus, 4),
             "inherited_band": _BAND_ORDER[band_idx],
-            "wsjf_score": round(eff_cod / est, 4),
+            "wsjf_score": round(eff_cod / estimates[item_id], 4),
         }
     return result
 
