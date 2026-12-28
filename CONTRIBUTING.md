@@ -55,7 +55,16 @@ checks before sending changes. Confirm that all three hooks are executable.
 )
 ```
 
-To run the push checks locally without pushing, use
-`pre-commit run --hook-stage pre-push --all-files`. This checks all
-tracked files. Git normally selects files for the proposed push.
-Consult [the hook configuration](.pre-commit-config.yaml) for each check.
+To check the proposed push locally, run the hooks on the changed files.
+Use the published commit as the base. The following example assumes
+that `origin/main` still points to that commit.
+
+```bash
+pre-commit run --hook-stage pre-push --from-ref origin/main --to-ref HEAD
+```
+
+Git selects staged files for a commit. The Python, spelling, formatting
+and prose hooks take the selected paths. The repository checks still
+verify provenance, licences and security. GitHub runs the hooks over
+all tracked files and checks the full test suite and type coverage.
+See [the hook configuration](.pre-commit-config.yaml) for each check.

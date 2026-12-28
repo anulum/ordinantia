@@ -23,11 +23,11 @@ repos:
         language: system
         types: [python]
       - id: mypy
-        name: Strict typing across src, tools and tests
-        entry: mypy --strict src tools tests
+        name: Strict typing of the selected Python files
+        entry: mypy --strict --
         language: system
-        pass_filenames: false
-        always_run: true
+        types_or: [python, pyi]
+        require_serial: true
       - id: preflight
         name: Ordinantia repository preflight gates
         entry: |-
@@ -51,10 +51,8 @@ repos:
         always_run: true
       - id: typos
         name: Spell check with typos
-        entry: typos
+        entry: typos --force-exclude --
         language: system
-        pass_filenames: false
-        always_run: true
       - id: gitleaks
         name: Secret scan with gitleaks
         entry: gitleaks git --pre-commit --staged --no-banner --redact
@@ -68,11 +66,15 @@ repos:
         pass_filenames: false
         always_run: true
       - id: config-format-lint
-        name: YAML and TOML lint
-        entry: bash -c "yamllint . && taplo fmt --check"
+        name: YAML lint
+        entry: yamllint --
         language: system
-        pass_filenames: false
-        always_run: true
+        types: [yaml]
+      - id: toml-format
+        name: TOML format
+        entry: taplo fmt --check --
+        language: system
+        types: [toml]
       - id: markdownlint
         name: Markdown lint
         entry: markdownlint-cli2
@@ -80,10 +82,10 @@ repos:
         types: [markdown]
       - id: vale
         name: Prose style check with Vale
-        entry: vale --glob='!docs/internal/**' docs README.md
+        entry: vale --no-global --config=.vale.ini --
         language: system
-        pass_filenames: false
-        always_run: true
+        files: '^(docs/.*\.(md|txt)|README\.md)$'
+        exclude: '^docs/internal/'
       - id: vale-markdown
         name: Check Markdown outside the documentation tree
         entry: vale --no-global --config=.vale.ini --output=line --
