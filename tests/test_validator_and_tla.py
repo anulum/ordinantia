@@ -307,6 +307,44 @@ def test_each_val01_through_val33_single_violation_fires_alone() -> None:
         assert [f.rule for f in findings] == [rule], (rule, findings)
 
 
+def test_deliverable_handoff() -> None:
+    """Only a finished delivery requires acceptance and only a defect requires notice."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[3]
+    evidence = ("VAL-24", "deliverable missing conformance_evidence")
+    profile = ("VAL-25", "deliverable missing partner_profile")
+    acceptance = ("VAL-26", "deliverable missing receiver acceptance")
+    clearance = ("VAL-27", "deliverable missing classification/export gate")
+    notice = ("VAL-28", "deliverable defect lacks change notice")
+
+    def check(*reasons: tuple[str, str]) -> None:
+        actual = [(f.rule, f.subject, f.detail) for f in validate_work_bundle(bundle)]
+        expected = [(rule, "ALPHA-5", detail) for rule, detail in reasons]
+        assert actual == expected, (
+            "VAL-24 through VAL-28 must reflect the delivery state and evidence"
+        )
+
+    check()
+    item["receiver_acceptance"] = "acknowledged"
+    check()
+    item.pop("change_notice_sent")
+    check(notice)
+    item["has_defect_change"] = False
+    check()
+    item["receiver_acceptance"] = "pending"
+    check(acceptance)
+    item["state"] = "ready"
+    item.pop("receipt")
+    check()
+    item.pop("data_classification")
+    check(clearance)
+    item.pop("conformance_evidence")
+    item.pop("partner_profile")
+    item["export_control_cleared"] = False
+    item["has_defect_change"] = True
+    check(evidence, profile, clearance, notice)
+
+
 def test_clean_bundle_passes_all_33_rules_and_priority_why_cli(tmp_path: Path) -> None:
     """A fully conforming bundle passes VAL-01..VAL-33 and runs via CLI offline."""
     bundle = _clean_bundle()
