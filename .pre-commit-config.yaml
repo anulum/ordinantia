@@ -28,6 +28,12 @@ repos:
         language: system
         types_or: [python, pyi]
         require_serial: true
+      - id: import-contracts
+        name: Import contracts of the package
+        entry: env PYTHONPATH=src lint-imports --no-cache --no-logo .importlinter
+        language: system
+        files: ^(src/ordinantia/.*\.py|\.importlinter)$
+        pass_filenames: false
       - id: preflight
         name: Ordinantia repository preflight gates
         entry: |-
