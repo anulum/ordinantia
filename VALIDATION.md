@@ -87,9 +87,15 @@ each disabled guard and each source mutation. Every mutation must produce a
 trace that violates its expected invariant. The replay test compares the
 model's log transitions with the flush, apply, crash and recover rules.
 
-With the pinned Lean toolchain installed, run
-`cd specs/lean && lean -DwarningAsError=true Replay.lean`. The proof covers
-the log projection for arbitrary trace lengths, assuming fresh sequence
+With the pinned Lean toolchain on the search path, run `make replay`.
+The command checks the compiler version, treats warnings as errors and
+builds the proof in a temporary directory. A second module checks the
+initial state, the four transition rules and the types of both theorems.
+It also checks their reported axioms against `propext` and `Quot.sound`.
+The Python 3.14 job verifies the compiler archive before running the
+same command.
+
+The proof covers the log projection for arbitrary trace lengths, assuming fresh sequence
 numbers. The applied log is a duplicate-free prefix of the durable log.
 They coincide when the hub is online with no pending write. This result
 covers the model and makes no claim about storage hardware or a live hub.

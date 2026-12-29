@@ -93,6 +93,21 @@ jobs:
       - name: Check the bounded execution model with pinned TLC
         if: matrix.python-version == '3.12'
         run: make tlc
+      - name: Verify the replay proof and its assumptions
+        if: matrix.python-version == '3.14'
+        run: |
+          set -euo pipefail
+          test "$(cat specs/lean/lean-toolchain)" = 'leanprover/lean4:v4.37.1'
+          tools=$(mktemp -d "$RUNNER_TEMP/lean.XXXXXXXX")
+          archive="$tools/lean.tar.zst"
+          timeout --kill-after=5s 900s curl -q --fail --silent --show-error --location --proto '=https' \
+            --max-time 900 --retry 2 --output "$archive" \
+            https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst
+          digest=dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --quiet -c -
+          tar --zstd -xf "$archive" --strip-components=1 -C "$tools"
+          test -x "$tools/bin/lean"
+          PATH="$tools/bin:$PATH" make replay
       - name: Run preflight, lint, typing, reuse and tests
         env:
           TEST_PYTHON: ${{ matrix.python-version }}

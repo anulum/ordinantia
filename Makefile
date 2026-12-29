@@ -49,3 +49,17 @@ tlc:
 	cat tlc.log; \
 	grep -Fxq '19817 states generated, 7590 distinct states found, 0 states left on queue.' tlc.log || \
 		{ echo 'TLC search differs from the reviewed execution model' >&2; exit 1; }
+
+.PHONY: replay
+replay:
+	@set -eu; \
+	cd specs/lean; \
+	pin=$$(cat lean-toolchain); \
+	version=$${pin#leanprover/lean4:v}; \
+	test "$$pin" = "leanprover/lean4:v$$version"; \
+	lean --version | grep -F "version $$version,"; \
+	out=$$(mktemp -d); \
+	trap 'rm -rf -- "$${out:?}"' EXIT; \
+	LEAN_PATH="$$out"; export LEAN_PATH; \
+	lean -j1 -DwarningAsError=true -o "$$out/Replay.olean" Replay.lean; \
+	lean -j1 -DwarningAsError=true ReplayChecks.lean
