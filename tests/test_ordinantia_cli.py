@@ -557,6 +557,22 @@ def test_closed_migration_dependencies(migration: _MigrationReview) -> None:
     }
     assert run(chain, 2) == expected_chain
     assert run(chain[::-1], 2) == {8 - pos: codes for pos, codes in expected_chain.items()}
+    # A shared artifact can hold two consumers, even when another input is ready.
+    shared = [
+        _migration_draft(1, ("depends_on", 99)),
+        _migration_draft(2, ("needs_artifact", 1), ("depends_on", 4)),
+        _migration_draft(3, ("depends_on", 1)),
+        _migration_draft(4),
+    ]
+    held_consumers = {
+        1: ["missing_target"],
+        2: ["blocked_dependency"],
+        3: ["blocked_dependency"],
+    }
+    assert run(shared, 2) == held_consumers
+    assert run(shared[::-1], 2) == {5 - pos: codes for pos, codes in held_consumers.items()}
+    shared[0] = _migration_draft(1)
+    assert run(shared, 0) == {}
     cycle = run([first, _migration_draft(2, ("blocks", 1))], 2)
     assert any("VAL-01" in codes for codes in cycle.values())
     mixed = run(
