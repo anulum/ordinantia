@@ -477,6 +477,26 @@ def _native_definitions(args: argparse.Namespace, stream: TextIO) -> int:
 
 
 def _plan_command(args: argparse.Namespace, stream: TextIO) -> int:
+    """Keep an interrupted save distinct from invalid input and revision conflicts."""
+    from ordinantia.plans import PlanSaveUnconfirmed
+
+    try:
+        return _plan_receipt(args, stream)
+    except PlanSaveUnconfirmed:
+        _emit(
+            {
+                "command": args.work_command,
+                "mode": "offline",
+                "status": "save_unconfirmed",
+                "permitted_effects": [],
+            },
+            as_json=args.json,
+            stream=stream,
+        )
+        return 4
+
+
+def _plan_receipt(args: argparse.Namespace, stream: TextIO) -> int:
     """Emit a private revision or a sequence receipt."""
     from ordinantia.jcs import canonicalise_jcs, rigor_json
 

@@ -10,12 +10,15 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
 from typing import Any
+
+import pytest
 
 from ordinantia.cli import main
 from ordinantia.plans import plan_revision
@@ -479,3 +482,79 @@ def test_command_condition_binds_to_revision_item(tmp_path: Path) -> None:
             assert (review, code) == (0, 0)
             assert _call(history, "plan-head")[1]["revision"] == 2
         assert prior.read_bytes() == before
+
+
+def _save(history: Path, draft: Path, command: str) -> tuple[int, dict[str, Any]]:
+    """Send the same reviewed bytes to either offline writer."""
+    if command == "plan-advance":
+        return _advance(history, draft, "empty")
+    stream = io.StringIO()
+    code = main(
+        [
+            command,
+            "--file",
+            str(draft),
+            "--output",
+            str(history / "edited.json"),
+            "--expect-sha256",
+            hashlib.sha256(draft.read_bytes()).hexdigest(),
+        ],
+        stdout=stream,
+    )
+    return code, json.loads(stream.getvalue())
+
+
+@pytest.mark.parametrize("command", ["plan-write", "plan-advance"])
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_save_confirmation(tmp_path: Path, command: str, interrupt: bool) -> None:
+    """Confirm after syncing the final name, or reconcile a visible but unconfirmed write."""
+    draft = _draft(tmp_path / "draft", "Preserve every gate")
+    history = tmp_path / "output"
+    history.mkdir()
+    target = history / ("edited.json" if command == "plan-write" else "revision-00000001.json")
+    flushes: list[bool] = []
+    conflicts: list[Path] = []
+
+    def observe(frame: object, event: str, operation: object) -> None:
+        """Observe completed system calls without replacing the storage operations."""
+        if event == "c_return" and operation is os.fsync:
+            flushes.append(target.is_file())
+        if interrupt and event == "c_return" and operation is os.link:
+            # Another directory entry now occupies the temporary name. The real
+            # unlink must fail, with the reviewed bytes already at the final name.
+            (stage,) = (path for path in history.iterdir() if path != target)
+            assert stage.samefile(target)
+            stage.unlink()
+            stage.mkdir()
+            conflicts.append(stage)
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(observe)
+        code, result = _save(history, draft, command)
+    finally:
+        sys.setprofile(previous)
+    digest = hashlib.sha256(draft.read_bytes()).hexdigest()
+    if interrupt:
+        assert code == 4
+        assert result == {
+            "command": command,
+            "mode": "offline",
+            "status": "save_unconfirmed",
+            "permitted_effects": [],
+        }
+        assert flushes == [False]
+        (conflict,) = conflicts
+        conflict.rmdir()
+    else:
+        assert flushes == [False, True]
+        assert code == 0 and result["sha256"] == digest
+        assert result["permitted_effects"] == []
+    assert list(history.iterdir()) == [target]
+    assert target.read_bytes() == draft.read_bytes()
+    if command == "plan-advance":
+        assert _call(history, "plan-head")[1]["base"] == f"1:{digest}"
+        assert _save(history, draft, command)[1]["status"] == "revision_conflict"
+    else:
+        assert _save(history, draft, command)[1]["status"] == "invalid_input"
+    assert target.read_bytes() == draft.read_bytes()

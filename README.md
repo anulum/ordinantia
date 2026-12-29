@@ -362,6 +362,27 @@ give one-based positions. Follow `blocked_dependency` back to the held
 input and preserve its edges. A successful review or append grants no
 execution authority.
 
+Use a private directory on local storage that supports hard links and
+directory sync. Both `plan-write` and `plan-advance` flush the file before
+linking it. They then remove the temporary name and sync the directory
+before returning success.
+
+On exit 4 with `save_unconfirmed`, the new name was linked. Keep the
+original input. For `plan-write`, check the output with `plan-read`.
+For `plan-advance`, read the current head and compare the expected next
+revision with the reviewed bytes, even if another writer has since
+advanced the head. A matching file confirms what is visible. Check the
+storage error before relying on persistence. Never repeat a save based
+only on a missing receipt.
+
+If cleanup failed, a temporary name can still point to the saved file.
+Pause other writers and verify the saved plan first. Remove only the
+extra name from your own save. Check that both names refer to regular
+files with identical `st_dev` and `st_ino` values. Check each name with
+`lstat` to rule out symbolic links. Keep the saved name. A shared
+prefix or matching contents alone cannot identify the extra link.
+If in doubt, leave both names in place.
+
 On exit 2 with `revision_conflict`, read the current head. Reconcile both
 drafts. A parser error can also exit 2. On any other error verify the
 head and the pinned inputs before retrying. Never retry

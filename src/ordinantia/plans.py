@@ -19,6 +19,10 @@ from ordinantia.jcs import rigor_json
 from ordinantia.records import INTAKE_LIMIT, Record
 
 
+class PlanSaveUnconfirmed(OSError):
+    """A new name was linked, but cleanup or directory synchronisation failed."""
+
+
 def plan_revision(
     path: Path, *, expected: str | None, output: Path | None, compose: bool = False
 ) -> Record:
@@ -42,11 +46,7 @@ def store_revision(
     """Link already validated revision bytes once without reopening the input."""
     if len(encoded) > INTAKE_LIMIT:
         raise ValueError("revision exceeds read limit")
-    with tempfile.NamedTemporaryFile(dir=output.parent) as stage:
-        stage.write(encoded)
-        stage.flush()
-        os.fsync(stage.fileno())
-        os.link(stage.name, output)
+    _publish(output, encoded)
     return {
         "mode": "offline",
         **notes,
@@ -56,3 +56,27 @@ def store_revision(
         "count": count,
         "permitted_effects": [],
     }
+
+
+def _publish(output: Path, encoded: bytes) -> None:
+    """Flush the file, link it once and flush the final directory state before success."""
+    directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+    linked = False
+    try:
+        try:
+            with tempfile.NamedTemporaryFile(dir=output.parent) as stage:
+                stage.write(encoded)
+                stage.flush()
+                os.fsync(stage.fileno())
+                os.link(
+                    Path(stage.name).name, output.name, src_dir_fd=directory, dst_dir_fd=directory
+                )
+                linked = True
+            # Persist the new name and removal of the temporary name together.
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except OSError as exc:
+        if not linked:
+            raise
+        raise PlanSaveUnconfirmed("check the saved plan before retrying") from exc
