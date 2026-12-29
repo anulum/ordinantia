@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from ordinantia.cli import main
-from ordinantia.context import apply_delta
+from ordinantia.context import apply_delta, plan_briefs
 from ordinantia.jcs import jcs_sha256
 from ordinantia.records import INTAKE_LIMIT
 
@@ -523,3 +523,153 @@ def test_compact_dependency_delta(tmp_path: Path) -> None:
         child["title"] = "All changed"
     dense = save("dense")
     assert _brief(*dense, *flags, option) == _brief(*dense, *flags)
+
+
+def _selected_plan(folder: Path, title: str = "Čas úlohy") -> tuple[Path, str]:
+    root = {**_item(), "kind": "programme", "edges": []}
+    group = {**root, "id": "AGENTIC-43", "kind": "container", "parent": root["id"]}
+    child = {**_item(), "id": "AGENTIC-44", "parent": group["id"], "title": title, "edges": []}
+    other = {**_item(), "id": "AGENTIC-45", "edges": []}
+    rows = [other, child, group, root]
+    for row in rows:
+        row.update(legacy_ids=[], obligations=[], fulfils=[])
+    folder.mkdir()
+    source, target = folder / "draft", folder / "plan"
+    source.write_bytes(_compact(rows))
+    return target, _run(source, "--output", str(target))["sha256"]
+
+
+def _selection(*args: str, code: int = 0) -> str:
+    stream = io.StringIO()
+    assert main(["brief", *args], stdout=stream) == code, stream.getvalue()
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("receipt", [False, True])
+def test_selected_briefs_keep_exact_cards_and_budget(tmp_path: Path, receipt: bool) -> None:
+    """Count the entire answer, including separators, non-ASCII text and final LF."""
+    plan, pin = _selected_plan(tmp_path / "valid")
+    before = plan.read_bytes()
+    request = ("AGENTIC-43", "--also", "AGENTIC-42", "--also", "AGENTIC-45")
+    options = ["--plan", str(plan), "--expect-sha256", pin]
+    if receipt:
+        options.append("--digest-only")
+    expected = [
+        json.loads(_selection(item, *options))
+        for item in ("AGENTIC-43", "AGENTIC-42", "AGENTIC-45")
+    ]
+    answer = _selection(*request, *options, "--max-bytes", "65536")
+    assert json.loads(answer) == {
+        "command": "brief",
+        "mode": "offline",
+        "permitted_effects": [],
+        "plan_sha256": pin,
+        "status": "digests" if receipt else "snapshots",
+        "cards": expected,
+    }
+    assert ("Čas účtu" in answer) is not receipt
+    size = len(answer.encode("utf-8"))
+    assert _selection(*request, *options, "--max-bytes", str(size)) == answer
+    for budget in (1, size - 1):
+        failed = _selection(*request, *options, "--max-bytes", str(budget), code=3)
+        assert json.loads(failed) == {
+            "command": "brief",
+            "mode": "offline",
+            "status": "budget_exceeded",
+        }
+    assert plan.read_bytes() == before
+
+
+def test_selected_briefs_reject_mixed_requests_before_writing(tmp_path: Path) -> None:
+    """No selection writes a graph or mixes a plan with another source or mode."""
+    plan, pin = _selected_plan(tmp_path / "valid")
+    graph = tmp_path / "unwritten"
+    base = ("--plan", str(plan), "--expect-sha256", pin)
+    for flags in (
+        ("--bundle", str(plan)),
+        ("--bundle", str(plan), "--external"),
+        ("--plan", str(plan)),
+        ("--plan", str(plan), "--expect-sha256", "f" * 64),
+        (*base, "--external"),
+        (*base, "--graph-dir", str(graph)),
+        (*base, "--previous", str(plan)),
+        (*base, "--previous", str(plan), "--compact-dependencies"),
+        (*base, "--catalogue", str(plan)),
+        (*base, "--catalogue-digest", pin),
+        (*base, "--runtime", "local"),
+        (*base, "--also", "AGENTIC-43"),
+        (*base, "--also", "AGENTIC-42"),
+        (*base, "--also", "AGENTIC-404"),
+    ):
+        failed = _selection("AGENTIC-42", "--also", "AGENTIC-43", *flags, code=4)
+        assert json.loads(failed) == {
+            "command": "brief",
+            "mode": "offline",
+            "status": "invalid_input",
+        }
+        assert not graph.exists()
+
+
+def test_selected_briefs_keep_descendant_and_plan_digests_distinct(tmp_path: Path) -> None:
+    """A changed grandchild refreshes its ancestors but leaves an unrelated card intact."""
+    request = ("AGENTIC-42", "--also", "AGENTIC-43", "--also", "AGENTIC-45", "--digest-only")
+    versions = []
+    for title in ("one", "two"):
+        plan, pin = _selected_plan(tmp_path / title, title)
+        result = _selection(*request, "--plan", str(plan), "--expect-sha256", pin)
+        rows = json.loads(result)["cards"]
+        assert [card["plan_sha256"] for card in rows] == [pin] * 3
+        versions.append(rows)
+    first, second = versions
+    assert first[0]["plan_sha256"] != second[0]["plan_sha256"]
+    assert [a["digest"] != b["digest"] for a, b in zip(first, second, strict=True)] == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_selected_briefs_validate_unselected_items(tmp_path: Path) -> None:
+    """Admission checks cover a missing severity even outside the requested pair."""
+    source, plan = tmp_path / "draft", tmp_path / "plan"
+    items = [
+        {
+            **_item(),
+            "id": f"AGENTIC-{pos}",
+            "edges": [],
+            "legacy_ids": [],
+            "obligations": [],
+            "fulfils": [],
+        }
+        for pos in (42, 43, 44)
+    ]
+    del items[2]["severity"]
+    source.write_bytes(_compact(items))
+    receipt = _run(source, "--output", str(plan))
+    assert receipt["brief_missing_severity"] == [3]
+    result = _selection(
+        "AGENTIC-42",
+        "--also",
+        "AGENTIC-43",
+        "--plan",
+        str(plan),
+        "--expect-sha256",
+        receipt["sha256"],
+        code=4,
+    )
+    assert json.loads(result) == {"command": "brief", "mode": "offline", "status": "invalid_input"}
+
+
+def test_selected_briefs_require_a_real_selection(tmp_path: Path) -> None:
+    """A string is one ID, never a collection of IDs, and all IDs must fit one plan."""
+    plan, pin = _selected_plan(tmp_path / "valid")
+    for ids in ("AGENTIC-42", (), ("AGENTIC-42",), tuple(f"AGENTIC-{i}" for i in range(1001))):
+        with pytest.raises(ValueError, match="selection"):
+            plan_briefs(plan, ids, plan_sha256=pin, limit=8192)
+    names = ["AGENTIC-44", "AGENTIC-43"]
+    code, payload = plan_briefs(plan, names, plan_sha256=pin, limit=8192, digest_only=True)
+    assert code == 0
+    raw = _selection(
+        names[0], "--also", names[1], "--plan", str(plan), "--expect-sha256", pin, "--digest-only"
+    )
+    assert json.loads(raw) == payload

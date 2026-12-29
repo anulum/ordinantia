@@ -15,7 +15,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -38,7 +38,7 @@ from ordinantia.schema_validation import WorkItemSchema, validate_instance
 from ordinantia.validator import (
     checked_condition,
     dependency_graph,
-    explain_priority,
+    explain_priorities,
     requires_severity,
     snapshot_dependencies,
     validate_work_bundle,
@@ -382,9 +382,13 @@ def _skills(item: Record, path: Path, pin: str, runtime: str) -> list[Record]:
     return results
 
 
-def _dependencies(items: list[Record], item_id: str, graph: dict[str, set[str]]) -> list[Record]:
+def _dependencies(
+    by_id: dict[str, Record],
+    item_id: str,
+    graph: dict[str, set[str]],
+    revisions: dict[str, str],
+) -> list[Record]:
     """Bind prerequisites to their complete records, including transitive changes."""
-    by_id = {str(row["id"]): row for row in items}
     pending = list(graph[item_id])
     visited: set[str] = set()
     while pending:
@@ -392,22 +396,32 @@ def _dependencies(items: list[Record], item_id: str, graph: dict[str, set[str]])
         if key not in visited:
             visited.add(key)
             pending.extend(graph.get(key, ()))
+    for key in visited:
+        if key in by_id and key not in revisions:
+            revisions[key] = jcs_sha256(by_id[key])
     return [
-        {"id": key, "state": by_id[key].get("state"), "digest": jcs_sha256(by_id[key])}
+        {"id": key, "state": by_id[key].get("state"), "digest": revisions[key]}
         if key in by_id
         else {"id": key, "unresolved": True}
         for key in sorted(visited)
     ]
 
 
-def _snapshot(
-    bundle: Record, item_id: str, *, native_plan: bool = False
-) -> tuple[Record, dict[str, set[str]]]:
-    """Keep task requirements and evidence bindings independent of unrelated items."""
+def _snapshots(
+    bundle: Record, item_ids: Sequence[str], *, native_plan: bool = False
+) -> Iterator[tuple[Record, dict[str, set[str]]]]:
+    """Validate once and share graph computations only within this read."""
     items = cast(list[Record], bundle["items"])
     if validate_work_bundle(bundle):
         raise ValueError("invalid bundle")
-    item = {str(row["id"]): row for row in items}[item_id]
+    by_id = {str(row["id"]): row for row in items}
+    graph = snapshot_dependencies(items) if native_plan else dependency_graph(items)
+    if native_plan:
+        TopologicalSorter(graph).prepare()
+    priorities = explain_priorities(frozenset(item_ids), items)
+    revisions: dict[str, str] = {}
+    constraints = jcs_sha256({k: v for k, v in bundle.items() if k != "items"})
+    duties = follow_up(bundle)
     keys = (
         "id",
         "title",
@@ -429,24 +443,23 @@ def _snapshot(
         "kind",
         "class",
     )
-    linked = set(cast(list[str], item.get("fulfils", [])))
-    obligations = [
-        row for row in follow_up(bundle) if row["parent"] == item_id or row["id"] in linked
-    ]
-    graph = snapshot_dependencies(items) if native_plan else dependency_graph(items)
-    if native_plan:
-        TopologicalSorter(graph).prepare()
-    snapshot: Record = {
-        **({"follow_up": obligations} if obligations else {}),
-        "task": item if native_plan else {key: item[key] for key in keys if key in item},
-        "revision": jcs_sha256(item),
-        "constraints": jcs_sha256({k: v for k, v in bundle.items() if k != "items"}),
-        "dependencies": _dependencies(items, item_id, graph),
-        "priority": explain_priority(item_id, items),
-        "item_schema_valid": not validate_instance("work_item.v1", item),
-        "skills": [],
-    }
-    return snapshot, graph
+    for item_id in item_ids:
+        item = by_id[item_id]
+        linked = set(cast(list[str], item.get("fulfils", [])))
+        obligations = [row for row in duties if row["parent"] == item_id or row["id"] in linked]
+        if item_id not in revisions:
+            revisions[item_id] = jcs_sha256(item)
+        snapshot: Record = {
+            **({"follow_up": obligations} if obligations else {}),
+            "task": item if native_plan else {key: item[key] for key in keys if key in item},
+            "revision": revisions[item_id],
+            "constraints": constraints,
+            "dependencies": _dependencies(by_id, item_id, graph, revisions),
+            "priority": priorities[item_id],
+            "item_schema_valid": not validate_instance("work_item.v1", item),
+            "skills": [],
+        }
+        yield snapshot, graph
 
 
 def _review_snapshot(review: Record, receipt: Record, audience: str) -> Record:
@@ -470,7 +483,7 @@ def _review_snapshot(review: Record, receipt: Record, audience: str) -> Record:
         raise ValueError("wrong source")
     if not audience.strip() or review["audience"] != audience:
         raise ValueError("wrong audience")
-    snapshot, _ = _snapshot(cast(Record, review["bundle"]), str(review["item_id"]))
+    snapshot, _ = next(_snapshots(cast(Record, review["bundle"]), [str(review["item_id"])]))
     if not snapshot["item_schema_valid"]:
         raise ValueError("incomplete reviewed task")
     return snapshot
@@ -638,6 +651,76 @@ def _expand_dependencies(delta: Record, old: Record) -> Record:
     return dict(delta, status="delta", replace={"dependencies": merged}, remove=[])
 
 
+def _card(
+    item_id: str,
+    snapshot: Record,
+    plan_sha256: str | None,
+    digest_only: bool,
+    previous: Path | None = None,
+    compact_dependencies: bool = False,
+) -> Record:
+    """Produce the same verified envelope for an individual or a selected card."""
+    result: Record = {
+        "command": "brief",
+        "mode": "offline",
+        "item_id": item_id,
+        "permitted_effects": [],
+        "status": "snapshot",
+    }
+    if plan_sha256 is not None:
+        result["plan_sha256"] = plan_sha256
+    check_text(snapshot)
+    result["digest"] = jcs_sha256(snapshot)
+    if digest_only:
+        result["status"] = "digest"
+    elif previous is None:
+        result["snapshot"] = snapshot
+    else:
+        result = _brief_delta(result, snapshot, previous, compact_dependencies)
+    return result
+
+
+def _over_budget() -> tuple[int, Record]:
+    return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
+
+
+def plan_briefs(
+    path: Path,
+    item_ids: Sequence[str],
+    *,
+    plan_sha256: str,
+    limit: int,
+    digest_only: bool = False,
+) -> tuple[int, Record]:
+    """Read selected native cards in order, with one byte budget and no partial response."""
+    if isinstance(item_ids, str) or not 2 <= len(item_ids) <= 1000:
+        raise ValueError("expected a selection from one plan")
+    ids = tuple(item_ids)
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate item in selection")
+    value, pin, _, _ = read_plan(path, expected=plan_sha256)
+    source: Record = {"items": value if isinstance(value, list) else [value]}
+    cards: list[Record] = []
+    answer: Record = {
+        "command": "brief",
+        "mode": "offline",
+        "permitted_effects": [],
+        "plan_sha256": pin,
+        "status": "digests" if digest_only else "snapshots",
+        "cards": cards,
+    }
+    # The empty list already includes both brackets. Count commas and the final LF.
+    size = len(rigor_json(answer).encode("utf-8")) + 1
+    views = _snapshots(source, ids, native_plan=True)
+    for item_id, (snapshot, _) in zip(ids, views, strict=True):
+        card = _card(item_id, snapshot, pin, digest_only)
+        size += len(rigor_json(card).encode("utf-8")) + int(bool(cards))
+        if size > min(limit, INTAKE_LIMIT):
+            return _over_budget()
+        cards.append(card)
+    return 0, answer
+
+
 def brief(
     bundle: Path,
     item_id: str,
@@ -662,31 +745,15 @@ def brief(
     else:
         value, plan_sha256, _, _ = read_plan(bundle, expected=plan_sha256)
         source = dict[str, object](items=value if isinstance(value, list) else [value])
-    snapshot, graph = _snapshot(source, item_id, native_plan=plan_sha256 is not None)
-    result: Record = {
-        "command": "brief",
-        "mode": "offline",
-        "item_id": item_id,
-        "permitted_effects": [],
-        "status": "snapshot",
-    }
-    if plan_sha256 is not None:
-        result["plan_sha256"] = plan_sha256
+    snapshot, graph = next(_snapshots(source, [item_id], native_plan=plan_sha256 is not None))
     if catalogue is not None:
         snapshot["skills"] = _skills(cast(Record, snapshot["task"]), catalogue, pin, runtime)
         snapshot["catalogue"] = {"digest": pin, "runtime": runtime}
     elif pin or runtime:
         raise ValueError("catalogue required")
-    check_text(snapshot)
-    result["digest"] = jcs_sha256(snapshot)
-    if digest_only:
-        result["status"] = "digest"
-    elif previous is None:
-        result["snapshot"] = snapshot
-    else:
-        result = _brief_delta(result, snapshot, previous, compact_dependencies)
+    result = _card(item_id, snapshot, plan_sha256, digest_only, previous, compact_dependencies)
     if len(rigor_json(result).encode("utf-8")) + 1 > limit:
-        return 3, {"command": "brief", "mode": "offline", "status": "budget_exceeded"}
+        return _over_budget()
     if graph_dir is not None:
         _write_graph(graph_dir, graph, snapshot, str(result["digest"]))
     return 0, result

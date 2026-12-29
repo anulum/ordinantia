@@ -593,10 +593,53 @@ def _refused_input(command: str) -> dict[str, object]:
     return payload
 
 
+def _brief_command(args: argparse.Namespace, stream: TextIO) -> int:
+    """Keep an individual task and a selection on the same output contract."""
+    from ordinantia.context import brief, plan_briefs
+    from ordinantia.jcs import rigor_json
+
+    if args.also:
+        if args.plan is None or any(
+            (
+                args.previous,
+                args.compact_dependencies,
+                args.graph_dir,
+                args.catalogue,
+                args.catalogue_digest,
+                args.runtime,
+            )
+        ):
+            raise ValueError(
+                "selected cards require a private plan without other inputs or outputs"
+            )
+        code, payload = plan_briefs(
+            args.plan,
+            [args.item_id, *args.also],
+            plan_sha256=args.expect_sha256,
+            limit=args.max_bytes,
+            digest_only=args.digest_only,
+        )
+    else:
+        code, payload = brief(
+            args.plan if args.plan is not None else Path(args.bundle),
+            args.item_id,
+            plan_sha256=args.expect_sha256,
+            limit=args.max_bytes,
+            previous=args.previous,
+            compact_dependencies=args.compact_dependencies,
+            digest_only=args.digest_only,
+            catalogue=args.catalogue,
+            pin=args.catalogue_digest,
+            runtime=args.runtime,
+            graph_dir=args.graph_dir,
+        )
+    stream.write(rigor_json(payload) + "\n")
+    return code
+
+
 def _project(args: argparse.Namespace, stream: TextIO) -> int:
     """Return bounded, value-free errors for malformed work graphs."""
     from ordinantia.context import (
-        brief,
         intake,
         intake_events,
         receive,
@@ -623,7 +666,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
             return 0
         if args.work_command == "brief" and (
             (args.plan is None) != (args.expect_sha256 is None)
-            or ((args.plan is not None or args.digest_only) and args.external)
+            or ((args.plan is not None or args.digest_only or args.also) and args.external)
             or (args.compact_dependencies and (args.plan is None or args.previous is None))
         ):
             raise ValueError("only private plans accept and require a file pin")
@@ -640,21 +683,7 @@ def _project(args: argparse.Namespace, stream: TextIO) -> int:
         if args.work_command == "why":
             code, payload = _offline_why(str(args.item_id), Path(args.bundle))
         else:
-            code, payload = brief(
-                args.plan if args.plan is not None else Path(args.bundle),
-                args.item_id,
-                plan_sha256=args.expect_sha256,
-                limit=args.max_bytes,
-                previous=args.previous,
-                compact_dependencies=args.compact_dependencies,
-                digest_only=args.digest_only,
-                catalogue=args.catalogue,
-                pin=args.catalogue_digest,
-                runtime=args.runtime,
-                graph_dir=args.graph_dir,
-            )
-            stream.write(rigor_json(payload) + "\n")
-            return code
+            return _brief_command(args, stream)
     except (
         ValueError,
         TypeError,
@@ -988,6 +1017,13 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
 
     brief_cmd = sub.add_parser("brief", help="Project one offline task or handover delta.")
     brief_cmd.add_argument("item_id")
+    brief_cmd.add_argument(
+        "--also",
+        action="append",
+        metavar="ITEM",
+        help="Include another distinct item from the same pinned private plan. "
+        "Repeat in the order needed. The byte limit covers all cards together.",
+    )
     source = brief_cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--bundle")
     source.add_argument("--plan", type=Path, help="Read a saved private plan by file digest.")

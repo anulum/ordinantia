@@ -414,7 +414,9 @@ the full definitions, omit the edited definitions' old digests and save a
 new revision. Other bundle rules still apply.
 
 A plan brief reports `plan_sha256` for the whole file and `digest` for the
-scoped snapshot. A child edit can leave its parent's snapshot unchanged.
+scoped snapshot. A change to a descendant in a native plan
+updates the prerequisite digests in its ancestors' snapshots. An unrelated
+edit can leave a card unchanged while changing the file digest.
 Compare the full file pin for plan freshness. Keep the full plan for editing.
 Use `--plan` only for reviewed private data. External material must go
 through held intake.
@@ -463,6 +465,35 @@ item ID, `plan_sha256` and snapshot `digest`. Keep it private and send it
 through an independent trusted channel. A matching digest alone does not
 verify the whole plan. Omit `--previous`, `--compact-dependencies`,
 `--graph-dir` and `--external` for this check.
+
+### Several cards from a private plan
+
+Use `--also ITEM` for each additional task that the same reader needs.
+This option checks the complete plan once. It returns only the selected
+cards in request order. Give each ID once. The same command works with
+`synapse work brief`.
+
+```bash
+ordinantia brief "$first" --also "$second" --also "$third" \
+  --plan "$plan" --expect-sha256 "$sha" --max-bytes 32768
+```
+
+The response has `status` equal to `snapshots` and a `cards` array.
+Each card has the same content as a separate request. Use
+`--digest-only` for an array of independent checks with status
+`digests`. Each receipt has status `digest`. Verify its item ID and
+plan digest before using it. Request receipts independently of the
+sender of a change.
+
+The default 8,192 bytes cover the entire JSON response, including
+the final newline. The upper bound for a selection is 8 MiB.
+An oversized response returns exit code 3 without any cards.
+An invalid selection returns code 4. Retain the full input on
+either error. If authorised, request fewer items or raise the byte
+limit. Keep the same reviewed plan digest.
+
+Use individual requests for bundles, updates, skill catalogues and
+graph output. Never use a private plan to distribute external input.
 
 ### Compact dependency updates
 
