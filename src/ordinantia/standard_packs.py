@@ -22,6 +22,7 @@ from typing import Final, Protocol, cast, runtime_checkable
 from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import rigor_canonical_digest
 from ordinantia.publication_gate import PRACTICE_ROWS
+from ordinantia.records import unique_keys
 
 PACK_COMPONENT_SCHEMA_VERSION: Final = "1.0"
 PACK_SCHEMA_VERSION: Final = "1.1"
@@ -254,10 +255,75 @@ def _validate_practices(raw: dict[str, object]) -> None:
             _validate_counterparts(practice_id, name, item.get(name), known[name])
 
 
+def repository_kinds(standards_doc: dict[str, object]) -> frozenset[str]:
+    """Read the declared kinds, including names that no condition currently tests."""
+    kinds = standards_doc.get("repository_kinds")
+    if not isinstance(kinds, dict) or not kinds:
+        raise ValueError("repository_kinds must be a non-empty object")
+    for name, description in cast(dict[object, object], kinds).items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", name):
+            raise ValueError("invalid name in repository_kinds")
+        if (
+            not isinstance(description, str)
+            or not description
+            or description != description.strip()
+            or not description.isprintable()
+        ):
+            raise ValueError(f"invalid description in repository_kinds for {name}")
+    return frozenset(cast(dict[str, str], kinds))
+
+
+def _check_kind(node: ConditionExpression, kinds: frozenset[str], *, positive: bool = True) -> None:
+    """Check every branch, even one that a particular profile would never reach."""
+    for child in node.children:
+        _check_kind(child, kinds, positive=not positive if node.operator == "not" else positive)
+    if node.reference.startswith("repo.kind."):
+        raise ValueError("repo.kind has no subfields")
+    if node.reference != "repo.kind" or node.operator == "exists":
+        return
+    if not positive or node.operator != "eq":
+        raise ValueError("repo.kind requires a positive equality")
+    if not isinstance(node.value, str) or node.value not in kinds:
+        raise ValueError("repo.kind must name a declared repository kind")
+
+
+def _scope_name(entry: dict[str, object]) -> str:
+    """Refuse malformed names before admitting them to the registry vocabulary."""
+    name = entry.get("scope_domain")
+    if not isinstance(name, str) or not name or name.strip() != name or not name.isprintable():
+        raise ValueError("scope_domain must be a printable name without surrounding whitespace")
+    return name
+
+
+def validate_scope_domains(registry: dict[str, object], declared: object) -> frozenset[str]:
+    """Check explicit audit domains before removing order from a profile's list."""
+    known = {
+        _scope_name(entry)
+        for section in ("standards", "practices")
+        for entry in cast(list[dict[str, object]], registry[section])
+    }
+    if not isinstance(declared, (list, tuple, AbstractSet)):
+        raise ValueError(f"scope_domains requires a list or set of names from {sorted(known)}")
+    selected: set[str] = set()
+    for name in declared:
+        if not isinstance(name, str) or name not in known:
+            raise ValueError(f"scope_domains has an unknown name, choose from {sorted(known)}")
+        if name in selected:
+            raise ValueError(f"scope_domains repeats a name, choose once from {sorted(known)}")
+        selected.add(name)
+    return frozenset(selected)
+
+
 def _pack_entries(standards_doc: dict[str, object]) -> list[dict[str, object]]:
-    """Return every entry a pack is compiled from: the standards, then the practices."""
+    """Check kind references on load and again before exporting a mutable document."""
+    kinds = repository_kinds(standards_doc)
     standards = cast(list[dict[str, object]], standards_doc["standards"])
-    return [*standards, *cast(list[dict[str, object]], standards_doc["practices"])]
+    entries = [*standards, *cast(list[dict[str, object]], standards_doc["practices"])]
+    for entry in entries:
+        _scope_name(entry)
+        if entry.get("condition") is not None:
+            _check_kind(ConditionExpression.from_dict(entry["condition"]), kinds)
+    return entries
 
 
 def _entry_id(entry: dict[str, object]) -> str:
@@ -282,7 +348,7 @@ def _check_standard_fields(item: dict[str, object], std_id: str) -> None:
 
 def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, object]:
     """Load and validate ``standards.json`` structural invariants."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     if not isinstance(raw, dict):
         raise ValueError("standards.json must be a JSON object")
     entries = raw.get("standards")
@@ -298,6 +364,7 @@ def load_standards_registry(path: Path = STANDARDS_REGISTRY_PATH) -> dict[str, o
         seen_ids.add(std_id)
         _check_standard_fields(item, std_id)
     _validate_practices(raw)
+    _pack_entries(raw)
     return cast(dict[str, object], raw)
 
 

@@ -14,19 +14,25 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Protocol, cast, runtime_checkable
 
 from dulwich.errors import NotGitRepository
 from dulwich.object_store import iter_tree_contents
 from dulwich.objectspec import parse_commit
 from dulwich.repo import Repo
 
+from ordinantia.condition_dsl import ConditionExpression
 from ordinantia.jcs import jcs_sha256
-from ordinantia.standard_packs import load_standards_registry
+from ordinantia.standard_packs import (
+    load_standards_registry,
+    repository_kinds,
+    validate_scope_domains,
+)
 
 _EXCLUDED_DIRS: Final[frozenset[str]] = frozenset(
     {".git", ".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__", "node_modules"}
@@ -249,24 +255,140 @@ def _is_covered_by_reuse(rel_posix: str, path: Path, reuse_patterns: tuple[str, 
     return any(fnmatch.fnmatch(rel_posix, pat) for pat in reuse_patterns)
 
 
-def _is_standard_applicable(
-    entry: dict[str, object],
-    *,
-    scope_domains: AbstractSet[str],
-    deployable_and_sellable: bool,
-    include_watch: bool,
-) -> bool:
-    """Determine whether one ``standards.json`` entry applies to the target repository profile."""
-    std_class = str(entry["class"])
-    domain = str(entry["scope_domain"])
-    active_domains = set(scope_domains) | {"general"}
-    if std_class == "WATCH":
-        return include_watch and domain in active_domains
-    if std_class == "WHEN":
-        return deployable_and_sellable and domain in active_domains
-    if bool(entry.get("default_applicable", False)):
-        return domain in active_domains
-    return domain in scope_domains
+@runtime_checkable
+class RepositoryProfile(Protocol):
+    """Read the six facts in a parsed RIGOR profile without importing its package."""
+
+    @property
+    def repository(self) -> str:
+        """Return the repository described by this profile."""
+        ...
+
+    @property
+    def scope_domains(self) -> tuple[str, ...] | None:
+        """Return the explicit list, or None when no scope was supplied."""
+        ...
+
+    @property
+    def deployable_and_sellable(self) -> bool | None:
+        """Return the declared gate for WHEN standards."""
+        ...
+
+    @property
+    def include_watch(self) -> bool | None:
+        """Return the declared gate for WATCH standards."""
+        ...
+
+    @property
+    def domain(self) -> str | None:
+        """Return the optional domain used by conditions."""
+        ...
+
+    @property
+    def kind(self) -> str | None:
+        """Return the declared repository kind."""
+        ...
+
+
+@dataclass(frozen=True)
+class _Scope:
+    repository: str | None
+    domains: frozenset[str] | None
+    deployable: bool | None
+    watch: bool | None
+    facts: dict[str, object]
+
+    def matches(
+        self, entry: dict[str, object], identity: dict[str, str], pending: list[dict[str, str]]
+    ) -> bool:
+        """Record absent facts before applying any defaults, evidence or sign-off."""
+        if self.domains is None:
+            pending.append({**identity, "status": "missing scope_domains"})
+            return False
+        standard_class = entry["class"]
+        domain = str(entry["scope_domain"])
+        active = domain == "general" or domain in self.domains
+        if standard_class == "WATCH":
+            if self.watch is None:
+                pending.append({**identity, "status": "missing include_watch"})
+                return False
+            return self.watch and active
+        if standard_class == "WHEN":
+            if self.deployable is None:
+                pending.append({**identity, "status": "missing deployable_and_sellable"})
+                return False
+            return self.deployable and active
+        if entry.get("default_applicable", False):
+            return active
+        return domain in self.domains
+
+
+def _flag(value: object, name: str) -> bool | None:
+    """Reject numeric and string substitutes for a profile flag."""
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
+_DIRECT_FACTS: Final = frozenset(
+    {
+        "repository_name",
+        "repository_kind",
+        "repository_domain",
+        "scope_domains",
+        "deployable_and_sellable",
+        "include_watch",
+    }
+)
+
+
+def _one_fact_source[**P, R](scan: Callable[P, R]) -> Callable[P, R]:
+    """Identify explicit keyword arguments before Python fills in defaults."""
+
+    @wraps(scan)
+    def checked(*args: P.args, **kwargs: P.kwargs) -> R:
+        if kwargs.get("repository_profile") is not None and not _DIRECT_FACTS.isdisjoint(kwargs):
+            raise ValueError("a parsed repository profile cannot override direct facts")
+        return scan(*args, **kwargs)
+
+    return checked
+
+
+def _label(value: object, field: str) -> str:
+    """Keep printable repository labels exactly as supplied."""
+    if not isinstance(value, str) or not value or value != value.strip() or not value.isprintable():
+        raise ValueError(f"repository {field} must be printable and have no outer spaces")
+    return value
+
+
+def _scan_scope(
+    registry: dict[str, object],
+    profile: RepositoryProfile | None,
+    name: str | None,
+    kind: str | None,
+    domain: str | None,
+    domains: AbstractSet[str],
+    deployable: bool,
+    watch: bool,
+) -> _Scope:
+    """Take all facts from one source and freeze its scope before the scan."""
+    if profile is None:
+        if name is not None:
+            name = _label(name, "name")
+        selection: frozenset[str] | None = validate_scope_domains(registry, domains)
+        when = _flag(deployable, "deployable_and_sellable")
+        horizon = _flag(watch, "include_watch")
+    else:
+        if not isinstance(profile, RepositoryProfile):
+            raise ValueError("repository_profile requires a parsed profile")
+        name = _label(profile.repository, "name")
+        kind, domain = profile.kind, profile.domain
+        declared = profile.scope_domains
+        selection = None if declared is None else validate_scope_domains(registry, declared)
+        when = _flag(profile.deployable_and_sellable, "deployable_and_sellable")
+        horizon = _flag(profile.include_watch, "include_watch")
+    facts = _profile_facts(registry, kind, domain, when)
+    return _Scope(name, selection, when, horizon, facts)
 
 
 def _detect_local_signal(std_id: str, rel_set: frozenset[str], config_blob: str) -> bool:
@@ -522,10 +644,49 @@ def _candidate(
     return row_obj
 
 
+def _profile_facts(
+    registry: dict[str, object], kind: str | None, domain: str | None, deployable: bool | None
+) -> dict[str, object]:
+    """Keep the declared repository facts independent of the selected audit domains."""
+    facts: dict[str, object] = {}
+    if deployable is not None:
+        facts["deployable_and_sellable"] = deployable
+    if kind is not None:
+        if not isinstance(kind, str) or kind not in repository_kinds(registry):
+            raise ValueError("unknown repository kind")
+        facts["kind"] = kind
+    if domain is not None:
+        facts["domain"] = _label(domain, "domain")
+    return facts
+
+
+def _matches_condition(
+    entry: dict[str, object],
+    facts: dict[str, object],
+    identity: dict[str, str],
+    pending: list[dict[str, str]],
+) -> bool:
+    """Hold incomplete profiles even when a sibling expression would short-circuit."""
+    condition = entry.get("condition")
+    if condition is None:
+        return True
+    expression = ConditionExpression.from_dict(condition)
+    known = {"repo"} | {f"repo.{name}" for name in facts}
+    missing = sorted(expression.references - known)
+    if missing:
+        pending.append({**identity, "status": "missing " + ", ".join(missing)})
+        return False
+    return expression.evaluate({"repo": facts})
+
+
+@_one_fact_source
 def scan_repository_evidence(
     repo_root: Path | None = None,
     *,
+    repository_profile: RepositoryProfile | None = None,
     repository_name: str | None = None,
+    repository_kind: str | None = None,
+    repository_domain: str | None = None,
     scope_domains: AbstractSet[str] = frozenset({"general"}),
     deployable_and_sellable: bool = False,
     include_watch: bool = False,
@@ -540,7 +701,7 @@ def scan_repository_evidence(
     signed_off_standards: AbstractSet[str] = frozenset(),
     declared_processors: AbstractSet[str] = frozenset(),
 ) -> dict[str, object]:
-    """Scan ``repo_root`` or immutable Git objects across all 59 standards (R41–R43, E1–E3)."""
+    """Scan the standards in scope. Keep missing profile facts pending even after sign-off."""
     evidence_map = verified_test_evidence or {}
     tool_map = tool_verifications or {}
     row_map = checker_row_statuses or {}
@@ -550,6 +711,17 @@ def scan_repository_evidence(
         checker_evidence_sha256 is None or _HEX64_RE.fullmatch(checker_evidence_sha256) is None
     ):
         raise ValueError("R41: checker_row_statuses requires a 64-hex checker_evidence_sha256")
+    registry = load_standards_registry()
+    scope = _scan_scope(
+        registry,
+        repository_profile,
+        repository_name,
+        repository_kind,
+        repository_domain,
+        scope_domains,
+        deployable_and_sellable,
+        include_watch,
+    )
     allowed_processors = {p.strip().lower() for p in declared_processors if p.strip()}
 
     sources = _Sources(
@@ -562,28 +734,20 @@ def scan_repository_evidence(
     )
     local = _local_evidence(repo_root, allowed_processors)
     config_blob = "\n".join(local.config_parts)
-    registry = load_standards_registry()
     raw_standards = cast(list[dict[str, object]], registry["standards"])
-    applicable = [
-        entry
-        for entry in sorted(raw_standards, key=lambda item: str(item["standard_id"]))
-        if _is_standard_applicable(
-            entry,
-            scope_domains=scope_domains,
-            deployable_and_sellable=deployable_and_sellable,
-            include_watch=include_watch,
-        )
-    ]
-
     candidates: list[dict[str, object]] = []
     pending_signoff: list[dict[str, str]] = []
-    for entry in applicable:
+    for entry in sorted(raw_standards, key=lambda item: str(item["standard_id"])):
         std_id = str(entry["standard_id"])
         identity = {
             "standard_id": std_id,
             "title": str(entry["title"]),
             "edition_or_version": str(entry["edition_or_version"]),
         }
+        if not scope.matches(entry, identity, pending_signoff):
+            continue
+        if not _matches_condition(entry, scope.facts, identity, pending_signoff):
+            continue
         local_signal = _detect_local_signal(std_id, local.paths, config_blob)
         mapped_rows = STANDARD_CHECKER_ROWS.get(std_id, ())
         passed_rows = [code for code in mapped_rows if row_map.get(code) == "y"]
@@ -607,17 +771,22 @@ def scan_repository_evidence(
         candidates.append(_candidate(entry, identity, assessment, local_signal, passed_rows))
 
     repo_label = (
-        repository_name
-        if repository_name is not None
+        scope.repository
+        if scope.repository is not None
         else (repo_root.name if repo_root is not None else "unknown")
     )
     return {
         "mode": "candidate_emitter_only",
         "repository": repo_label,
+        **{
+            f"repository_{key}": scope.facts[key]
+            for key in ("kind", "domain")
+            if key in scope.facts
+        },
         "catalog_size": len(raw_standards),
         "applicable_count": len(candidates),
         "pending_signoff_count": len(pending_signoff),
-        "scope_domains": sorted(set(scope_domains) | {"general"}),
+        "scope_domains": None if scope.domains is None else sorted(scope.domains | {"general"}),
         "provenance_root_sha256": checker_evidence_sha256,
         "candidates": candidates,
         "pending_applicability_signoff": pending_signoff,

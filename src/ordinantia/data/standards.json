@@ -1747,6 +1747,10 @@
     }
   ],
   "registry": "standards",
+  "repository_kinds": {
+    "tool": "The repository supplies software for building, checking or maintaining other projects and does not itself deliver a website.",
+    "website": "The repository delivers a website for publication, directly or through a deployment service."
+  },
   "schema_version": "1.0",
   "standards": [
     {

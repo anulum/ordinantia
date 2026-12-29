@@ -688,6 +688,73 @@ To add a practice, add its entry to the list and its sentences in five
 languages to `src/ordinantia/practices.py`. A test fails if one of the two
 is missing. RIGOR pins the SHA-256 of this file, so its pin moves with it.
 
+### Decide which standards apply to a repository
+
+The `repository_kinds` object in `standards.json` lists every accepted name
+and its meaning. A repository that delivers a website, even if it also
+provides build tools, has kind `website`. A repository that provides tools
+to build or check other projects and only has a local handbook has kind
+`tool`. Check what the repository delivers before choosing a kind.
+
+For either project, keep `web-publishing` in the scope of the audit.
+Pass the kind explicitly to the candidate scanner.
+
+```python
+from ordinantia.scanner import scan_repository_evidence
+
+scan = scan_repository_evidence(
+    scope_domains={"general", "web-publishing"},
+    repository_kind="tool",
+)
+```
+
+The website rule applies to the site. It does not apply to the tool.
+Omit the kind when it is unknown. The rule then stays in
+`pending_applicability_signoff` even if someone approves every standard.
+An unlisted kind raises `ValueError`. The same distinction between scope
+and fact applies when a condition refers to `repo.domain`. Supply that
+fact with `repository_domain`. The scanner emits candidates only.
+
+Validate a profile's list before converting it to a set. The function
+`validate_scope_domains(registry, names)` returns a frozen set and
+refuses repeated or unknown names. It reads the names from all standards
+and practices. For example, `web-publisher` fails validation and the
+error lists `web-publishing` among the valid names. An absent list gives
+no scope evidence. Keep such a profile pending. A direct call to the
+scanner without a scope requests the default audit of `general`.
+
+A repository domain can describe a field with no rule of its own.
+Use printable names with no surrounding spaces for both fields.
+
+When RIGOR has already parsed the repository profile, pass that object
+directly. Keep the list and both flags as supplied by its reader.
+
+```python
+from ordinantia.scanner import scan_repository_evidence
+
+scan = scan_repository_evidence(repository_profile=profile)
+```
+
+The scan reads the repository name, audit scopes, kind, domain and the
+two flags from the same profile. Omit all six direct arguments when
+passing a profile. Even an explicit `False`, `None` or default scope
+would give the scanner two sources for the same decision. A repository
+name must be printable and have no surrounding spaces, just like its
+domain. Evidence and approval settings still apply. A missing
+`include_watch` holds WATCH rules for review. A missing
+`deployable_and_sellable` holds WHEN rules. An explicit false excludes
+the corresponding class. An omitted scope holds all standards. An
+explicit empty list still selects the default general rules. Group
+approval cannot supply missing facts.
+
+To add a kind, declare its name and definition in the registry. Names
+start with a lowercase ASCII letter and contain lowercase letters and
+digits, with single hyphens between parts. A condition may test whether
+`repo.kind` exists or compare it to a declared name with a positive
+equality. The reader checks all branches. RIGOR pins the complete registry
+digest, so check both readers before changing that pin, even if all five
+packs have the same controls.
+
 ### Bind a regeneration receipt to a RIGOR inventory
 
 Supply a verified `owner/repository` in `Snapshot.repository`. For the
