@@ -714,6 +714,17 @@ def test_rendered_pair(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="independent renderer"):
         verify_rendered_pair(public, private, current=_fixed(decision), render=missing)
 
+    _check_changes_during_render(public, private, decision, render)
+
+
+def _check_changes_during_render(
+    public: Candidate,
+    private: Candidate,
+    decision: PairDecision,
+    render: Callable[[ReleaseDecision], dict[str, bytes]],
+) -> None:
+    """Refuse changes to either set of files or the trust state during the second render."""
+    consumer = decision.consumer
     for target in (public, private):
         changed = dict(target.surfaces)
         provider = replace(public, surfaces=changed) if target is public else public
@@ -925,7 +936,19 @@ def test_plan_attestation(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValueError, match="^ADMISSION_ATTESTATION_REFUSED$"):
             check(rejected)
+    # Keep the change set and its digest fixed. Each new signature covers only
+    # one disagreement between the issuer's statement and the reviewed plan.
     claims: tuple[Record, ...] = (
+        dict(schema_version="plan_admission_predicate.v2"),
+        dict(base_definitions={"AGENTIC-1": "c" * 64}),
+        dict(base_definitions={}),
+        dict(changeset_id="cs-019a2f00-1111-7222-8333-444455556667"),
+        dict(changeset_jcs_sha256="c" * 64),
+        dict(namespaces=["AGENTIC"]),
+        dict(effective_profile_lock_sha256="b" * 64),
+        dict(standard_pack_sha256s={"pack": "c" * 64}),
+        dict(rigor_foundry_version="0.1.1+test"),
+        dict(findings_jcs_sha256=jcs_sha256([{"blocking": False}])),
         dict(verdict="REFUSE"),
         dict(attester_key_id=pilot.seat.stem),
         dict(issued_at_utc=pilot.at(1)),

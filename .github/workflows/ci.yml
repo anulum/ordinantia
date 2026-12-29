@@ -153,14 +153,14 @@ jobs:
           pydoclint --style=numpy src
           mypy --strict src tools tests benchmarks
           reuse lint
-          # Verify signed JSON against the consumer's own locked runtime.
-          ref=70bdb8e8ae0cf0202c8fa459c887ad7047de0f65
+          # Check standard packs and plan admissions with the pinned RIGOR runtime.
+          ref=4dbc326ee0cbbbb6153b0641a7b5202ffc65b2ce
           repo="$RUNNER_TEMP/rigor-ref"
           git init --quiet "$repo"
           git -C "$repo" fetch --quiet --no-tags --depth=1 https://github.com/anulum/rigor-foundry.git "$ref"
           test "$(git -C "$repo" rev-parse FETCH_HEAD)" = "$ref"
           git -C "$repo" restore --source="$ref" --worktree -- src requirements/runtime.txt
-          # 3.13 is the newest Python that this consumer revision declares.
+          # Keep the RIGOR runtime on its own supported interpreter.
           uv venv --python 3.13 "$RUNNER_TEMP/rigor-runtime"
           export RIGOR_PYTHON="$RUNNER_TEMP/rigor-runtime/bin/python"
           export RIGOR_FOUNDRY_SRC="$repo/src"

@@ -32,7 +32,7 @@ For a standalone checkout, set `RIGOR_FOUNDRY_SRC` to the consumer's
 `src` directory and `RIGOR_PYTHON` to a Python 3.13 interpreter provisioned
 with its hashed `requirements/runtime.txt`. Use the exact RIGOR revision in
 the correctness workflow. Run `python -m pytest -q tests/test_service_store.py
-tests/test_standard_packs.py` in the Ordinantia development environment.
+tests/test_standard_packs.py tests/test_rigor_admission.py` in the Ordinantia development environment.
 
 ## Support Window Policy (SPEC 0)
 
@@ -96,28 +96,49 @@ covers the model and makes no claim about storage hardware or a live hub.
 
 ## Standard pack interoperability
 
-The test extra installs the producer's test dependencies. The consumer reads
-only serialised packs and public trust stores. Its dependency versions are
-independent of the producer's. CI pins the RigorFoundry revision in
-`.github/workflows/ci.yml` and uses its Python 3.13 runtime lock.
+The standard pack tests send serialised packs and public trust stores to
+RIGOR. The plan admission test sends a proposed task change, its earlier
+definition digest and the findings. The two projects use independent
+dependencies. CI pins the RIGOR commit in `.github/workflows/ci.yml` and
+runs it on Python 3.13 with the hashes in `requirements/runtime.txt`.
+Two commits with the same package version can support different operations.
 
-For a local run with a RigorFoundry checkout, start in the Ordinantia root
-with its development environment active. The following POSIX example uses
-a sibling checkout. Set `repo` to the pinned checkout for CI parity.
+Start in the Ordinantia root with its development environment active.
+The following POSIX example reads the exact commit from a sibling
+checkout. It leaves that checkout untouched. Choose a fresh directory
+if an earlier test already used the paths below.
 
 ```sh
-repo="$(cd ../RIGOR-FOUNDRY && pwd)"
+set -eu
+ref=$(sed -n 's/^ *ref=\([0-9a-f]\{40\}\)$/\1/p' .github/workflows/ci.yml)
+test "${#ref}" -eq 40
+repo="$PWD/.tool-cache/rigor-source"
+mkdir -p .tool-cache
+mkdir "$repo"
+test ! -e .tool-cache/rigor-runtime
+git -C ../RIGOR-FOUNDRY archive --output="$repo/input.tar" "$ref" src requirements/runtime.txt
+tar -xf "$repo/input.tar" -C "$repo"
 uv venv --python 3.13 .tool-cache/rigor-runtime
 export RIGOR_PYTHON="$PWD/.tool-cache/rigor-runtime/bin/python"
 export RIGOR_FOUNDRY_SRC="$repo/src"
 uv pip install --python "$RIGOR_PYTHON" --only-binary :all: --require-hashes -r "$repo/requirements/runtime.txt"
-python -m pytest tests/test_standard_packs.py
+python -m pytest tests/test_standard_packs.py tests/test_rigor_admission.py
 ```
 
 Without these variables the test uses the current interpreter and the
 sibling checkout. An explicit path takes precedence. Each run verifies both
 signers and rejects changed controls, crossed stores, a different signature
 domain and a second key with the same identifier.
+
+## Plan admission across projects
+
+The emitter uses an in-memory test key. Only its public key bundle and
+the signed result return to Ordinantia. The verifier checks the previous
+definition, the exact findings and the scope of the delegation. Changed
+findings, a blocking finding or a missing or different prior definition
+must prevent acceptance. RIGOR also refuses a change that omits the
+namespace of the task owner. The test never grants approval, assigns
+work or writes to a shared history.
 
 ## Wheel reproducibility
 
