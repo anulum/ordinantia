@@ -69,14 +69,27 @@ reading is 1.2 percent, the node reports `1.2`.
 | `scratch_pools[].free_ratio` | Fraction of the pool free, from 0 to 1 |
 | `psi_memory_some_avg10` | Percent from 0 to 100, averaged over 10 seconds |
 | `scratch_pools[].uwg_store_bytes` | Size of the work graph store in bytes |
-| `retry_delays_ms` on the host | Positive milliseconds per retry |
+| `retry_delays_ms` on the host | Positive whole milliseconds per retry |
+| `peak_bytes_per_second` on the host | Peak write rate in whole bytes per second, above zero |
+| `autonomy_seconds` on the host | Duration in whole seconds, above zero |
+| `critical_bytes` on the host | Minimum free space in bytes, zero or more |
 
 The pressure reading uses the [Linux PSI memory metric](https://docs.kernel.org/accounting/psi.html)
 for time when at least one task is waiting for memory. The fields in
-`node_heartbeat.v1` describe resources. The host configures retry delays
-separately. Estimates and readings must be finite. In Python, pass them
-as an `int` or `float` within the finite range of a `float`. The byte count
-is a nonnegative integer and keeps its full precision.
+`node_heartbeat.v1` describe resources. The host supplies storage limits
+and retry delays separately. Estimates, ratios and percentages must be
+finite. In Python, pass an `int` or `float` within the finite range of a
+`float`. Byte counts, rates and durations use integers. Each retry delay
+must convert to a finite number of seconds. An empty tuple disables retries.
+
+The host reserves the larger of twice the combined journal and index
+size and the peak write rate times the duration. For example, 1,024 bytes
+per second for 60 seconds needs 61,440 bytes. If the journal and index
+total 500 bytes, the reserve is 61,440 bytes. At or below the reserve
+or `critical_bytes`, the host reports critical pressure. Otherwise it
+warns when free space is at most twice the reserve. In this example,
+with a floor of 10 bytes, 61,441 through 122,880 free bytes trigger
+a warning. At 122,881 bytes the pressure returns to normal.
 
 ## Check schemas before an import
 

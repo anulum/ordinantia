@@ -80,6 +80,22 @@ class OperatorConnection:
             )
 
 
+def _retry_seconds(milliseconds: tuple[int, ...]) -> list[float]:
+    """Convert the complete schedule before the first connection attempt."""
+    reason = "expected finite positive millisecond delays"
+    if not isinstance(milliseconds, tuple):
+        raise ValueError(reason)
+    seconds: list[float] = []
+    for delay in milliseconds:
+        if type(delay) is not int or delay <= 0:
+            raise ValueError(reason)
+        try:
+            seconds.append(delay / 1000)
+        except OverflowError as exc:
+            raise ValueError(reason) from exc
+    return seconds
+
+
 async def supervise_core(
     hub: str,
     namespace: str,
@@ -93,12 +109,8 @@ async def supervise_core(
     call. A registration never replenishes the retry budget. Cancel the task
     to stop it. Never infer a retry from an arbitrary connection exception.
     """
-    if not isinstance(retry_delays_ms, tuple) or any(
-        type(ms) is not int or ms <= 0 for ms in retry_delays_ms
-    ):
-        raise ValueError("expected finite positive millisecond delays")
+    delays = iter(_retry_seconds(retry_delays_ms))
     seen: set[str] = set()
-    delays = iter(retry_delays_ms)
     while True:
         try:
             connection = await connect()
@@ -109,4 +121,4 @@ async def supervise_core(
         delay = next(delays, None)
         if delay is None:
             raise ReconnectExhausted("Core reconnect budget exhausted")
-        await asyncio.sleep(delay / 1000)
+        await asyncio.sleep(delay)

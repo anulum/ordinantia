@@ -30,6 +30,21 @@ type Pressure = Literal["normal", "warning", "critical"]
 type Handler = Callable[[sqlite3.Connection, Request], Outcome]
 
 
+def _require_bytes(value: int) -> None:
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid storage measurement")
+
+
+def validate_storage_limits(
+    peak_bytes_per_second: int, autonomy_seconds: int, *, critical_bytes: int = 0
+) -> None:
+    """Require an integral rate and duration above zero and a nonnegative byte floor."""
+    for value in (peak_bytes_per_second, autonomy_seconds):
+        if type(value) is not int or value <= 0:
+            raise ValueError("invalid burst reserve")
+    _require_bytes(critical_bytes)
+
+
 @dataclass(frozen=True)
 class Capacity:
     """One observation of a shared volume with a host-defined critical floor."""
@@ -41,8 +56,7 @@ class Capacity:
 
     def __post_init__(self) -> None:
         for n in (self.journal_bytes, self.index_bytes, self.free_bytes, self.critical_bytes):
-            if type(n) is not int or n < 0:
-                raise ValueError("invalid storage measurement")
+            _require_bytes(n)
 
 
 def _wal_size(path: Path) -> int:
@@ -84,9 +98,7 @@ class StoragePolicy:
     warn: Callable[[str, Capacity], None]
 
     def __post_init__(self) -> None:
-        for value in (self.peak_bytes_per_second, self.autonomy_seconds):
-            if type(value) is not int or value <= 0:
-                raise ValueError("invalid burst reserve")
+        validate_storage_limits(self.peak_bytes_per_second, self.autonomy_seconds)
 
     def level(self, usage: Capacity) -> Pressure:
         """Classify idle and write-time observations using identical thresholds."""

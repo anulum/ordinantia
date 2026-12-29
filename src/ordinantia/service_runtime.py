@@ -19,7 +19,7 @@ from .listing import ReaderSession
 from .service import ExecutionService
 from .service_host import OperatorConnection, supervise_core
 from .service_store import ServiceVolume, capture_restart
-from .storage import PressureQueue, StorageMonitor
+from .storage import PressureQueue, StorageMonitor, validate_storage_limits
 from .witness_recovery import RestartEvidence
 from .witness_resolution import Hold
 
@@ -40,6 +40,11 @@ class WorkHost:
     observe: Callable[[asyncio.Event], None]
 
     settlement: Callable[[], RestartEvidence] | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        validate_storage_limits(
+            self.peak_bytes_per_second, self.autonomy_seconds, critical_bytes=self.critical_bytes
+        )
 
     def _evidence(self) -> RestartEvidence | None:
         """Ask the configured provider; only a host that names none starts without a check."""
