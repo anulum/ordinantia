@@ -723,21 +723,58 @@ def _check_dates_and_children(
                 )
 
 
+def _delivery_text(value: object) -> bool:
+    """Require a usable reference or label."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _conformance_record(value: object) -> bool:
+    """Check the four fields of a completion receipt's conformance record."""
+    if not isinstance(value, dict) or value.keys() != {
+        "tool",
+        "version",
+        "report_sha256",
+        "executable_sha256",
+    }:
+        return False
+    if not _delivery_text(value["tool"]) or not _delivery_text(value["version"]):
+        return False
+    for key in ("report_sha256", "executable_sha256"):
+        digest = value[key]
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            return False
+    return True
+
+
+def _delivery_evidence(value: object) -> bool:
+    """Accept an evidence reference or a nonempty list of receipt records."""
+    if isinstance(value, list):
+        return bool(value) and all(_conformance_record(row) for row in value)
+    return _delivery_text(value)
+
+
 def _check_deliverable(
     item_id: str, item: dict[str, object], state: str, out: list[ValidationFinding]
 ) -> None:
     """Check the external handoff and partner requirements of VAL-24 through VAL-28."""
-    if not item.get("conformance_evidence"):
+    if not _delivery_evidence(item.get("conformance_evidence")):
         out.append(ValidationFinding("VAL-24", item_id, "deliverable missing conformance_evidence"))
-    if not item.get("partner_profile"):
+    if not _delivery_text(item.get("partner_profile")):
         out.append(ValidationFinding("VAL-25", item_id, "deliverable missing partner_profile"))
-    if state == "done" and item.get("receiver_acceptance") not in {"accepted", "acknowledged"}:
+    if state == "done" and item.get("receiver_acceptance") not in ("accepted", "acknowledged"):
         out.append(ValidationFinding("VAL-26", item_id, "deliverable missing receiver acceptance"))
-    if not item.get("data_classification") or not item.get("export_control_cleared"):
+    classifications = ("public", "ecosystem_internal", "commercial_restricted", "partner_nda")
+    if (
+        item.get("data_classification") not in classifications
+        or item.get("export_control_cleared") is not True
+    ):
         out.append(
             ValidationFinding("VAL-27", item_id, "deliverable missing classification/export gate")
         )
-    if item.get("has_defect_change") and not item.get("change_notice_sent"):
+    changed = item.get("has_defect_change", False)
+    if not isinstance(changed, bool):
+        out.append(ValidationFinding("VAL-28", item_id, "has_defect_change must be boolean"))
+    elif changed and item.get("change_notice_sent") is not True:
         out.append(ValidationFinding("VAL-28", item_id, "deliverable defect lacks change notice"))
 
 
