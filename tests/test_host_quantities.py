@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import get_clock_info, monotonic
-from typing import Any, Never
+from typing import Never, cast
 
 import pytest
 
@@ -32,6 +32,7 @@ from ordinantia.service_runtime import WorkHost
 from ordinantia.service_store import ServiceVolume
 from ordinantia.storage import Capacity, PressureQueue, StoragePolicy
 from tests.hang_guard import HANG_GUARD_SECONDS
+from tests.invalid_arguments import invalid_arguments
 from tests.test_service_store import volume_root
 
 
@@ -49,7 +50,7 @@ from tests.test_service_store import volume_root
         ((1, 2), 3),
     ],
 )
-def test_connect_budget(delays: Any, limit: int) -> None:
+def test_connect_budget(pytestconfig: pytest.Config, delays: object, limit: int) -> None:
     """Distinguish no attempts from a first connection with no retries."""
     attempts = 0
 
@@ -58,12 +59,17 @@ def test_connect_budget(delays: Any, limit: int) -> None:
         attempts += 1
         raise TransportLost("no link")
 
+    schedule = cast(tuple[int, ...], delays)
     if limit:
         with pytest.raises(ReconnectExhausted):
-            asyncio.run(supervise_core("loop", "ABC", connect, retry_delays_ms=delays))
+            asyncio.run(supervise_core("loop", "ABC", connect, retry_delays_ms=schedule))
     else:
-        with pytest.raises(ValueError, match="finite positive millisecond delays"):
-            asyncio.run(supervise_core("loop", "ABC", connect, retry_delays_ms=delays))
+        expected = ("retry_delays_ms", "milliseconds") if isinstance(delays, list) else ()
+        with (
+            invalid_arguments(pytestconfig, "service_host", *expected),
+            pytest.raises(ValueError, match=r"^expected finite positive millisecond delays$"),
+        ):
+            asyncio.run(supervise_core("loop", "ABC", connect, retry_delays_ms=schedule))
     assert attempts == limit
 
 

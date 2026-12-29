@@ -26,6 +26,7 @@ from ordinantia.standard_packs import (
     load_standards_registry,
     validate_scope_domains,
 )
+from tests.invalid_arguments import invalid_arguments
 
 _WEB = "wcag-2.2-aa-pdfua-warc"
 _SCOPE = frozenset({"general", "web-publishing"})
@@ -109,16 +110,26 @@ def test_domain_must_be_declared_independently_of_scope() -> None:
 
 
 @pytest.mark.parametrize("bad", ["", "tools", "to", "Tool", "tool ", False, []])
-def test_reject_unregistered_kind_even_outside_web_scope(bad: object) -> None:
+def test_reject_unregistered_kind_even_outside_web_scope(
+    pytestconfig: pytest.Config, bad: object
+) -> None:
     """Use exact names and distinguish omission from a supplied invalid value."""
-    with pytest.raises(ValueError, match="repository kind"):
+    expected = () if isinstance(bad, str) else ("repository_kind", "kind", "kind")
+    with (
+        invalid_arguments(pytestconfig, "scanner", *expected),
+        pytest.raises(ValueError, match="repository kind"),
+    ):
         scan_repository_evidence(repository_kind=cast(str, bad))
 
 
 @pytest.mark.parametrize("bad", ["", 42, " ", " other", "other ", "a\tb", "a\x00b", "a\u200bb"])
-def test_reject_invalid_domain(bad: object) -> None:
+def test_reject_invalid_domain(pytestconfig: pytest.Config, bad: object) -> None:
     """Never let a malformed fact make a conditional rule disappear."""
-    with pytest.raises(ValueError, match="repository domain"):
+    expected = () if isinstance(bad, str) else ("repository_domain", "domain", "domain")
+    with (
+        invalid_arguments(pytestconfig, "scanner", *expected),
+        pytest.raises(ValueError, match="repository domain"),
+    ):
         scan_repository_evidence(repository_domain=cast(str, bad))
 
 
@@ -216,9 +227,14 @@ def test_check_nested_kind_references_at_each_public_boundary(tmp_path: Path, se
         None,
     ],
 )
-def test_refuse_unrecognised_scope_before_selection(bad: object) -> None:
+def test_refuse_unrecognised_scope_before_selection(
+    pytestconfig: pytest.Config, bad: object
+) -> None:
     """A misspelling or duplicate must never silently exclude a website."""
-    with pytest.raises(ValueError, match="scope_domains") as error:
+    with (
+        invalid_arguments(pytestconfig, "scanner", "scope_domains", "domains"),
+        pytest.raises(ValueError, match="scope_domains") as error,
+    ):
         scan_repository_evidence(
             scope_domains=cast(frozenset[str], bad),
             repository_kind="website",
@@ -343,23 +359,32 @@ def test_omitted_scope_preserves_every_decision() -> None:
 
 
 @pytest.mark.parametrize("value", ["false", 0, 1, [], {}])
-def test_flags_need_real_booleans(value: object) -> None:
+def test_flags_need_real_booleans(pytestconfig: pytest.Config, value: object) -> None:
     """A supplied flag must retain its type in either calling convention."""
     bad = cast(bool, value)
     with pytest.raises(ValueError, match="include_watch"):
         scan_repository_evidence(repository_profile=_Profile(include_watch=bad))
     with pytest.raises(ValueError, match="deployable_and_sellable"):
         scan_repository_evidence(repository_profile=_Profile(deployable_and_sellable=bad))
-    with pytest.raises(ValueError, match="include_watch"):
+    with (
+        invalid_arguments(pytestconfig, "scanner", "include_watch", "watch"),
+        pytest.raises(ValueError, match="include_watch"),
+    ):
         scan_repository_evidence(include_watch=bad)
-    with pytest.raises(ValueError, match="deployable_and_sellable"):
+    with (
+        invalid_arguments(pytestconfig, "scanner", "deployable_and_sellable", "deployable"),
+        pytest.raises(ValueError, match="deployable_and_sellable"),
+    ):
         scan_repository_evidence(deployable_and_sellable=bad)
 
 
-def test_profile_cannot_silently_override_direct_facts() -> None:
+def test_profile_cannot_silently_override_direct_facts(pytestconfig: pytest.Config) -> None:
     """Keep the source of application facts unambiguous."""
     profile = _Profile()
-    with pytest.raises(ValueError, match="parsed profile"):
+    with (
+        invalid_arguments(pytestconfig, "scanner", "repository_profile", "profile"),
+        pytest.raises(ValueError, match="parsed profile"),
+    ):
         scan_repository_evidence(repository_profile=cast(RepositoryProfile, {}))
     with pytest.raises(ValueError, match="direct"):
         scan_repository_evidence(repository_profile=profile, repository_name="other")
