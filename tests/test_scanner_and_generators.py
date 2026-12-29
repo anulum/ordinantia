@@ -1184,9 +1184,47 @@ def test_d09_r4_publication_completeness_gate_and_approved_statement(tmp_path: P
     )
 
 
-def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _assert_p12_public_guards(profile: dict[str, object], readme: str, locale: str) -> None:
+    """Check the aggregate and the locale-specific badge splice through public entry points."""
+    first, *rest = cast(list[dict[str, object]], profile["standards"])
+
+    def aggregate(label: str) -> dict[str, object]:
+        # A custom scope is rendered verbatim as a domain heading.
+        row = {**first, "scope_domain": label}
+        source = {**profile, "standards": [row, *rest]}
+        assert not check_publication_completeness(source)
+        return generate_p12_profile_aggregate(
+            [source], total_public_repositories=117, locale=locale
+        )
+
+    def with_badge(label: str) -> str:
+        badge = f"![{label}](https://example.org/badge.svg)"
+        marker = "<!-- standards:start -->"
+        previous = readme.replace(marker, f"{marker}\n{badge}", 1)
+        return render_p12_profile_readme_section(
+            previous, [profile], total_public_repositories=117, locale=locale
+        )
+
+    clean = aggregate("published")
+    assert clean["locale"] == locale
+    assert clean["publishable"] is True
+    assert "**published:**" in str(clean["markdown"])
+    assert with_badge("published").count("![published](https://example.org/badge.svg)") == 1
+
+    # An invalid aggregate stops at its first locale. An otherwise valid
+    # aggregate reaches the second check with the badge in the requested locale.
+    for label, reason in (
+        ("planned", "'planned' status must never appear in P12 public output"),
+        ("ALPHA-9", "forbidden internal ID or vendor token in P12 output"),
+    ):
+        expected = re.escape(f"VAL-30/P12: {reason}")
+        with pytest.raises(ValueError, match=rf"^{expected}$"):
+            aggregate(label)
+        with pytest.raises(ValueError, match=rf"^{expected}$"):
+            with_badge(label)
+
+
+def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(tmp_path: Path) -> None:
     """Verify the profile aggregate: N-of-M scope, Conforms filter, 5 locales, VAL-30, CLI."""
     import ordinantia.generators as gen_mod
 
@@ -1559,26 +1597,6 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
             total_public_repositories=10,
         )
 
-    # P3: Pin validate_p12_public_output call inside generate_p12_profile_aggregate via monkeypatch
-    def _bad_planned_renderer(
-        _core: object, sha: str, _loc: str, *, preserved_badges: object = ()
-    ) -> str:
-        return f"<!-- uwg-generated: ecosystem_aggregate=sha256:{sha} -->\n(planned: SLSA v1.0)\n"
-
-    def _bad_internal_id_renderer(
-        _core: object, sha: str, _loc: str, *, preserved_badges: object = ()
-    ) -> str:
-        return f"<!-- uwg-generated: ecosystem_aggregate=sha256:{sha} -->\nLeaked ALPHA-9 id\n"
-
-    with monkeypatch.context() as mp:
-        mp.setattr(gen_mod, "_render_p12_markdown_for_locale", _bad_planned_renderer)
-        with pytest.raises(ValueError, match="'planned' status must never appear"):
-            generate_p12_profile_aggregate([alpha], total_public_repositories=117)
-    with monkeypatch.context() as mp:
-        mp.setattr(gen_mod, "_render_p12_markdown_for_locale", _bad_internal_id_renderer)
-        with pytest.raises(ValueError, match="forbidden internal ID or vendor token"):
-            generate_p12_profile_aggregate([alpha], total_public_repositories=117)
-
     # Direct VAL-30 validate_p12_public_output failure branches
     with pytest.raises(ValueError, match="mismatched ecosystem_aggregate"):
         validate_p12_public_output("# No header", agg_core, expected_aggregate_sha256=agg_sha)
@@ -1669,6 +1687,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         "zh": "## 文本与数据挖掘权利保留",
         "ja": "## テキスト・データマイニングに関する権利留保",
     }
+    assert set(tdm_by_locale) == set(SUPPORTED_P12_LOCALES)
     for loc, tdm_heading in tdm_by_locale.items():
         fresh_profile_readme = (
             f"# Profile ({loc})\n\n"
@@ -1690,6 +1709,7 @@ def test_p12_profile_aggregate_computed_scope_locales_val30_and_cli(
         assert spliced.count("<!-- standards:end -->") == 1
         assert spliced.index("<!-- standards:end -->") < spliced.index("<!-- logo-block:start -->")
         assert spliced.index("<!-- logo-block:end -->") < spliced.index(tdm_heading)
+        _assert_p12_public_guards(alpha, spliced, loc)
 
     # Re-render preserves existing badges inside <!-- standards:start -->...<!-- standards:end -->
     with_badge = (

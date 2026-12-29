@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast, get_type_hints
 
@@ -24,6 +25,7 @@ import pytest
 
 from ordinantia import __version__
 from ordinantia.cli import add_synapse_parsers, main
+from ordinantia.jcs import jcs_sha256
 from tests.hang_guard import HANG_GUARD_SECONDS
 
 
@@ -99,31 +101,74 @@ def test_cli_import_stays_lightweight_with_zero_heavy_modules() -> None:
     assert info["added"] < 35
 
 
-def test_registry_cli_sources_and_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Validate installed examples or an explicit external registry without fallback."""
+def _run_registry_command(
+    *args: str,
+    registry: Path | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Select the source tree explicitly and confine the registry choice to this child."""
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    env.pop("ORDINANTIA_REGISTRY_DIR", None)
+    if registry is not None:
+        env["ORDINANTIA_REGISTRY_DIR"] = str(registry)
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "ordinantia.cli", "validate-registries", "--json", *args],
+        cwd=root,
+        env=env,
+        check=False,
+        capture_output=True,
+        timeout=HANG_GUARD_SECONDS,
+    )
+
+
+def _registry_output(*args: str, registry: Path | None = None, issue: str = "") -> bytes:
+    """Require a single JSON decision on stdout and no diagnostic on stderr."""
+    proc = _run_registry_command(*args, registry=registry)
+    assert proc.returncode == (2 if issue else 0)
+    assert proc.stderr == b""
+    assert json.loads(proc.stdout) == {
+        "command": "validate-registries",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "status": "refused" if issue else "ok",
+        "issues": [issue] if issue else [],
+    }
+    return proc.stdout
+
+
+def test_registry_cli_sources_and_refusals(tmp_path: Path) -> None:
+    """An explicit source wins in both directions. A broken input never selects examples."""
     from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
 
-    command = ["validate-registries", "--json"]
-    monkeypatch.delenv("ORDINANTIA_REGISTRY_DIR", raising=False)
-    out = io.StringIO()
-    assert main(command, stdout=out) == 2
-    assert "ORDINANTIA_REGISTRY_DIR" in json.loads(out.getvalue())["issues"][0]
-    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(tmp_path))
-    assert main(command) == 2
-    (tmp_path / "namespaces.json").write_text("{}", encoding="utf-8")
-    out = io.StringIO()
-    assert main(command, stdout=out) == 2
-    assert "VAL-02" in json.loads(out.getvalue())["issues"][0]
-    (tmp_path / "namespaces.json").write_text("{", encoding="utf-8")
-    assert main(command) == 2
-    explicit = ["--registry-dir", str(SYNTHETIC_REGISTRY_DIR)]
-    assert main([*command, *explicit]) == 0
-    assert main([*command, *explicit, "--synthetic"]) == 4
-    out = io.StringIO()
-    assert main([*command, "--synthetic"], stdout=out) == 0
-    assert json.loads(out.getvalue())["issues"] == []
-    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(SYNTHETIC_REGISTRY_DIR))
-    assert main(command) == 0
+    _registry_output(
+        issue="No registry directory configured; pass --registry-dir or set ORDINANTIA_REGISTRY_DIR"
+    )
+    _registry_output(registry=tmp_path, issue="missing registry input")
+    path = tmp_path / "namespaces.json"
+    path.write_bytes(b"{}")
+    _registry_output(
+        registry=tmp_path, issue="VAL-02: namespaces.json must define a non-empty namespaces list"
+    )
+    assert path.read_bytes() == b"{}"
+    path.write_bytes(b"{")
+    broken = _registry_output(registry=tmp_path, issue="invalid registry JSON object")
+    example = SYNTHETIC_REGISTRY_DIR
+    explicit = ["--registry-dir", str(example)]
+    good = _registry_output(*explicit, registry=tmp_path)
+    conflict = _run_registry_command(*explicit, "--synthetic", registry=tmp_path)
+    assert conflict.returncode == 4
+    assert conflict.stdout == b""
+    assert b"--synthetic" in conflict.stderr and b"--registry-dir" in conflict.stderr
+    assert _registry_output("--synthetic", registry=tmp_path) == good
+    assert _registry_output(registry=example) == good
+    assert (
+        _registry_output(
+            "--registry-dir", str(tmp_path), registry=example, issue="invalid registry JSON object"
+        )
+        == broken
+    )
+    assert path.read_bytes() == b"{"
 
 
 def test_definition_digest_round_trip(tmp_path: Path) -> None:
@@ -311,36 +356,16 @@ def test_schema_catalog_matches_package_and_reports_partial_installs(
     assert set(report["schemas"]) == set(expected) - set(report["issues"])
 
 
-def test_closed_migration(tmp_path: Path) -> None:
-    """Expose positional closure findings without disclosing source values or admitting work."""
-    from ordinantia.condition_dsl import ConditionExpression as Expr
-    from ordinantia.jcs import jcs_sha256
-    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+@dataclass(frozen=True)
+class _MigrationReview:
+    """Review one file against a private copy of the registry through the public CLI."""
 
-    path = tmp_path / "candidates.json"
-    registry = tmp_path / "registry"
-    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    path: Path
+    registry: Path
 
-    def draft(number: int, *refs: tuple[str, int]) -> dict[str, object]:
-        item = json.loads(
-            (Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes()
-        )
-        del item["definition_sha256"]
-        item.update(
-            id=f"ALPHA-{number}",
-            repositories=["alpha-core", "beta-engine"],
-            lane="CORE",
-            owner_group="ALPHA",
-            claimable=False,
-            legacy_ids=[],
-            obligations=[],
-            edges=[{"kind": kind, "target": f"ALPHA-{target}"} for kind, target in refs],
-        )
-        item["class"] = "feature"
-        item["intake"]["source"] = "migration"
-        return dict(item, definition_sha256=jcs_sha256(item))
-
-    def run(items: list[dict[str, object]], code: int) -> dict[int, list[str]]:
+    def run(self, items: list[dict[str, object]], code: int) -> dict[int, list[str]]:
+        """Return only the issues by position and require an unchanged input file."""
+        path, registry = self.path, self.registry
         raw = json.dumps(items)
         path.write_text(raw)
         out = io.StringIO()
@@ -360,16 +385,50 @@ def test_closed_migration(tmp_path: Path) -> None:
             assert "closure_skipped" not in report
         return {row["position"]: row["issues"] for row in report["findings"]}
 
-    first = draft(1, ("blocks", 2))
-    second = draft(2)
-    third = draft(3, ("needs_artifact", 2))
+
+@pytest.fixture(name="migration")
+def _migration_review(tmp_path: Path) -> _MigrationReview:
+    """Give each group of decisions its own registry and source."""
+    from ordinantia.registries import SYNTHETIC_REGISTRY_DIR
+
+    registry = tmp_path / "registry"
+    shutil.copytree(SYNTHETIC_REGISTRY_DIR, registry)
+    return _MigrationReview(tmp_path / "candidates.json", registry)
+
+
+def _migration_draft(number: int, *refs: tuple[str, int]) -> dict[str, object]:
+    """Build an unclaimable work item with the requested dependencies."""
+    item = json.loads((Path(__file__).parent / "fixtures/positive/work_item.v1.json").read_bytes())
+    del item["definition_sha256"]
+    item.update(
+        id=f"ALPHA-{number}",
+        repositories=["alpha-core", "beta-engine"],
+        lane="CORE",
+        owner_group="ALPHA",
+        claimable=False,
+        legacy_ids=[],
+        obligations=[],
+        edges=[{"kind": kind, "target": f"ALPHA-{target}"} for kind, target in refs],
+    )
+    item["class"] = "feature"
+    item["intake"]["source"] = "migration"
+    return dict(item, definition_sha256=jcs_sha256(item))
+
+
+def test_closed_migration(migration: _MigrationReview) -> None:
+    """Check namespace ownership, draft references and the work schema digest."""
+    path, registry = migration.path, migration.registry
+    run = migration.run
+    first = _migration_draft(1, ("blocks", 2))
+    second = _migration_draft(2)
+    third = _migration_draft(3, ("needs_artifact", 2))
     assert run([third, second, first], 0) == {}
     for uid, mismatch in (
         ("BETA-2", True),
         ("draft-00000000-0000-7000-8000-000000000002", False),
     ):
-        producer = {**draft(2), "id": uid}
-        consumer = {**draft(3), "edges": [{"kind": "depends_on", "target": uid}]}
+        producer = {**_migration_draft(2), "id": uid}
+        consumer = {**_migration_draft(3), "edges": [{"kind": "depends_on", "target": uid}]}
         for record in (producer, consumer):
             del record["definition_sha256"]
             record["definition_sha256"] = jcs_sha256(record)
@@ -392,6 +451,14 @@ def test_closed_migration(tmp_path: Path) -> None:
     output = io.StringIO()
     assert main(args, stdout=output) == 0
     assert json.loads(output.getvalue())["work_schema_sha256"] == expected
+
+
+def test_closed_migration_conditions(migration: _MigrationReview) -> None:
+    """Check that acceptance conditions bind the current item and its scope."""
+    from ordinantia.condition_dsl import ConditionExpression as Expr
+
+    run = migration.run
+    third = _migration_draft(3, ("needs_artifact", 2))
     # A fresh definition digest cannot turn the previous subject into the current one.
     bound = Expr.build("eq", reference="binding.item", value="ALPHA-2")
     wrong = Expr.build("eq", reference="binding.item", value="ALPHA-1")
@@ -404,7 +471,7 @@ def test_closed_migration(tmp_path: Path) -> None:
         (Expr.build("any", children=(bound, observed)), held_rows),
         (Expr.build("exists", reference="binding.item"), held_rows),
     ):
-        revised = draft(2)
+        revised = _migration_draft(2)
         del revised["definition_sha256"]
         gates = cast(list[dict[str, object]], revised["acceptance"])
         gates[0]["condition"] = condition.to_dict()
@@ -427,7 +494,7 @@ def test_closed_migration(tmp_path: Path) -> None:
         ({}, scope, held_rows),
         ({"scope_sha256": "bad"}, Expr.build("eq", reference=key, value="bad"), held_rows),
     ):
-        revised = draft(2)
+        revised = _migration_draft(2)
         del revised["definition_sha256"]
         gate = cast(list[dict[str, object]], revised["acceptance"])[0]
         gate["spec"] = spec
@@ -435,6 +502,13 @@ def test_closed_migration(tmp_path: Path) -> None:
         revised["definition_sha256"] = jcs_sha256(revised)
         assert run([revised, third], 2 if expected else 0) == expected
 
+
+def test_closed_migration_dependencies(migration: _MigrationReview) -> None:
+    """Hold only consumers of a broken prerequisite and report cycles in either order."""
+    run = migration.run
+    first = _migration_draft(1, ("blocks", 2))
+    second = _migration_draft(2)
+    third = _migration_draft(3, ("needs_artifact", 2))
     for changes, issue in (
         ({"repositories": ["alpha-core", "unknown-repo"]}, "unknown_repository"),
         ({"lane": "ENGINE"}, "unknown_lane"),
@@ -445,30 +519,35 @@ def test_closed_migration(tmp_path: Path) -> None:
         altered["definition_sha256"] = jcs_sha256(altered)
         assert run([second, altered], 2) == {1: ["blocked_dependency"], 2: [issue]}
     assert run([third], 2) == {1: ["missing_target"]}
-    held = draft(4, ("depends_on", 3))
+    held = _migration_draft(4, ("depends_on", 3))
     del held["definition_sha256"]
     assert run([held, third], 2) == {1: ["missing_digest"], 2: ["missing_target"]}
-    malformed = draft(5)
+    malformed = _migration_draft(5)
     del malformed["requires"]
     assert run([held, malformed, third], 2) == {
         2: ["digest_mismatch", "schema", "missing_estimate"]
     }
-    bad = draft(1, ("blocks", 2), ("depends_on", 99))
+    bad = _migration_draft(1, ("blocks", 2), ("depends_on", 99))
     assert run([third, second, bad], 2) == {
         1: ["blocked_dependency"],
         2: ["blocked_dependency"],
         3: ["missing_target"],
     }
-    assert run([draft(1, ("constrains_only", 2)), draft(2, ("remediates", 1))], 0) == {}
+    assert (
+        run(
+            [_migration_draft(1, ("constrains_only", 2)), _migration_draft(2, ("remediates", 1))], 0
+        )
+        == {}
+    )
     # Only the consumers of a held prerequisite inherit its hold.
     chain = [
-        draft(1, ("blocks", 2), ("depends_on", 99)),
-        draft(2),
-        draft(3, ("needs_artifact", 2)),
-        draft(4, ("depends_on", 3)),
-        draft(5, ("constrains_only", 4)),
-        draft(6, ("remediates", 4)),
-        draft(7, ("blocks", 4)),
+        _migration_draft(1, ("blocks", 2), ("depends_on", 99)),
+        _migration_draft(2),
+        _migration_draft(3, ("needs_artifact", 2)),
+        _migration_draft(4, ("depends_on", 3)),
+        _migration_draft(5, ("constrains_only", 4)),
+        _migration_draft(6, ("remediates", 4)),
+        _migration_draft(7, ("blocks", 4)),
     ]
     expected_chain = {
         1: ["missing_target"],
@@ -478,26 +557,26 @@ def test_closed_migration(tmp_path: Path) -> None:
     }
     assert run(chain, 2) == expected_chain
     assert run(chain[::-1], 2) == {8 - pos: codes for pos, codes in expected_chain.items()}
-    cycle = run([first, draft(2, ("blocks", 1))], 2)
+    cycle = run([first, _migration_draft(2, ("blocks", 1))], 2)
     assert any("VAL-01" in codes for codes in cycle.values())
     mixed = run(
         [
             first,
-            draft(2, ("blocks", 1)),
+            _migration_draft(2, ("blocks", 1)),
             third,
-            draft(4),
-            draft(5, ("depends_on", 4)),
-            draft(6, ("depends_on", 6)),
+            _migration_draft(4),
+            _migration_draft(5, ("depends_on", 4)),
+            _migration_draft(6, ("depends_on", 6)),
         ],
         2,
     )
     assert set(mixed) == {1, 2, 3, 6}
     assert all("cycle_or_dependent" in codes for codes in mixed.values())
-    child = {**draft(2), "parent": "ALPHA-1"}
-    assert "blocked_dependency" in run([draft(1), child], 2)[1]
+    child = {**_migration_draft(2), "parent": "ALPHA-1"}
+    assert "blocked_dependency" in run([_migration_draft(1), child], 2)[1]
     assert "cycle_or_dependent" in run([first, child], 2)[1]
-    parent = {**draft(1), "obligations": ["ALPHA-1/ob-01"]}
-    fulfils = {**draft(2), "fulfils": ["ALPHA-1/ob-01"]}
+    parent = {**_migration_draft(1), "obligations": ["ALPHA-1/ob-01"]}
+    fulfils = {**_migration_draft(2), "fulfils": ["ALPHA-1/ob-01"]}
     for row in (parent, fulfils):
         del row["definition_sha256"]
         row["definition_sha256"] = jcs_sha256(row)
@@ -515,8 +594,13 @@ def test_closed_migration(tmp_path: Path) -> None:
     del second["requires"]
     assert "schema" in run([second], 2)[1]
 
+
+def test_closed_migration_aliases(migration: _MigrationReview) -> None:
+    """Reject ambiguous legacy identifiers and unlinked obligations."""
+    run = migration.run
+
     def aliased(number: int, *aliases: str) -> dict[str, object]:
-        item = draft(number)
+        item = _migration_draft(number)
         del item["definition_sha256"]
         item["legacy_ids"] = list(aliases)
         return dict(item, definition_sha256=jcs_sha256(item))
@@ -526,7 +610,7 @@ def test_closed_migration(tmp_path: Path) -> None:
         pair = [aliased(1, left), aliased(2, right)]
         assert run(pair, 2) == conflict
         assert run(pair[::-1], 2) == conflict
-    assert run([aliased(1, "dup", "dup"), draft(2, ("depends_on", 1))], 2) == {
+    assert run([aliased(1, "dup", "dup"), _migration_draft(2, ("depends_on", 1))], 2) == {
         1: ["VAL-02"],
         2: ["blocked_dependency"],
     }
@@ -535,9 +619,15 @@ def test_closed_migration(tmp_path: Path) -> None:
         3: ["VAL-02"],
     }
     # A broken link between obligations belongs to no single item, so the plan is unusable input.
-    unlinked = {**draft(1), "fulfils": ["ALPHA-9/ob-01"]}
+    unlinked = {**_migration_draft(1), "fulfils": ["ALPHA-9/ob-01"]}
     del unlinked["definition_sha256"]
     run([dict(unlinked, definition_sha256=jcs_sha256(unlinked))], 4)
+
+
+def test_closed_migration_lanes(migration: _MigrationReview) -> None:
+    """Require valid lane memberships, bindings and owners before reviewing a plan."""
+    run = migration.run
+    registry = migration.registry
     lane_file = registry / "lanes/ALPHA.json"
     original = lane_file.read_bytes()
     lanes = json.loads(original)
@@ -550,9 +640,9 @@ def test_closed_migration(tmp_path: Path) -> None:
     invalid_binding: object
     for invalid_binding in (None, [], "alpha-core", [{}], ["unknown"], ["alpha-core"] * 2):
         bind(invalid_binding)
-        run([draft(2)], 4)
+        run([_migration_draft(2)], 4)
     bind(["alpha-core", "beta-engine"])
-    assert run([draft(2)], 0) == {}
+    assert run([_migration_draft(2)], 0) == {}
     bind(["alpha-core"])
     for targets, finding in (
         ([], "no_bound_target"),
@@ -560,19 +650,19 @@ def test_closed_migration(tmp_path: Path) -> None:
         (["alpha-core", "beta-engine"], "additional_target"),
         (["alpha-core"], ""),
     ):
-        revised = draft(2)
+        revised = _migration_draft(2)
         del revised["definition_sha256"]
         revised["repositories"] = targets
         revised["definition_sha256"] = jcs_sha256(revised)
         assert run([revised], 2 if finding else 0) == ({1: [finding]} if finding else {})
     lane_file.write_bytes(original)
-    assert run([draft(2)], 0) == {}
+    assert run([_migration_draft(2)], 0) == {}
 
     for invalid in (None, [None], [core], [core, sec, sec], [core, {"code": "SEC"}]):
         lane_file.write_text(json.dumps({**lanes, "lanes": invalid}))
-        run([draft(2)], 4)
+        run([_migration_draft(2)], 4)
     lane_file.write_text(json.dumps({**lanes, "lanes": [core, {**sec, "code": "OTHER"}]}))
-    run([draft(2)], 4)
+    run([_migration_draft(2)], 4)
     namespace_file = registry / "namespaces.json"
     original_namespaces = namespace_file.read_bytes()
     namespaces = json.loads(original_namespaces)
@@ -580,12 +670,12 @@ def test_closed_migration(tmp_path: Path) -> None:
     alpha["lanes"] = ["CORE", "CORE"]
     namespace_file.write_text(json.dumps(namespaces))
     lane_file.write_text(json.dumps({**lanes, "lanes": [core]}))
-    run([draft(2)], 4)
+    run([_migration_draft(2)], 4)
     namespace_file.write_bytes(original_namespaces)
     lane_file.write_bytes(original)
-    assert run([draft(2)], 0) == {}
+    assert run([_migration_draft(2)], 0) == {}
     (registry / "OWNERS").write_text("{}")
-    run([draft(2)], 4)
+    run([_migration_draft(2)], 4)
 
 
 def test_closed_registry_pin(tmp_path: Path) -> None:

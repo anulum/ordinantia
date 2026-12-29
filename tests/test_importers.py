@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import itertools
 import json
 import os
 import shutil
@@ -19,10 +18,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
-from collections import namedtuple
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import cast
 
@@ -40,45 +37,79 @@ from ordinantia.importers import (
     validate_non_root_scratch_root,
 )
 from ordinantia.schema_validation import validate_instance
-
-_EXT4_MAGIC = 0xEF53
-
-
-def _fake_persistent_fs(_path: Path) -> int:
-    return _EXT4_MAGIC
+from tests.hang_guard import HANG_GUARD_SECONDS
+from tests.test_service_store import volume_root
 
 
-@contextmanager
-def _swapping(path: Path, versions: Sequence[bytes]) -> Iterator[None]:
-    """Replace a real file by one version after the other while the block runs."""
-    stop = threading.Event()
-    stage = path.with_name("stage")
-
-    def swap() -> None:
-        for data in itertools.cycle(versions):
-            if stop.is_set():
-                return
-            stage.write_bytes(data)
-            stage.replace(path)
-
-    writer = threading.Thread(target=swap)
-    writer.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        writer.join()
+@pytest.fixture(name="scratch")
+def _scratch_directory() -> Iterator[Path]:
+    """Keep SQLite copies on the same validated volume as the restart tests."""
+    root = volume_root()
+    root = validate_non_root_scratch_root(root, allowed_scratch_roots=(root,))
+    with tempfile.TemporaryDirectory(dir=root, prefix=".ordinantia-import-") as folder:
+        path = Path(folder)
+        yield path
+        assert not list(path.iterdir())
 
 
-def _scan_until_refused(message: str, *, plans: list[Path]) -> None:
-    """Repeat a scan until a swap falls into the moment that the refusal names."""
-    for _ in range(10_000):
-        try:
-            import_namespace_readonly("LAB", planning_files=plans)
-        except RuntimeError as refusal:
-            if message in str(refusal):
-                return
-    pytest.fail(f"no swap met the scan: {message}")
+def _run_reader(code: str, *args: str) -> None:
+    """Keep the audit callback and the selected package in one disposable interpreter."""
+    root = Path(__file__).resolve().parents[1]
+    subprocess.run(
+        [sys.executable, "-B", "-c", code, *args],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root / "src")},
+        check=True,
+        timeout=HANG_GUARD_SECONDS,
+    )
+
+
+def _observe_replacement(source: Path, trigger: Path, cli_args: list[str]) -> None:
+    """Change one real file between the scanner's first and final reads."""
+    at_read = 2 if source == trigger else 1
+    reads = 0
+
+    def replace_before_read(event: str, args: tuple[object, ...]) -> None:
+        nonlocal reads
+        if event == "open" and args[0] == str(trigger):
+            reads += 1
+            if reads == at_read:
+                source.with_suffix(".next").replace(source)
+
+    # The callback belongs to this child alone. Let CPython trace it too.
+    vars(replace_before_read)["__cantrace__"] = True
+    sys.addaudithook(replace_before_read)
+    if cli_args:
+        output = io.StringIO()
+        status = main(cli_args, stdout=output)
+        assert status == 2
+        refusal = json.loads(output.getvalue())
+        assert refusal["error"] == "evidence changed during scan"
+        assert "changeset" not in refusal
+    elif source != trigger:
+        with pytest.raises(RuntimeError, match="planning source changed during scan"):
+            import_namespace_readonly("LAB", planning_files=[source, trigger])
+    elif source.suffix == ".tsv":
+        with pytest.raises(RuntimeError, match="read-only invariant broken"):
+            import_namespace_readonly("LAB", planning_files=[source])
+    else:
+        with pytest.raises(RuntimeError, match="read-only invariant broken"):
+            importers.scan_markdown_file_readonly(source, display_path=source.name, tracked=True)
+    assert reads >= at_read
+
+
+def _change_during_scan(source: Path, trigger: Path, replacement: bytes, *cli_args: str) -> None:
+    """Use a single scan and require an observable change at the selected open."""
+    assert source.read_bytes() != replacement
+    source.with_suffix(".next").write_bytes(replacement)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.test_importers import _observe_replacement\n"
+        "_observe_replacement(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:])"
+    )
+    _run_reader(code, str(source), str(trigger), *cli_args)
+    assert source.read_bytes() == replacement
 
 
 def _create_sample_sqlite(db_path: Path, *, wal: bool = False, quoted_cols: bool = False) -> None:
@@ -106,9 +137,27 @@ def _snapshot_dir(directory: Path) -> dict[str, tuple[int, int, str]]:
     return snap
 
 
+def _observe_default_temp(directory: Path, variable: str) -> None:
+    """In a disposable interpreter, check a configured folder and its cached default."""
+    assert Path(importers.__file__).resolve() == Path.cwd() / "src/ordinantia/importers.py"
+    assert Path(__file__).resolve() == Path.cwd() / "tests/test_importers.py"
+    default = Path(tempfile.gettempdir()).resolve()
+    assert default == directory
+    assert importers._system_temp_roots() == (Path(os.sep, "tmp"), Path(os.sep, "var", "tmp"))
+    allowed = validate_non_root_scratch_root(default, allowed_scratch_roots=(directory.parent,))
+
+    # The interpreter chose an approved directory. Keep its cached choice when
+    # this child drops the variable, so no probe writes to a system directory.
+    value = os.environ.pop(variable)
+    assert value == str(directory)
+    assert Path(tempfile.gettempdir()).resolve() == default
+    with pytest.raises(ValueError) as refusal:
+        validate_non_root_scratch_root(default, allowed_scratch_roots=(directory,))
+    print(json.dumps([variable, str(allowed), str(refusal.value)]))
+
+
 def test_real_env_scratch_allowlist_root_temp_and_tmpfs_refusals(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real OS probes refuse /, /tmp, /var/tmp, /dev/shm, empty allowlist and unlisted paths."""
     assert importers._detect_fs_type(Path(os.sep)) > 0
@@ -138,14 +187,44 @@ def test_real_env_scratch_allowlist_root_temp_and_tmpfs_refusals(
         validate_non_root_scratch_root(sys_tmp, allowed_scratch_roots=(sys_tmp,))
     with pytest.raises(ValueError, match="system temp"):
         validate_non_root_scratch_root(sys_var_tmp, allowed_scratch_roots=(sys_var_tmp,))
-    for env_var in ("TMPDIR", "TEMP", "TMP"):
-        monkeypatch.delenv(env_var, raising=False)
-    default_tmp = Path(tempfile.gettempdir())
-    with pytest.raises(ValueError, match="system temp"):
-        validate_non_root_scratch_root(default_tmp, allowed_scratch_roots=(default_tmp,))
-    monkeypatch.setenv("TMPDIR", str(scratch))
-    assert importers._system_temp_roots() == (sys_tmp, sys_var_tmp)
-    monkeypatch.undo()
+    variables = ("TMPDIR", "TEMP", "TMP")
+    previous = {key: os.environ.get(key) for key in variables}
+    # Only forward the test instrumentation, never the caller's full environment.
+    tracing = ("COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START", "COVERAGE_FILE")
+    child = {key: value for key, value in os.environ.items() if key in tracing}
+    child["PYTHONNOUSERSITE"] = "1"
+    project = Path(__file__).resolve().parents[1]
+    child["PYTHONPATH"] = os.pathsep.join((str(project / "src"), str(project)))
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.test_importers import _observe_default_temp\n"
+        "_observe_default_temp(Path(sys.argv[1]), sys.argv[2])\n"
+    )
+    root = volume_root()
+    root = validate_non_root_scratch_root(root, allowed_scratch_roots=(root,))
+    with tempfile.TemporaryDirectory(dir=root, prefix=".ordinantia-roots-") as folder:
+        directory = Path(folder)
+        for variable in variables:
+            result = subprocess.run(
+                [sys.executable, "-B", "-P", "-c", code, folder, variable],
+                cwd=project,
+                env={**child, variable: folder},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=HANG_GUARD_SECONDS,
+            )
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert result.stderr == ""
+            assert json.loads(result.stdout) == [
+                variable,
+                folder,
+                f"D08 scratch_root must not resolve under system temp: {folder}",
+            ]
+            assert not list(directory.iterdir())
+            assert previous == {key: os.environ.get(key) for key in variables}
+    assert not directory.exists()
 
     os_root = Path(os.sep)
     with pytest.raises(ValueError, match="OS root filesystem"):
@@ -153,39 +232,103 @@ def test_real_env_scratch_allowlist_root_temp_and_tmpfs_refusals(
 
     dev_shm = Path(os.sep, "dev", "shm")
     assert dev_shm.is_dir()
-    with pytest.raises(ValueError, match="RAM-backed tmpfs/ramfs"):
+    observed = importers._detect_fs_type(dev_shm)
+    assert observed in (TMPFS_MAGIC, RAMFS_MAGIC)
+    with pytest.raises(ValueError, match="RAM-backed tmpfs/ramfs") as live:
         validate_non_root_scratch_root(dev_shm, allowed_scratch_roots=(dev_shm,))
+    assert str(live.value) == (
+        f"D08 scratch_root must not reside on RAM-backed tmpfs/ramfs (0x{observed:x}): "
+        f"{dev_shm.resolve()}"
+    )
 
-    # Synthetic RAMFS_MAGIC and TMPFS_MAGIC checks also work via injectable fs_type_getter
-    for ram_magic in (TMPFS_MAGIC, RAMFS_MAGIC):
+    # /dev/shm exercises the actual kernel probe above. The runners have tmpfs
+    # but no ramfs, and this test cannot mount filesystems. Check the other
+    # classification through the public policy input on the real allowed root.
+    other_magic = ({TMPFS_MAGIC, RAMFS_MAGIC} - {observed}).pop()
 
-        def _ram_probe(_path: Path, magic: int = ram_magic) -> int:
-            return magic
+    def other_classification(path: Path) -> int:
+        assert path == root
+        return other_magic
 
-        with pytest.raises(ValueError, match="RAM-backed tmpfs/ramfs"):
-            validate_non_root_scratch_root(
-                scratch,
-                allowed_scratch_roots=(scratch,),
-                system_temp_roots=(),
-                root_device=-1,
-                fs_type_getter=_ram_probe,
-            )
+    with pytest.raises(ValueError, match="RAM-backed tmpfs/ramfs") as declared:
+        validate_non_root_scratch_root(
+            root, allowed_scratch_roots=(root,), fs_type_getter=other_classification
+        )
+    assert str(declared.value) == (
+        f"D08 scratch_root must not reside on RAM-backed tmpfs/ramfs (0x{other_magic:x}): {root}"
+    )
+
+
+def _observe_copy(source: Path, scratch: Path, changes: int) -> None:
+    """Commit on the source connection when the reader starts copying its WAL."""
+    wal = Path(f"{source}-wal")
+    copies: list[Path] = []
+    sizes: list[int] = []
+    with closing(sqlite3.connect(source)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+
+        def write_revision() -> None:
+            with writer:
+                writer.execute("UPDATE tasks SET title = ?", (f"Revision {len(sizes)}",))
+            sizes.append(wal.stat().st_size)
+
+        def record_copy(event: str, args: tuple[object, ...]) -> None:
+            if event != "shutil.copyfile":
+                return
+            path = Path(str(args[0]))
+            copies.append(path)
+            if path == wal and len(sizes) <= changes:
+                write_revision()
+
+        write_revision()
+        # CPython traces an audit callback only when it opts in.
+        vars(record_copy)["__cantrace__"] = True
+        sys.addaudithook(record_copy)
+        reader = open_readonly_sqlite(
+            source,
+            scratch_root=scratch,
+            allowed_scratch_roots=(scratch,),
+            max_copy_attempts=3,
+        )
+        if changes == 1:
+            with reader as conn:
+                assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone() == (1,)
+                assert conn.execute("SELECT title FROM tasks").fetchone() == ("Revision 1",)
+            assert copies == [source, wal] * 2
+        else:
+            with pytest.raises(RuntimeError, match="after 3 attempts"), ExitStack() as stack:
+                stack.enter_context(reader)
+            assert copies == [source, wal] * 3
+        assert len(sizes) == changes + 1
+        assert sizes == sorted(set(sizes))
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("changes", [1, 3])
+def test_copy_retries_on_real_wal_commits(tmp_path: Path, scratch: Path, changes: int) -> None:
+    """Isolate the audit hook and check both recovery and exhaustion of the retry budget."""
+    source = tmp_path / "source.db"
+    _create_sample_sqlite(source, wal=True)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests.test_importers import _observe_copy\n"
+        "_observe_copy(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]))"
+    )
+    _run_reader(code, str(source.resolve()), str(scratch), str(changes))
+    with closing(sqlite3.connect(source)) as connection:
+        assert connection.execute("SELECT title FROM tasks").fetchone() == (f"Revision {changes}",)
 
 
 def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scratch: Path,
 ) -> None:
-    """Host-independent tests pass under any pytest basetemp (including default /tmp on CI)."""
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
+    """Keep inputs in the pytest directory and copy only to the validated volume."""
     assert (
         validate_non_root_scratch_root(
             scratch,
             allowed_scratch_roots=(scratch,),
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
         )
         == scratch.resolve()
     )
@@ -196,139 +339,79 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
     _create_sample_sqlite(wal_db, wal=True)
 
     # Invalid ratio, invalid max_copy_attempts and missing DB fail closed
-    with (
-        pytest.raises(ValueError, match="allocatable_ratio"),
-        open_readonly_sqlite(
-            wal_db,
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            allocatable_ratio=0.0,
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
-    with (
-        pytest.raises(ValueError, match="max_copy_attempts"),
-        open_readonly_sqlite(
-            wal_db,
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            max_copy_attempts=0,
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
-    with (
-        pytest.raises(FileNotFoundError),
-        open_readonly_sqlite(
-            tmp_path / "missing.db",
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
+    with pytest.raises(ValueError, match="allocatable_ratio"), ExitStack() as stack:
+        stack.enter_context(
+            open_readonly_sqlite(
+                wal_db,
+                scratch_root=scratch,
+                allowed_scratch_roots=(scratch,),
+                allocatable_ratio=0.0,
+            )
+        )
+    with pytest.raises(ValueError, match="max_copy_attempts"), ExitStack() as stack:
+        stack.enter_context(
+            open_readonly_sqlite(
+                wal_db,
+                scratch_root=scratch,
+                allowed_scratch_roots=(scratch,),
+                max_copy_attempts=0,
+            )
+        )
+    with pytest.raises(FileNotFoundError), ExitStack() as stack:
+        stack.enter_context(
+            open_readonly_sqlite(
+                tmp_path / "missing.db",
+                scratch_root=scratch,
+                allowed_scratch_roots=(scratch,),
+            )
+        )
 
-    # Disk space availability check refuses copy exceeding free * allocatable_ratio
-    usage_cls = namedtuple("usage_cls", ["total", "used", "free"])
-    monkeypatch.setattr(shutil, "disk_usage", lambda _p: usage_cls(100, 90, 10))
-    with (
-        pytest.raises(OSError, match="allocatable free space"),
-        open_readonly_sqlite(
-            wal_db,
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            allocatable_ratio=0.5,
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
-    monkeypatch.undo()
+    assert not list(scratch.iterdir())
 
-    # N2 bounded retry: transient tear on attempt 1 recovers and succeeds on attempt 2
-    transient_calls = 0
-    real_snap = importers._snapshot_source_meta
+    # Even on a large disk a positive fraction can reserve less than one byte.
+    assert wal_db.stat().st_size > 0
+    with pytest.raises(OSError, match="allocatable free space"), ExitStack() as stack:
+        stack.enter_context(
+            open_readonly_sqlite(
+                wal_db,
+                scratch_root=scratch,
+                allowed_scratch_roots=(scratch,),
+                allocatable_ratio=sys.float_info.min,
+            )
+        )
+    assert not list(scratch.iterdir())
 
-    def _transient_torn_snap(paths: list[Path]) -> list[tuple[Path, int, int]]:
-        nonlocal transient_calls
-        transient_calls += 1
-        snap = real_snap(paths)
-        return [(p, sz + 1, mt) for p, sz, mt in snap] if transient_calls == 2 else snap
-
-    monkeypatch.setattr(importers, "_snapshot_source_meta", _transient_torn_snap)
-    with open_readonly_sqlite(
-        wal_db,
-        scratch_root=scratch,
-        allowed_scratch_roots=(scratch,),
-        max_copy_attempts=3,
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
-    ) as conn_retry:
-        assert conn_retry.execute("SELECT COUNT(*) FROM tasks").fetchone() == (1,)
-    assert transient_calls == 4
-    monkeypatch.undo()
-
-    # Persistent tear across all 3 attempts fails closed with RuntimeError
-    persistent_calls = 0
-
-    def _persistent_torn_snap(paths: list[Path]) -> list[tuple[Path, int, int]]:
-        nonlocal persistent_calls
-        persistent_calls += 1
-        snap = real_snap(paths)
-        return snap if persistent_calls % 2 == 1 else [(p, sz + 1, mt) for p, sz, mt in snap]
-
-    monkeypatch.setattr(importers, "_snapshot_source_meta", _persistent_torn_snap)
-    with (
-        pytest.raises(RuntimeError, match="after 3 attempts"),
-        open_readonly_sqlite(
-            wal_db,
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            max_copy_attempts=3,
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
-    monkeypatch.undo()
-
-    # Corrupted copy failing PRAGMA quick_check is refused
-    class _FakeCursor:
-        def fetchone(self) -> tuple[str]:
-            return ("corrupt page 1",)
-
-    class _FakeConn:
-        def execute(self, sql: str) -> _FakeCursor:
-            assert "PRAGMA" in sql
-            return _FakeCursor()
-
-        def close(self) -> None:
-            return None
-
-    monkeypatch.setattr(sqlite3, "connect", lambda *_a, **_kw: _FakeConn())
-    with (
-        pytest.raises(RuntimeError, match="quick_check"),
-        open_readonly_sqlite(
-            wal_db,
-            scratch_root=scratch,
-            allowed_scratch_roots=(scratch,),
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
-        ),
-    ):
-        pass
-    monkeypatch.undo()
+    # A file copy spans a commit that frees the row's overflow pages.
+    changing = tmp_path / "changing.db"
+    invalid = tmp_path / "partial.db"
+    with closing(sqlite3.connect(changing)) as writer:
+        writer.execute("PRAGMA auto_vacuum=NONE")
+        writer.execute("PRAGMA journal_mode=DELETE")
+        writer.execute("CREATE TABLE tasks (id TEXT, title TEXT)")
+        (page_size,) = writer.execute("PRAGMA page_size").fetchone()
+        with writer:
+            writer.execute("INSERT INTO tasks VALUES ('ITEM-1', ?)", ("x" * (2 * page_size),))
+        assert writer.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        with changing.open("rb", buffering=0) as source, invalid.open("wb") as target:
+            target.write(source.read(page_size))
+            assert target.tell() == page_size
+            with writer:
+                writer.execute("DELETE FROM tasks")
+            shutil.copyfileobj(source, target)
+        assert writer.execute("PRAGMA freelist_count").fetchone()[0] > 0
+        assert writer.execute("PRAGMA quick_check").fetchone() == ("ok",)
+    # A refusal must leave the source directory free of extra sidecars.
+    initial = _snapshot_dir(tmp_path)
+    with pytest.raises(RuntimeError, match="quick_check"), ExitStack() as stack:
+        stack.enter_context(
+            open_readonly_sqlite(
+                invalid,
+                scratch_root=scratch,
+                allowed_scratch_roots=(scratch,),
+            )
+        )
+    assert not list(scratch.iterdir())
+    assert _snapshot_dir(tmp_path) == initial
 
     # Checkpointed WAL DB: zero source mutation, copy sits under scratch, no -shm copied
     snap_before = _snapshot_dir(wal_dir)
@@ -336,9 +419,6 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
         wal_db,
         scratch_root=scratch,
         allowed_scratch_roots=(scratch,),
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
     ) as conn:
         db_file = Path(conn.execute("PRAGMA database_list").fetchone()[2])
         assert db_file.is_relative_to(scratch.resolve())
@@ -362,9 +442,6 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
             live_db,
             scratch_root=scratch,
             allowed_scratch_roots=(scratch,),
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
         )
         assert [c.legacy_id for c in cands_1] == ["WAL-1"]
         assert _snapshot_dir(live_dir) == snap_1
@@ -375,9 +452,6 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
             live_db,
             scratch_root=scratch,
             allowed_scratch_roots=(scratch,),
-            system_temp_roots=(),
-            root_device=-1,
-            fs_type_getter=_fake_persistent_fs,
         )
         assert [c.legacy_id for c in cands_2] == ["WAL-1", "WAL-2"]
         assert digest_2 != digest_1
@@ -391,9 +465,6 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
         db_quoted,
         scratch_root=scratch,
         allowed_scratch_roots=(scratch,),
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
     )
     assert cands_q[0].legacy_id == "IT-1"
     assert cands_q[0].title == "Quoted column item"
@@ -404,20 +475,56 @@ def test_host_independent_sqlite_copy_budget_retry_quick_check_and_wal_digest(
         db_empty,
         scratch_root=scratch,
         allowed_scratch_roots=(scratch,),
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
     )
     assert cands_empty == []
 
 
+def _check_import_cli(db: Path, *args: str, allow: Path | None = None, refusal: str = "") -> None:
+    """Start the real CLI with the caller's own allowlist and the operating system probes."""
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    env.pop("ORDINANTIA_ALLOWED_SCRATCH_ROOTS", None)
+    if allow is not None:
+        env["ORDINANTIA_ALLOWED_SCRATCH_ROOTS"] = str(allow)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "ordinantia.cli",
+            "import-scan",
+            "--namespace",
+            "ALPHA",
+            "--sqlite-db",
+            str(db),
+            "--json",
+            *args,
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=HANG_GUARD_SECONDS,
+    )
+    assert proc.returncode == (2 if refusal else 0)
+    assert proc.stderr == b""
+    data = json.loads(proc.stdout)
+    assert data["version"] == __version__
+    assert data["mode"] == "offline" and data["command"] == "import-scan"
+    if refusal:
+        assert data["status"] == "refused" and refusal in data["error"]
+        assert "changeset" not in data
+    else:
+        assert data["status"] == "ok"
+        assert data["discrepancy_report"]["sqlite_only_ids"] == ["ALPHA-9"]
+        assert validate_instance("plan_changeset.v1", data["changeset"]) == ()
+
+
 def test_readonly_import_scopes_auto_ids_and_cli_enforces_allowlist(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scratch: Path,
 ) -> None:
     """Path-scoped MD-<8-hex>-#### IDs avoid false duplicates; CLI enforces scratch allowlist."""
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
     plan1 = tmp_path / "GROUP_TODO.md"
     plan1.write_text(
         "# Plan\n"
@@ -456,9 +563,6 @@ def test_readonly_import_scopes_auto_ids_and_cli_enforces_allowlist(
         sqlite_db_path=db,
         scratch_root=scratch,
         allowed_scratch_roots=(scratch,),
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
         base_root=tmp_path,
     )
     assert validate_instance("plan_changeset.v1", changeset) == ()
@@ -489,105 +593,37 @@ def test_readonly_import_scopes_auto_ids_and_cli_enforces_allowlist(
     assert validate_instance("plan_changeset.v1", empty_cs) == ()
     assert "None discovered" in render_discrepancy_markdown(empty_rep)
 
-    # Real un-mocked CLI refusals: missing scratch_root, missing allowlist, and /dev/shm tmpfs
-    monkeypatch.delenv("ORDINANTIA_ALLOWED_SCRATCH_ROOTS", raising=False)
-    for bad_args in (
-        ["import-scan", "--namespace", "ALPHA", "--sqlite-db", str(db), "--json"],
-        [
-            "import-scan",
-            "--namespace",
-            "ALPHA",
-            "--sqlite-db",
-            str(db),
-            "--scratch-root",
-            str(scratch),
-            "--json",
-        ],
-        [
-            "import-scan",
-            "--namespace",
-            "ALPHA",
-            "--sqlite-db",
-            str(db),
-            "--scratch-root",
-            str(Path(os.sep, "dev", "shm")),
-            "--allowed-scratch-root",
-            str(Path(os.sep, "dev", "shm")),
-            "--json",
-        ],
-    ):
-        out_ref = io.StringIO()
-        assert main(bad_args, stdout=out_ref) == 2
-        assert json.loads(out_ref.getvalue())["status"] == "refused"
-
-    # Host-independent CLI success via explicit --allowed-scratch-root and env allowlist fallback
-    monkeypatch.setattr(importers, "_system_temp_roots", lambda: ())
-    monkeypatch.setattr(importers, "_os_root_device", lambda: -1)
-    monkeypatch.setattr(importers, "_detect_fs_type", _fake_persistent_fs)
-    out_ok = io.StringIO()
-    assert (
-        main(
-            [
-                "import-scan",
-                "--namespace",
-                "ALPHA",
-                "--planning-file",
-                str(plan1),
-                "--untracked-todo",
-                str(untracked),
-                "--sqlite-db",
-                str(db),
-                "--scratch-root",
-                str(scratch),
-                "--allowed-scratch-root",
-                str(scratch),
-                "--json",
-            ],
-            stdout=out_ok,
-        )
-        == 0
+    root_args = ("--scratch-root", str(scratch))
+    shm = str(Path(os.sep, "dev", "shm"))
+    _check_import_cli(db, refusal="requires explicit non-root scratch_root")
+    _check_import_cli(db, *root_args, refusal="non-empty allowed_scratch_roots")
+    _check_import_cli(
+        db,
+        "--scratch-root",
+        shm,
+        "--allowed-scratch-root",
+        shm,
+        refusal="RAM-backed tmpfs/ramfs",
     )
-    assert json.loads(out_ok.getvalue())["status"] == "ok"
-
-    monkeypatch.setenv("ORDINANTIA_ALLOWED_SCRATCH_ROOTS", str(scratch))
-    out_env = io.StringIO()
-    assert (
-        main(
-            [
-                "import-scan",
-                "--namespace",
-                "ALPHA",
-                "--sqlite-db",
-                str(db),
-                "--scratch-root",
-                str(scratch),
-                "--json",
-            ],
-            stdout=out_env,
-        )
-        == 0
+    _check_import_cli(
+        db,
+        *root_args,
+        "--allowed-scratch-root",
+        str(scratch),
+        "--planning-file",
+        str(plan1),
+        "--untracked-todo",
+        str(untracked),
     )
-    assert json.loads(out_env.getvalue())["status"] == "ok"
+    _check_import_cli(db, *root_args, allow=scratch)
     assert _snapshot_dir(db_dir) == snap_db_dir
 
 
-def test_readonly_invariant_and_schema_validation_fail_closed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_readonly_invariant_and_schema_validation_fail_closed(tmp_path: Path) -> None:
     """Mid-scan file mutation and schema-invalid namespaces both fail closed."""
     md = tmp_path / "mutated.md"
     md.write_text("- [ ] ALPHA-1 initial line\n", encoding="utf-8")
-    real_redact = importers.redact_sensitive_text
-
-    def _mutating_redact(text: str) -> tuple[str, int]:
-        md.write_text("- [ ] ALPHA-1 mutated during read\n", encoding="utf-8")
-        return real_redact(text)
-
-    monkeypatch.setattr(importers, "redact_sensitive_text", _mutating_redact)
-    with pytest.raises(RuntimeError, match="read-only invariant broken"):
-        importers.scan_markdown_file_readonly(md, display_path="mutated.md", tracked=True)
-    monkeypatch.undo()
+    _change_during_scan(md, md, b"- [ ] ALPHA-1 mutated during read\n")
 
     clean_md = tmp_path / "valid.md"
     clean_md.write_text("- [ ] ALPHA-2 valid item\n", encoding="utf-8")
@@ -596,11 +632,11 @@ def test_readonly_invariant_and_schema_validation_fail_closed(
 
 
 @pytest.mark.parametrize("table", ["work_items", "Work_Items"])
-def test_sqlite_reads_named_fields_in_sqlite_identifier_order(tmp_path: Path, table: str) -> None:
+def test_sqlite_reads_named_fields_in_sqlite_identifier_order(
+    tmp_path: Path, scratch: Path, table: str
+) -> None:
     """Match SQLite's ASCII case rules without importing an unrelated column."""
     db = tmp_path / "input.db"
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
     conn = sqlite3.connect(db)
     try:
         conn.execute(
@@ -623,9 +659,6 @@ def test_sqlite_reads_named_fields_in_sqlite_identifier_order(tmp_path: Path, ta
         db,
         scratch_root=scratch,
         allowed_scratch_roots=(scratch,),
-        system_temp_roots=(),
-        root_device=-1,
-        fs_type_getter=_fake_persistent_fs,
     )
     assert [(r.legacy_id, r.title, r.state) for r in result] == [
         ("W1", "First", "held"),
@@ -748,8 +781,7 @@ def test_programme_obligations_keep_distinct_occurrences(tmp_path: Path) -> None
             import_namespace_readonly("LAB", planning_files=[table])
     rows_of = [b"task\n" + b"LAB-%d\n" % number * 300 for number in (1, 2)]
     table.write_bytes(rows_of[0])
-    with _swapping(table, rows_of):
-        _scan_until_refused("read-only", plans=[table])
+    _change_during_scan(table, table, rows_of[1])
 
 
 def test_review_table_preserves_work_dependencies_and_gates(tmp_path: Path) -> None:
@@ -802,8 +834,7 @@ def test_reviewed_snapshot_rejects_drift(tmp_path: Path) -> None:
     refusal = json.loads(output.getvalue())
     assert "stale changeset" in refusal["error"] and "changeset" not in refusal
     b.write_text("- [ ] Item\n" * 300)
-    with _swapping(a, [b"- [ ] Another edit\n", b"- [ ] Edited item\n"]):
-        _scan_until_refused("changed during scan", plans=[a, b])
+    _change_during_scan(a, b, b"- [ ] Another edit\n")
 
 
 def test_tsv_only_projects_known_evidence_fields(tmp_path: Path) -> None:
@@ -1147,12 +1178,7 @@ def test_attach_evidence_to_review(tmp_path: Path) -> None:
     for check in (pin, reviewed):
         assert main(args + one + two + check, stdout=io.StringIO()) == 2
     plan.write_text("task\tscope\n" + "LAB-42\tindexed\n" * 300)
-    with _swapping(holds, [b"changed", b"changed again"]):
-        for _ in range(10_000):
-            output = io.StringIO()
-            if main(args + two + ["--json"], stdout=output) == 2:
-                break
-    assert json.loads(output.getvalue())["error"] == "evidence changed during scan"
+    _change_during_scan(holds, plan, b"changed", *args, *two, "--json")
 
 
 def test_lineage_coordinates_and_redaction(tmp_path: Path) -> None:

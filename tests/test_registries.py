@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,6 +32,7 @@ from ordinantia.registries import (
     validate_namespace_hook_safety,
     validate_registries,
 )
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _VENDOR_SEAT_RE = re.compile(r"\b(?:claude|gemini|codex|grok|kimi)-[0-9a-f]{4,}\b", re.IGNORECASE)
@@ -53,16 +55,64 @@ def test_synthetic_registry_passes_all_invariants() -> None:
     assert set(cast(dict[str, object], owners["namespaces"])) == codes
 
 
-def test_resolve_registry_dir_uses_explicit_or_env(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Runtime registry resolution requires an explicit path or ORDINANTIA_REGISTRY_DIR."""
-    assert resolve_registry_dir(tmp_path) == tmp_path
-    monkeypatch.setenv("ORDINANTIA_REGISTRY_DIR", str(tmp_path))
-    assert resolve_registry_dir() == tmp_path
-    monkeypatch.delenv("ORDINANTIA_REGISTRY_DIR", raising=False)
-    with pytest.raises(ValueError, match="No registry directory configured"):
-        resolve_registry_dir()
+def test_resolve_registry_dir_uses_explicit_or_env(tmp_path: Path) -> None:
+    """Check path precedence and missing configuration in independent interpreters."""
+    explicit = tmp_path / "explicit"
+    configured = tmp_path / "configured directory"
+    explicit.mkdir()
+    configured.mkdir()
+    key = "ORDINANTIA_REGISTRY_DIR"
+    original = os.environ.get(key)
+    assert resolve_registry_dir(explicit) == explicit
+    code = """
+import sys
+from pathlib import Path
+from ordinantia import registries
+
+assert Path(registries.__file__).resolve() == Path.cwd() / "src/ordinantia/registries.py"
+args = [Path(sys.argv[1])] if len(sys.argv) > 1 else []
+path = registries.resolve_registry_dir(*args)
+assert isinstance(path, Path)
+print(path)
+"""
+    diagnostic = (
+        "ValueError: No registry directory configured; pass --registry-dir "
+        "or set ORDINANTIA_REGISTRY_DIR"
+    )
+    cases: list[tuple[Path | None, str | None, Path | None]] = [
+        (explicit, str(configured), explicit),
+        (None, str(configured), configured),
+        (None, f"  {configured}\t", configured),
+        (None, None, None),
+        (None, "", None),
+        (None, " \t ", None),
+    ]
+    base = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    for argument, value, expected in cases:
+        env = base.copy()
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+        command = [sys.executable, "-B", "-P", "-c", code]
+        if argument is not None:
+            command.append(str(argument))
+        child = subprocess.run(
+            command,
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=HANG_GUARD_SECONDS,
+            check=False,
+        )
+        assert os.environ.get(key) == original
+        if expected is None:
+            assert child.returncode == 1 and not child.stdout
+            assert child.stderr.splitlines()[-1] == diagnostic
+        else:
+            assert child.returncode == 0 and not child.stderr
+            assert child.stdout == f"{expected}\n"
 
 
 def test_package_data_never_ships_live_fleet_or_vendor_seats() -> None:

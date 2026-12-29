@@ -5,17 +5,16 @@
 # ORCID: 0009-0009-3560-0851
 # Contact: www.anulum.li | protoscience@anulum.li
 # ORDINANTIA — tests for suppression-marker gate, pragma ledger and __main__ entrypoints
-"""Exercise check_suppression_markers, pragma ledger rules and runpy __main__ execution."""
+"""Exercise the suppression-marker gate, pragma ledger and command-line entry points."""
 
 from __future__ import annotations
 
 import io
 import json
-import runpy
+import os
+import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 from check_suppression_markers import (
     LEDGER_REL_PATH,
@@ -23,7 +22,8 @@ from check_suppression_markers import (
     validate_suppression_markers,
 )
 from check_suppression_markers import main as markers_main
-from ordinantia import cli
+from ordinantia import __version__, cli
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -148,13 +148,32 @@ def test_suppression_marker_gate_enforces_ledger_and_rejects_forbidden_markers(
     assert json.loads(out_ref.getvalue())["status"] == "refused"
 
 
-def test_all_tool_and_cli_main_entrypoints_via_runpy(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Execute every tools/*.py and ordinantia.cli __main__ block via runpy without pragmas."""
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+def _run_entrypoint(*arguments: str) -> str:
+    """Run a local command in a fresh interpreter and return its successful output."""
+    scoped = ("CI", "GITHUB_ACTIONS", "PYTHONPATH")
+    original = tuple(os.environ.get(name) for name in scoped)
+    env = os.environ.copy()
+    # The local provenance check and preflight run without a CI base revision.
+    env.pop("CI", None)
+    env.pop("GITHUB_ACTIONS", None)
+    env["PYTHONPATH"] = os.pathsep.join((str(REPO_ROOT / "src"), str(REPO_ROOT / "tools")))
+    result = subprocess.run(
+        [sys.executable, "-B", "-P", *arguments],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=HANG_GUARD_SECONDS,
+        check=False,
+    )
+    assert result.returncode == 0, (arguments, result.stdout, result.stderr)
+    assert result.stderr == ""
+    assert tuple(os.environ.get(name) for name in scoped) == original
+    return result.stdout
+
+
+def test_all_tool_and_cli_main_entrypoints(tmp_path: Path) -> None:
+    """Check the exit status and output of the seven repository gates and the offline CLI."""
     msg_file = tmp_path / "commit_msg.txt"
     msg_file.write_text(
         "feat(core): exercise main entrypoint\n\n"
@@ -163,26 +182,34 @@ def test_all_tool_and_cli_main_entrypoints_via_runpy(
         "Authored by Anulum Fortis & Arcane Sapience (protoscience@anulum.li)\n",
         encoding="utf-8",
     )
-    tool_invocations: tuple[tuple[str, list[str]], ...] = (
-        ("tools/check_api_breaks.py", ["--root", str(REPO_ROOT), "--base", "HEAD"]),
-        ("tools/check_commit_message.py", [str(msg_file)]),
-        ("tools/check_repository_metadata.py", ["--root", str(REPO_ROOT)]),
-        ("tools/check_source_provenance.py", ["--root", str(REPO_ROOT)]),
-        ("tools/check_workflow_policy.py", ["--root", str(REPO_ROOT)]),
-        ("tools/check_suppression_markers.py", ["--root", str(REPO_ROOT)]),
-        ("tools/preflight.py", ["--root", str(REPO_ROOT)]),
+    root = ("--root", str(REPO_ROOT))
+    tool_invocations = (
+        ("tools/check_api_breaks.py", (*root, "--base", "HEAD"), "api_breaks: pass"),
+        ("tools/check_commit_message.py", (str(msg_file),), "commit_message: pass"),
+        ("tools/check_repository_metadata.py", root, "repository_metadata: pass"),
+        ("tools/check_source_provenance.py", root, "source_provenance: pass"),
+        ("tools/check_workflow_policy.py", root, "workflow_policy: pass"),
+        (
+            "tools/check_suppression_markers.py",
+            root,
+            "suppression_markers: pass (justified_exclusions=0)",
+        ),
+        ("tools/preflight.py", root, "preflight: pass"),
     )
-    for rel_script, argv in tool_invocations:
-        script_path = REPO_ROOT / rel_script
-        monkeypatch.setattr(sys, "argv", [str(script_path), *argv])
-        with pytest.raises(SystemExit) as exc:
-            runpy.run_path(str(script_path), run_name="__main__")
-        assert exc.value.code == 0
+    for rel_script, argv, expected in tool_invocations:
+        output = _run_entrypoint(str(REPO_ROOT / rel_script), *argv)
+        assert output == expected + "\n"
 
-    cli_script = Path(cli.__file__)
-    monkeypatch.setattr(
-        sys, "argv", [str(cli_script), "status", "--root", str(REPO_ROOT), "--json"]
-    )
-    with pytest.raises(SystemExit) as cli_exc:
-        runpy.run_path(str(cli_script), run_name="__main__")
-    assert cli_exc.value.code == 0
+    status_args = ("status", *root, "--json")
+    direct = io.StringIO()
+    assert cli.main(status_args, stdout=direct) == 0
+    status = _run_entrypoint("-m", "ordinantia.cli", *status_args)
+    assert status == direct.getvalue()
+    assert json.loads(status) == {
+        "command": "status",
+        "mode": "offline",
+        "package": "ordinantia",
+        "version": __version__,
+        "root": str(REPO_ROOT),
+        "status": "ok",
+    }

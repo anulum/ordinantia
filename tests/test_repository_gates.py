@@ -12,8 +12,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
-import runpy
 import shutil
 import struct
 import subprocess
@@ -47,6 +47,7 @@ from normalize_wheel import normalize
 from ordinantia import __version__
 from preflight import main as preflight_main
 from preflight import run_preflight
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -152,30 +153,69 @@ def test_runtime_lock_covers_project_dependencies_and_matches_development_hashes
             assert f"--hash=sha256:{digest}" in pins[pin], pin
 
 
-def test_all_gates_pass_on_live_ordinantia_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every local gate passes on the repository checkout."""
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+def test_all_gates_pass_on_live_ordinantia_checkout() -> None:
+    """Check the public gate functions and run each CI mode in a separate process."""
     assert validate_repository_metadata(REPO_ROOT) == ()
-    assert validate_source_provenance(REPO_ROOT) == ()
+    assert validate_source_provenance(REPO_ROOT, env={}) == ()
     assert validate_workflow_policy(REPO_ROOT) == ()
 
-    for fn in (meta_main, prov_main, wf_main, preflight_main):
+    root = ("--root", str(REPO_ROOT))
+    base = ("--base", "HEAD")
+    for fn, options in (
+        (meta_main, root),
+        (prov_main, (*root, *base)),
+        (wf_main, root),
+        (preflight_main, (*root, *base)),
+    ):
         out_json = io.StringIO()
-        assert fn(["--root", str(REPO_ROOT), "--json"], stdout=out_json) == 0
+        assert fn([*options, "--json"], stdout=out_json) == 0
         assert json.loads(out_json.getvalue())["status"] == "pass"
         out_txt = io.StringIO()
-        assert fn(["--root", str(REPO_ROOT)], stdout=out_txt) == 0
+        assert fn(list(options), stdout=out_txt) == 0
         assert "pass" in out_txt.getvalue()
         assert fn(["--help"]) == 0
         assert fn(["--bad-flag"]) == 4
 
-    # Base-diff flag also passes cleanly on HEAD in CI environments and ci.yml wires --base
-    ci_out = io.StringIO()
-    assert (
-        preflight_main(["--root", str(REPO_ROOT), "--base", "HEAD", "--json"], stdout=ci_out) == 0
+    keys = ("CI", "GITHUB_ACTIONS", "PYTHONPATH")
+    original = tuple(os.environ.get(name) for name in keys)
+    local = os.environ.copy()
+    local.pop("CI", None)
+    local.pop("GITHUB_ACTIONS", None)
+    local["PYTHONPATH"] = os.pathsep.join((str(REPO_ROOT / "src"), str(REPO_ROOT / "tools")))
+    cases: tuple[tuple[dict[str, str], tuple[str, ...], int], ...] = (
+        ({}, (), 0),
+        ({"CI": "true"}, (), 2),
+        ({"CI": "true"}, base, 0),
+        ({"GITHUB_ACTIONS": "true"}, (), 2),
+        ({"GITHUB_ACTIONS": "true"}, base, 0),
     )
-    assert json.loads(ci_out.getvalue())["status"] == "pass"
+    for flags, args, expected in cases:
+        child = subprocess.run(
+            [sys.executable, "-B", "-P", "tools/preflight.py", *root, *args, "--json"],
+            cwd=REPO_ROOT,
+            env={**local, **flags},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=HANG_GUARD_SECONDS,
+        )
+        assert tuple(os.environ.get(name) for name in keys) == original
+        assert child.returncode == expected, (flags, args, child.stdout, child.stderr)
+        assert child.stderr == ""
+        missing = [{"path": ".", "code": "missing_ci_base_ref"}] if expected else []
+        assert json.loads(child.stdout) == {
+            "gate": "preflight",
+            "scope": "public_repository",
+            "status": "refused" if expected else "pass",
+            "justified_pragma_count": 0,
+            "checks": {
+                "repository_metadata": [],
+                "source_provenance": missing,
+                "workflow_policy": [],
+                "suppression_markers": [],
+            },
+        }
+
     ci_wf = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert 'tools/preflight.py --root . --base "$BASE_SHA"' in ci_wf
 
@@ -340,18 +380,34 @@ def test_metadata_gate_refuses_a_fragment_missing_from_the_release_notes(tmp_pat
 
 
 def test_source_provenance_gate_catches_missing_headers_and_leaks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Provenance gate flags bad headers, bad sidecars, binary text and forbidden public text."""
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    repo = _copy_repo(tmp_path)
+    repo = tmp_path / "source tree"
+    (repo / "src/ordinantia").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / ".gitignore").write_text("/docs/ignored.md\n", encoding="utf-8")
+    (repo / "docs/ignored.md").write_text("Ignored note.\n", encoding="utf-8")
+    git = ("git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=t@example.invalid")
+    git_env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"]}
+    subprocess.run([*git, "init", "-q"], env=git_env, check=True, timeout=HANG_GUARD_SECONDS)
+    subprocess.run(
+        [*git, "add", "--", ".gitignore"], env=git_env, check=True, timeout=HANG_GUARD_SECONDS
+    )
+    subprocess.run(
+        [*git, "commit", "-qm", "initial rules"],
+        env=git_env,
+        check=True,
+        timeout=HANG_GUARD_SECONDS,
+    )
+    assert validate_source_provenance(repo, env={}) == ()
+    year = current_spdx_end_year()
     (repo / "src/ordinantia/bad.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "docs/bad.md").write_text("# No header\nSee .coordination/secret\n", encoding="utf-8")
     sample_html_hdr = (
         "<!--\n" + "SPDX-" + "License-Identifier: AGPL-3.0-or-later\nCommercial license available\n"
-        "© Concepts 1996–2026 Miroslav Šotek. All rights reserved.\n"
-        "© Code 2020–2026 Miroslav Šotek. All rights reserved.\n"
+        f"© Concepts 1996–{year} Miroslav Šotek. All rights reserved.\n"
+        f"© Code 2020–{year} Miroslav Šotek. All rights reserved.\n"
         "ORCID: 0009-0009-3560-0851\nContact: www.anulum.li | protoscience@anulum.li\n"
         "ORDINANTIA — provenance test\n-->\n"
     )
@@ -369,29 +425,68 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     )
     (repo / "codemeta.json.license").write_text("bad sidecar\n", encoding="utf-8")
     (repo / "docs/binary.txt").write_bytes(b"\xff\xfe\x00")
-    prov_issues = validate_source_provenance(repo)
-    codes = {i.code for i in prov_issues}
-    assert {
-        "missing_hash_header",
-        "missing_html_header",
-        "missing_license_header",
-        "forbidden_public_text",
-        "unreadable_text",
-    } <= codes
-    assert any(
-        i.path == "docs/preview.md" and i.code == "forbidden_public_text" for i in prov_issues
+    subprocess.run(
+        [*git, "add", "--", "docs/bad.md"], env=git_env, check=True, timeout=HANG_GUARD_SECONDS
     )
-    assert any(
-        i.path == "docs/forbidden_name.md" and i.code == "forbidden_public_text"
-        for i in prov_issues
+    prov_issues = validate_source_provenance(repo, env={})
+    assert len(prov_issues) == 8
+    assert {(issue.path, issue.code) for issue in prov_issues} == {
+        ("src/ordinantia/bad.py", "missing_hash_header"),
+        ("codemeta.json.license", "missing_license_header"),
+        ("docs/bad.md", "missing_html_header"),
+        ("docs/bad.md", "forbidden_public_text"),
+        ("docs/preview.md", "forbidden_public_text"),
+        ("docs/forbidden_name.md", "forbidden_public_text"),
+        ("docs/forbidden_ai.md", "forbidden_public_text"),
+        ("docs/binary.txt", "unreadable_text"),
+    }
+    output = io.StringIO()
+    assert prov_main(["--root", str(repo), "--base", "HEAD"], stdout=output) == 2
+    assert output.getvalue() == "source_provenance: refused\n"
+
+    original = (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS"))
+    local = os.environ.copy()
+    local.pop("CI", None)
+    local.pop("GITHUB_ACTIONS", None)
+    local["PYTHONPATH"] = str(REPO_ROOT / "tools")
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-P",
+            "tools/check_source_provenance.py",
+            "--root",
+            str(repo),
+            "--json",
+        ],
+        cwd=REPO_ROOT,
+        env=local,
+        capture_output=True,
+        text=True,
+        timeout=HANG_GUARD_SECONDS,
+        check=False,
     )
-    assert any(
-        i.path == "docs/forbidden_ai.md" and i.code == "forbidden_public_text" for i in prov_issues
-    )
-    assert prov_main(["--root", str(repo)], stdout=io.StringIO()) == 2
+    assert (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS")) == original
+    assert child.returncode == 2 and child.stderr == ""
+    assert json.loads(child.stdout) == {
+        "gate": "source_provenance",
+        "status": "refused",
+        "reasons": [{"path": issue.path, "code": issue.code} for issue in prov_issues],
+    }
 
     # Image metadata hygiene gate: skip only pixel data; fail closed on cap/structure/unknown errors
-    img_repo = _copy_repo(tmp_path / "img_meta")
+    img_repo = tmp_path / "img_meta"
+    (img_repo / "docs/assets").mkdir(parents=True)
+    for control in (
+        "README.md",
+        "pyproject.toml",
+        "codemeta.json.license",
+        "LICENSE",
+        "src/ordinantia/py.typed",
+    ):
+        destination = img_repo / control
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / control, destination)
     png_sig = b"\x89PNG\r\n\x1a\n"
 
     def _png_chunk(kind: bytes, body: bytes) -> bytes:
@@ -587,7 +682,7 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
     (img_repo / "docs/assets/svg_split.svg").write_bytes(
         b"<svg><desc>Ink<!-- split -->scape 1.3</desc></svg>"
     )
-    img_issues = validate_source_provenance(img_repo)
+    img_issues = validate_source_provenance(img_repo, env={})
     flagged = {(i.path, i.code) for i in img_issues}
     expected_flagged = {
         "docs/assets/r1_text.png",
@@ -662,45 +757,67 @@ def test_source_provenance_gate_catches_missing_headers_and_leaks(
 
 
 def test_source_provenance_diff_aware_2026_to_2027_boundary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Unchanged 2026 files pass in 2027 while touched/CI-diffed/renamed files require 2027."""
-    monkeypatch.delenv("CI", raising=False)
-    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     end_2026 = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
     start_2027 = datetime(2027, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert current_spdx_end_year(end_2026) == 2026
     assert current_spdx_end_year(start_2027) == 2027
 
-    repo = _copy_repo(tmp_path / "git_boundary")
-    # Freeze the five historical inputs even after their live headers advance.
-    for name in (
+    repo = tmp_path / "year boundary"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        """Run Git in this fixture with no inherited index or worktree settings."""
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@example.invalid",
+                *args,
+            ],
+            env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=HANG_GUARD_SECONDS,
+        )
+        return result.stdout.strip()
+
+    # Preserve the five historical inputs as the checked files advance.
+    historical = (
         "README.md",
         "src/ordinantia/__init__.py",
         "src/ordinantia/jcs.py",
         "tools/preflight.py",
         "codemeta.json.license",
-    ):
+    )
+    for name in historical:
         path = repo / name
-        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = (REPO_ROOT / name).read_text(encoding="utf-8").splitlines(keepends=True)
         header = re.sub(r"((?:1996|2020)[–-])[0-9]{4}", r"\g<1>2026", "".join(lines[:9]))
         path.write_text(header + "".join(lines[9:]), encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True
-    )
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "baseline"], check=True)
+    shutil.copyfile(REPO_ROOT / ".editorconfig", repo / ".editorconfig")
+    git("init", "-q")
+    git("add", "--", *historical, ".editorconfig")
+    git("commit", "-qm", "baseline")
 
     # A first CI push has no parent. Every tracked path is new on that push.
     initial = validate_source_provenance(
         repo, now_utc=start_2027, base_ref="HEAD", env={"CI": "true"}
     )
-    assert any(i.path == "README.md" and i.code == "stale_header_year" for i in initial)
+    assert {(i.path, i.code) for i in initial} == {
+        (name, "stale_header_year") for name in historical
+    }
 
     # All untouched 2026 tracked files pass on 2027-01-01T00:00:00Z
-    assert validate_source_provenance(repo, now_utc=start_2027) == ()
+    assert validate_source_provenance(repo, now_utc=start_2027, env={}) == ()
 
     # Future 2027 header is rejected on 2026-12-31T23:59:59Z; mismatched Concepts/Code rejected
     py_path = repo / "src/ordinantia/__init__.py"
@@ -709,12 +826,12 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     py_path.write_text(py_2027, encoding="utf-8")
     assert any(
         i.path == "src/ordinantia/__init__.py" and i.code == "missing_hash_header"
-        for i in validate_source_provenance(repo, now_utc=end_2026)
+        for i in validate_source_provenance(repo, now_utc=end_2026, env={})
     )
     py_path.write_text(py_orig.replace("1996–2026", "1996–2027"), encoding="utf-8")
     assert any(
         i.path == "src/ordinantia/__init__.py" and i.code == "missing_hash_header"
-        for i in validate_source_provenance(repo, now_utc=start_2027)
+        for i in validate_source_provenance(repo, now_utc=start_2027, env={})
     )
     py_path.write_text(py_orig, encoding="utf-8")
 
@@ -724,7 +841,7 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     lic_path.write_text(lic_orig.replace("1996-2026", "1996-2027"), encoding="utf-8")
     assert any(
         i.path == "codemeta.json.license" and i.code == "missing_license_header"
-        for i in validate_source_provenance(repo, now_utc=start_2027)
+        for i in validate_source_provenance(repo, now_utc=start_2027, env={})
     )
     lic_path.write_text(lic_orig, encoding="utf-8")
 
@@ -734,7 +851,7 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     py_path.write_text(py_orig + "\n", encoding="utf-8")
     md_path.write_text(md_orig + "\n", encoding="utf-8")
     lic_path.write_text(lic_orig + "\n", encoding="utf-8")
-    stale = {(i.path, i.code) for i in validate_source_provenance(repo, now_utc=start_2027)}
+    stale = {(i.path, i.code) for i in validate_source_provenance(repo, now_utc=start_2027, env={})}
     assert stale == {
         ("src/ordinantia/__init__.py", "stale_header_year"),
         ("README.md", "stale_header_year"),
@@ -754,17 +871,15 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         .replace("2020-2026", "2020-2027"),
         encoding="utf-8",
     )
-    assert validate_source_provenance(repo, now_utc=start_2027) == ()
+    assert validate_source_provenance(repo, now_utc=start_2027, env={}) == ()
     explicit = validate_source_provenance(
         repo, now_utc=start_2027, touched_paths={"src/ordinantia/jcs.py"}
     )
     assert [(i.path, i.code) for i in explicit] == [("src/ordinantia/jcs.py", "stale_header_year")]
 
-    # Restore clean working tree for B1-B4 probes
-    subprocess.run(["git", "-C", str(repo), "checkout", "--", "."], check=True)
-    base_sha = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    git("restore", "--", "src/ordinantia/__init__.py", "README.md", "codemeta.json.license")
+    assert not git("status", "--porcelain")
+    base_sha = git("rev-parse", "HEAD")
 
     # B1: In CI without --base, fail closed (never pass silently!)
     assert [
@@ -781,11 +896,12 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     committed = repo / "tools/probe_committed.py"
     committed_2026 = py_orig
     committed.write_text(committed_2026, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "rm", "-q", ".editorconfig"], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "tools/probe_committed.py"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-q", "-m", "add committed 2026 probe"], check=True
-    )
+    missing_path = (".editorconfig", "missing_required_path")
+    assert missing_path not in {(i.path, i.code) for i in validate_repository_metadata(repo)}
+    git("rm", "-q", ".editorconfig")
+    git("add", "--", "tools/probe_committed.py")
+    git("commit", "-qm", "add committed 2026 probe")
+    assert missing_path in {(i.path, i.code) for i in validate_repository_metadata(repo)}
     ci_issues = validate_source_provenance(
         repo, now_utc=start_2027, base_ref=base_sha, env={"CI": "true"}
     )
@@ -794,14 +910,15 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
     )
     # Updating committed file to 2027 passes against base_sha in 2027
     committed.write_text(py_2027, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "tools/probe_committed.py"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "bump probe to 2027"], check=True)
+    git("add", "--", "tools/probe_committed.py")
+    git("commit", "-qm", "bump probe to 2027")
     assert (
         validate_source_provenance(repo, now_utc=start_2027, base_ref=base_sha, env={"CI": "true"})
         == ()
     )
     # Non-git directory with explicit base_ref fails closed
-    non_git = _copy_repo(tmp_path / "non_git_base")
+    non_git = tmp_path / "non_git_base"
+    non_git.mkdir()
     assert [i.code for i in validate_source_provenance(non_git, base_ref="HEAD~1", env={})] == [
         "git_diff_failed"
     ]
@@ -815,22 +932,40 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         i.path == "tools/probe_pkg/probe_mod.py" and i.code == "stale_header_year"
         for i in pkg_issues
     )
-    shutil.rmtree(probe_pkg)
+    (probe_pkg / "probe_mod.py").unlink()
+    probe_pkg.rmdir()
 
-    # Exercise the destination of a real rename and a staged copy.
-    shutil.copyfile(repo / "tools/preflight.py", repo / "tools/copied.py")
-    subprocess.run(["git", "-C", str(repo), "add", "tools/copied.py"], check=True)
-    subprocess.run(
-        ["git", "-C", str(repo), "mv", "src/ordinantia/__init__.py", "src/ordinantia/moved_mod.py"],
-        check=True,
+    # Compare the destinations while staged and again in committed history.
+    before_move = git("rev-parse", "HEAD")
+    copied, moved = "tools/copied.py", "src/ordinantia/moved_mod.py"
+    source = repo / "tools/preflight.py"
+    original = source.read_bytes()
+    shutil.copyfile(source, repo / copied)
+    git("add", "--", copied)
+    git("mv", "--", "src/ordinantia/__init__.py", moved)
+    destinations = {(name, "stale_header_year") for name in (moved, copied)}
+    staged = validate_source_provenance(repo, now_utc=start_2027, env={})
+    assert {(i.path, i.code) for i in staged} == destinations
+    git("commit", "-qm", "copy and rename")
+    assert not git("status", "--porcelain")
+    in_ci = {"GITHUB_ACTIONS": "true"}
+    published = validate_source_provenance(
+        repo, now_utc=start_2027, base_ref=before_move, env=in_ci
     )
-    mv_issues = validate_source_provenance(repo, now_utc=start_2027, env={})
-    assert any(
-        i.path == "src/ordinantia/moved_mod.py" and i.code == "stale_header_year" for i in mv_issues
+    assert {(i.path, i.code) for i in published} == destinations
+    for name in (copied, moved):
+        path = repo / name
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        header = (
+            "".join(lines[:7]).replace("1996–2026", "1996–2027").replace("2020–2026", "2020–2027")
+        )
+        path.write_text(header + "".join(lines[7:]), encoding="utf-8")
+    git("add", "--", copied, moved)
+    git("commit", "-qm", "update destination headers")
+    assert (
+        validate_source_provenance(repo, now_utc=start_2027, base_ref=before_move, env=in_ci) == ()
     )
-    assert any(i.path == "tools/copied.py" and i.code == "stale_header_year" for i in mv_issues)
-    assert not any(i.path == "src/ordinantia/__init__.py" for i in mv_issues)
-    subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "HEAD"], check=True)
+    assert source.read_bytes() == original
 
     # B4: Git failures & option-injection hardening (--base starting with '-') fail closed
     probe_out = tmp_path / "injected_output.txt"
@@ -841,22 +976,42 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         )
     ] == ["invalid_base_ref"]
     assert not probe_out.exists()
-    pref_code, pref_payload = run_preflight(repo, base_ref=f"--output={probe_out}")
+    pref_code, pref_payload = run_preflight(REPO_ROOT, base_ref=f"--output={probe_out}")
     assert pref_code == 2
     assert pref_payload["status"] == "refused"
     assert not probe_out.exists()
-    with monkeypatch.context() as mp:
-        mp.setenv("CI", "true")
-        ci_no_base = io.StringIO()
-        assert preflight_main(["--root", str(REPO_ROOT), "--json"], stdout=ci_no_base) == 2
-        assert "missing_ci_base_ref" in ci_no_base.getvalue()
-        ci_with_base = io.StringIO()
-        assert (
-            preflight_main(
-                ["--root", str(REPO_ROOT), "--base", "HEAD", "--json"], stdout=ci_with_base
-            )
-            == 0
+    first = (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS"), os.environ.get("PATH"))
+    hosted = {
+        **os.environ,
+        "CI": "true",
+        "GITHUB_ACTIONS": "true",
+        "PYTHONPATH": os.pathsep.join((str(REPO_ROOT / "tools"), str(REPO_ROOT / "src"))),
+    }
+    for args, expected in (((), 2), (("--base", "HEAD"), 0)):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-P",
+                "tools/preflight.py",
+                "--root",
+                str(REPO_ROOT),
+                "--json",
+                *args,
+            ],
+            cwd=REPO_ROOT,
+            env=hosted,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=HANG_GUARD_SECONDS,
         )
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        assert result.stderr == ""
+        report = json.loads(result.stdout)
+        assert report["status"] == ("refused" if expected else "pass")
+        missing = [{"path": ".", "code": "missing_ci_base_ref"}] if expected else []
+        assert report["checks"]["source_provenance"] == missing
 
     assert [
         i.code
@@ -865,22 +1020,41 @@ def test_source_provenance_diff_aware_2026_to_2027_boundary(
         )
     ] == ["git_diff_failed"]
 
-    unrelated = subprocess.check_output(
-        ["git", "-C", str(repo), "commit-tree", "HEAD^{tree}", "-m", "unrelated root"],
-        text=True,
-    ).strip()
+    unrelated = git("commit-tree", "HEAD^{tree}", "-m", "unrelated root")
     assert [
         i.code
         for i in validate_source_provenance(repo, now_utc=start_2027, base_ref=unrelated, env={})
     ] == ["git_diff_failed"]
 
-    broken = _copy_repo(tmp_path / "broken_git")
+    broken = tmp_path / "broken_git"
+    broken.mkdir()
     (broken / ".git").write_text("gitdir: /nonexistent/broken/gitdir\n", encoding="utf-8")
     assert [i.code for i in validate_source_provenance(broken, env={})] == ["git_status_failed"]
 
-    with monkeypatch.context() as mp:
-        mp.setenv("PATH", "")
-        assert validate_source_provenance(repo, now_utc=start_2027, base_ref="HEAD", env={}) == ()
+    # Give the public function its explicit time input in a process without Git on PATH.
+    code = """
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+from check_source_provenance import validate_source_provenance
+issues = validate_source_provenance(
+    Path(sys.argv[1]), now_utc=datetime.fromisoformat(sys.argv[2]), base_ref="HEAD", env={}
+)
+print(json.dumps([(issue.path, issue.code) for issue in issues]))
+"""
+    check = subprocess.run(
+        [sys.executable, "-B", "-P", "-c", code, str(repo), start_2027.isoformat()],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": "", "PYTHONPATH": str(REPO_ROOT / "tools")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=HANG_GUARD_SECONDS,
+    )
+    assert check.returncode == 0 and check.stderr == ""
+    assert json.loads(check.stdout) == []
+    assert first == (os.environ.get("CI"), os.environ.get("GITHUB_ACTIONS"), os.environ.get("PATH"))
 
 
 def test_workflow_policy_gate_catches_missing_extra_write_timeout_and_unpinned(
@@ -980,7 +1154,7 @@ def test_metadata_gate_handles_absent_manifest_files(tmp_path: Path) -> None:
 
 
 def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declarations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """Griffe API gate catches undeclared breaks, honours Unreleased Changed/Removed, fails safe."""
     repo = tmp_path / "api_repo"
@@ -1147,9 +1321,38 @@ def test_api_breaks_gate_enforces_griffe_compatibility_and_changelog_declaration
     (repo / "CHANGELOG.md").write_text(changelog_base, encoding="utf-8")
 
     # 6. Read the baseline without an external Git binary.
-    with monkeypatch.context() as mp:
-        mp.setenv("PATH", "")
-        assert check_api_breaks(repo, base="HEAD", package="demo") == (1, ("demo.legacy",))
+    expected = (1, ("demo.legacy",))
+    assert check_api_breaks(repo, base="HEAD", package="demo") == expected
+    original_path = os.environ.get("PATH")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-P",
+            "tools/check_api_breaks.py",
+            "--root",
+            str(repo),
+            "--package",
+            "demo",
+            "--base",
+            "HEAD",
+            "--json",
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PATH": "", "PYTHONPATH": str(REPO_ROOT / "src")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=HANG_GUARD_SECONDS,
+    )
+    assert os.environ.get("PATH") == original_path
+    assert result.returncode == expected[0], result.stderr
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {
+        "gate": "api_breaks",
+        "status": "breaking",
+        "details": list(expected[1]),
+    }
 
     assert api_main(["--help"], stdout=io.StringIO()) == 0
     assert api_main(["--unknown-flag"], stdout=io.StringIO()) == 4
@@ -1297,29 +1500,48 @@ def test_locked_release_build_and_dependency_review() -> None:
     assert backend + " " in (REPO_ROOT / "requirements-dev.txt").read_text()
 
 
-def test_release_permissions_preserve_contents(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_release_permissions_preserve_contents(tmp_path: Path) -> None:
     """Canonicalise pure files only and preserve every byte covered by RECORD."""
-    wheel = tmp_path / "package.whl"
+    wheel = tmp_path / "build output" / "package.whl"
+    wheel.parent.mkdir()
     outputs = set()
     for mode in (0o600, 0o644, 0o664, 0o755):
         with zipfile.ZipFile(wheel, "w") as archive:
-            entry = zipfile.ZipInfo("module.py")
+            entry = zipfile.ZipInfo("module.py", (2024, 6, 1, 10, 0, 2))
+            entry.compress_type = zipfile.ZIP_DEFLATED
             entry.external_attr = (0o100000 | mode) << 16
             archive.writestr(entry, b"content")
-            record = zipfile.ZipInfo("example.dist-info/RECORD")
+            record = zipfile.ZipInfo("example.dist-info/RECORD", (2024, 6, 1, 10, 0, 4))
             record.external_attr = 0o100664 << 16
             archive.writestr(record, b"record")
         original = wheel.read_bytes()
+        command = subprocess.run(
+            [sys.executable, "-B", str(REPO_ROOT / "tools/normalize_wheel.py"), str(wheel)],
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            timeout=HANG_GUARD_SECONDS,
+        )
+        assert command.stdout == b""
         if mode == 0o755:
+            assert command.returncode == 1
+            assert command.stderr.rstrip().endswith(
+                b"ValueError: unexpected wheel member mode for module.py"
+            )
+            assert wheel.read_bytes() == original
             with pytest.raises(ValueError, match="unexpected wheel member mode"):
                 normalize(wheel)
             assert wheel.read_bytes() == original
             continue
-        monkeypatch.setattr(sys, "argv", ["normalize_wheel.py", str(wheel)])
-        runpy.run_path(str(REPO_ROOT / "tools/normalize_wheel.py"), run_name="__main__")
+        assert command.returncode == 0
+        assert command.stderr == b""
         with zipfile.ZipFile(wheel) as result:
+            assert result.namelist() == ["module.py", "example.dist-info/RECORD"]
+            module, metadata = result.infolist()
+            assert module.date_time == (2024, 6, 1, 10, 0, 2)
+            assert metadata.date_time == (2024, 6, 1, 10, 0, 4)
+            assert module.compress_type == zipfile.ZIP_DEFLATED
+            assert metadata.compress_type == zipfile.ZIP_STORED
             assert [result.read(i) for i in result.infolist()] == [b"content", b"record"]
             assert all(i.external_attr >> 16 == 0o100644 for i in result.infolist())
         outputs.add(wheel.read_bytes())

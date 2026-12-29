@@ -12,7 +12,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import runpy
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -35,6 +37,7 @@ from ordinantia.crypto import (
 )
 from ordinantia.generators import _slovak_z_preposition
 from ordinantia.jcs import canonicalise_jcs, jcs_sha256
+from tests.hang_guard import HANG_GUARD_SECONDS
 
 _JCS_SCALARS = st.one_of(
     st.none(),
@@ -119,9 +122,22 @@ MerkleLogStateMachine.TestCase.settings = settings(
 TestMerkleLogStateMachine = MerkleLogStateMachine.TestCase
 
 
-def test_offline_core_benchmark_runner_produces_timings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _run_benchmark_cli(
+    script: Path, package: Path, iterations: int
+) -> subprocess.CompletedProcess[str]:
+    """Run the original script with only the selected package copy on PYTHONPATH."""
+    return subprocess.run(
+        [sys.executable, "-B", "-P", str(script), "--iterations", str(iterations)],
+        cwd=script.parents[1],
+        env={**os.environ, "PYTHONPATH": str(package.parent)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=HANG_GUARD_SECONDS,
+    )
+
+
+def test_offline_core_benchmark_runner_produces_timings(tmp_path: Path) -> None:
     """Deterministic offline benchmark module runs cleanly and rejects non-positive iterations."""
     bench_path = Path(__file__).resolve().parents[1] / "benchmarks/bench_offline_core.py"
     spec = importlib.util.spec_from_file_location("bench_offline_core", bench_path)
@@ -157,14 +173,36 @@ def test_offline_core_benchmark_runner_produces_timings(
     with pytest.raises(ValueError, match="iterations must be >= 1"):
         mod.run_benchmarks(iterations=0)
 
-    monkeypatch.setattr(sys, "argv", [str(bench_path), "--iterations", "10"])
-    with pytest.raises(SystemExit) as exit_status:
-        runpy.run_path(str(bench_path), run_name="__main__")
-    assert exit_status.value.code == 0
-    rows = json.loads(capsys.readouterr().out)["measurements"]
+    source = bench_path.parents[1] / "src/ordinantia"
+    skip_cache = shutil.ignore_patterns("__pycache__", "*.pyc")
+    valid = shutil.copytree(source, tmp_path / "valid/other/ordinantia", ignore=skip_cache)
+    malformed = shutil.copytree(source, tmp_path / "malformed/other/ordinantia", ignore=skip_cache)
+    namespaces = malformed / "examples/synthetic_registries/namespaces.json"
+    namespaces.write_text('{"namespaces": []}', encoding="utf-8")
+
+    original_path = os.environ.get("PYTHONPATH")
+    success = _run_benchmark_cli(bench_path, valid, iterations=10)
+    assert success.returncode == 0, success.stderr
+    assert success.stderr == ""
+    cli_report = json.loads(success.stdout)
+    assert cli_report["benchmark"] == "ordinantia_offline_core"
+    assert cli_report["iterations"] == 10
+    rows = cli_report["measurements"]
+    assert rows["jcs_canonicalise_and_digest"]["count"] == 10
+    assert rows["merkle_32_leaf_root_and_verify"]["count"] == 10
     assert rows["synthetic_registry_validate"]["count"] == 2
-    assert rows["synthetic_registry_validate"]["standard_uncertainty_us"] >= 0
-    (tmp_path / "namespaces.json").write_text('{"namespaces": []}', encoding="utf-8")
-    monkeypatch.setattr(mod, "SYNTHETIC_REGISTRY_DIR", tmp_path)
-    with pytest.raises(RuntimeError, match="synthetic registry validation failed"):
-        mod.run_benchmarks(iterations=1)
+    registry = rows["synthetic_registry_validate"]
+    assert registry["standard_uncertainty_us"] >= 0
+    first, second = registry["samples_ns"]
+    assert registry["standard_uncertainty_us"] == pytest.approx(abs(first - second) / 2000)
+    assert registry["mean_us"] == pytest.approx((first + second) / 2000)
+    assert registry["median_us"] == registry["mean_us"]
+
+    refusal = _run_benchmark_cli(bench_path, malformed, iterations=1)
+    assert os.environ.get("PYTHONPATH") == original_path
+    assert refusal.returncode == 1
+    assert refusal.stdout == ""
+    assert refusal.stderr.splitlines()[-1] == (
+        "RuntimeError: synthetic registry validation failed: "
+        "('VAL-02: namespaces.json must define a non-empty namespaces list',)"
+    )
