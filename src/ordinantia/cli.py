@@ -480,6 +480,23 @@ def _plan_command(args: argparse.Namespace, stream: TextIO) -> int:
     """Emit a private revision or a sequence receipt."""
     from ordinantia.jcs import canonicalise_jcs, rigor_json
 
+    if args.work_command == "plan-timing":
+        from ordinantia.plan_timing import plan_timing
+
+        report = plan_timing(
+            args.file,
+            expected=args.expect_sha256,
+            registry=args.closed_plan,
+            registry_pin=args.expect_registry_sha256,
+            schema_pin=args.expect_work_schema_sha256,
+            start=args.start_utc,
+            item_id=args.item_id,
+            include_all=args.all_items,
+            compact_paths=args.compact_paths,
+        )
+        stream.write(rigor_json(report) + "\n")
+        return 2 if report["findings"] else 0
+
     if args.work_command in {"plan-head", "plan-advance"}:
         from ordinantia.plan_sequence import HistorySchemaMismatch, advance_plan, plan_head
 
@@ -545,7 +562,7 @@ def _follow_up_command(args: argparse.Namespace, stream: TextIO) -> int:
     return 0
 
 
-_PLAN_COMMANDS = frozenset({"plan-head", "plan-advance", "plan-write", "plan-read"})
+_PLAN_COMMANDS = frozenset({"plan-head", "plan-advance", "plan-write", "plan-read", "plan-timing"})
 
 
 def _refused_input(command: str) -> dict[str, object]:
@@ -705,6 +722,7 @@ def _run_work_namespace(args: argparse.Namespace, *, stream: TextIO) -> int:
         "plan-head",
         "plan-advance",
         "plan-read",
+        "plan-timing",
         "plan-write",
         "review-drafts",
         "why",
@@ -841,6 +859,27 @@ def build_work_subcommands(parser: argparse.ArgumentParser) -> None:
                 help="Resolve local @names and fill missing technical fields for new drafts.",
             )
             plan.add_argument("--output", type=Path, required=True)
+
+    timing = sub.add_parser(
+        "plan-timing",
+        help="Calculate critical paths and deadline slack for an offline plan.",
+        description="Assume all tasks remain outstanding and available capacity is unlimited.",
+    )
+    timing.add_argument("--file", type=Path, required=True, help="Path to a native plan revision.")
+    timing.add_argument("--expect-sha256", required=True, help="Digest of the reviewed revision.")
+    timing.add_argument("--closed-plan", type=Path, required=True, help="Registry directory.")
+    timing.add_argument("--expect-registry-sha256", required=True, help="Registry digest.")
+    timing.add_argument("--expect-work-schema-sha256", required=True, help="Work schema digest.")
+    timing.add_argument("--start-utc", required=True, help="UTC start of the scenario ending in Z.")
+    detail = timing.add_mutually_exclusive_group()
+    detail.add_argument("--item-id", help="Include timing for this item.")
+    detail.add_argument("--all-items", action="store_true", help="Include timing for every item.")
+    timing.add_argument(
+        "--compact-paths",
+        action="store_true",
+        help="Use shorter one-based paths when the receiver holds the same revision.",
+    )
+    timing.add_argument("--json", action="store_true", default=True)
 
     for name, description in (
         ("plan-head", "Return the base token of a private local plan directory."),

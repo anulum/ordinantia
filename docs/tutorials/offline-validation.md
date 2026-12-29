@@ -74,3 +74,67 @@ python3 -B tools/preflight.py --root . --base HEAD --json
 Preflight verifies repository metadata, diff-aware SPDX copyright headers,
 lossless image metadata hygiene, work-graph store isolation, workflow security
 policy, and zero suppression markers.
+
+## 4. Check critical paths and deadlines
+
+Suppose the longest chain takes nine hours. A separate three-hour chain
+must finish within two and a half hours. Its last task has six hours of
+slack against the project finish, yet misses its own deadline by half
+an hour. The two margins answer different questions.
+
+Use a private native revision from `plan-write`. Supply the reviewed
+file, registry and schema digests. Set the starting instant explicitly
+in UTC. Keep the output private because paths contain item identifiers.
+
+```bash
+ordinantia plan-timing --file "$revision" --expect-sha256 "$revision_sha256" \
+  --closed-plan "$registries" --expect-registry-sha256 "$registry_sha256" \
+  --expect-work-schema-sha256 "$schema_sha256" --start-utc 2026-12-31T23:00:00Z
+```
+
+Use `synapse work plan-timing` with the same arguments in a paired
+installation. The default summary shows one longest path and one path
+to the tightest hard deadline. Equal paths use the smallest item ID at
+each tie. Add `--item-id ID` to inspect one item or `--all-items` for the
+full schedule. The calculation always covers the complete graph.
+
+When both readers have the same revision, add `--compact-paths` to
+replace long paths with one-based positions in the file. Short results
+keep their original form. Positions refer to file order, even if the
+schedule lists tasks in a different order. With the wrong revision they
+can point to different tasks.
+
+For a checked round trip, retain the full report digest independently.
+Compute it with `ordinantia.jcs.rigor_canonical_digest` on the parsed
+report. The trailing newline from the command is outside this digest.
+Pass the decoded result in either form to
+`ordinantia.plan_timing.expand_timing(path, report, expected=file_sha256, expected_digest=full_digest)`.
+The function checks the file and returns the complete report. The
+`expanded_sha256` field alone cannot establish which answer you expected.
+
+| Result | Interpretation |
+| --- | --- |
+| `work_seconds` | Sum of estimates, counting each task once |
+| `duration_seconds` | Time to finish with unlimited parallel work |
+| `project_slack_seconds` | Delay possible without moving the end of the graph |
+| `own_due_slack_seconds` | Margin to the item's own hard or soft date |
+| `hard_slack_seconds` | Margin to the tightest hard date on this item or a dependent |
+| `limiting_deadline` | ID of the item that sets that hard date |
+
+Times use decimal strings in seconds. Start and finish offsets are
+relative to the chosen instant. A negative margin means the date is
+already out of reach under these assumptions. Zero leaves no margin.
+A missing deadline yields `null`. Soft dates do not constrain prerequisites.
+
+The model treats all work as outstanding. Containers add no hours.
+A programme contributes its own estimate after its prerequisites.
+Review `early_handoffs_assumed_done` for edges that may allow earlier
+handover. The model waits for completion on these edges. Check
+`unassigned_obligations` for duties with no task estimate in the graph.
+Capacity, calendars, external waits and work already completed can change
+the dates. No item is assigned or reordered.
+
+Exit `0` reports a projection, even for late tasks. Exit `2` lists
+review findings and withholds timing. Exit `4` means the input cannot
+be used. Check the pins, the item ID and the UTC timestamp. Calculations
+that would lose precision at 34 significant decimal digits stop.

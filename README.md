@@ -268,6 +268,12 @@ ordinantia plan-read --file v1.json --expect-sha256 "$sha"
 ordinantia brief "$item" --plan v1.json --expect-sha256 "$sha"
 ```
 
+Use `plan-timing` on a complete revision to compare project slack with
+the margin to a hard deadline. Set the start in UTC and supply the same
+registry and schema digests as for a closed review. Add `--item-id` to
+see which deadline limits a prerequisite. The calculation assumes all
+work is outstanding. See the [timing example](docs/tutorials/offline-validation.md#4-check-critical-paths-and-deadlines).
+
 For a new plan, add `--compose` to the write command to use local IDs
 such as `@build` in the draft. Use them for parents, edge targets and
 `binding.item` condition values. This works on every gate with a condition,
