@@ -814,6 +814,42 @@ def test_migration_grade_cli(tmp_path: Path) -> None:
         assert any(i["rule"] == "VAL-00" for i in check(2))
 
 
+def test_completed_gate_sequence() -> None:
+    """Keep separate findings when explicit gates coexist with a legacy entry."""
+    bundle = _clean_bundle()
+    row = cast(list[dict[str, object]], bundle["items"])[0]
+    build = ConditionExpression.build
+    legacy = {"gate_id": "legacy"}
+    reason = {
+        "gate_id": "no_exception",
+        "kind": "condition",
+        "condition": build("eq", reference="checks.reason", value=None).to_dict(),
+    }
+    passed = {
+        "gate_id": "tests",
+        "condition": build("eq", reference="checks.passed", value=True).to_dict(),
+    }
+    unknown = "fail-closed condition: unresolved condition observation"
+    negative = "acceptance condition false"
+
+    def check(*details: str) -> None:
+        expected = [("VAL-03", "ALPHA-1", detail) for detail in details]
+        actual = [(f.rule, f.subject, f.detail) for f in validate_work_bundle(bundle)]
+        assert actual == expected, "VAL-03 must preserve each failed gate in declaration order"
+
+    row["gate_context"] = {"checks": {"passed": False}}
+    row["acceptance"] = [legacy]
+    check()
+    row["acceptance"] = [legacy, reason, passed]
+    check(unknown, negative)
+    row["acceptance"] = [passed, legacy, reason]
+    check(negative, unknown)
+    row["gate_context"] = {"checks": {"passed": False, "reason": None}}
+    check(negative)
+    row["gate_context"] = {"checks": {"passed": True, "reason": None}}
+    check()
+
+
 def test_completed_gate_observations() -> None:
     """Missing data stays unknown under negation and cannot stand in for another item."""
     build = ConditionExpression.build
