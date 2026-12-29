@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from ordinantia.compose import compose_drafts
-from ordinantia.jcs import canonicalise_jcs, jcs_sha256, rigor_json
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256, rigor_json, unique_keys
 from ordinantia.obligations import follow_up
 from ordinantia.records import (
     INTAKE_LIMIT,
@@ -30,7 +30,6 @@ from ordinantia.records import (
     check_text,
     decode_record,
     has_instruction_signal,
-    unique_keys,
 )
 from ordinantia.records import Record as Record
 from ordinantia.records import read_record as read_record

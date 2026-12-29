@@ -20,9 +20,8 @@ from pathlib import Path
 from typing import Final, Protocol, cast, runtime_checkable
 
 from ordinantia.condition_dsl import ConditionExpression
-from ordinantia.jcs import rigor_canonical_digest
+from ordinantia.jcs import rigor_canonical_digest, unique_keys
 from ordinantia.publication_gate import PRACTICE_ROWS
-from ordinantia.records import unique_keys
 
 PACK_COMPONENT_SCHEMA_VERSION: Final = "1.0"
 PACK_SCHEMA_VERSION: Final = "1.1"

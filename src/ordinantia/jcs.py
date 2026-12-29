@@ -121,6 +121,14 @@ def canonicalise_jcs(value: object) -> str:
     raise TypeError(f"unsupported JSON value type: {type(value).__name__}")
 
 
+def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject ambiguous JSON before interpreting references or digests."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
 def jcs_sha256(value: object) -> str:
     """Return lowercase 64-hex SHA-256 of the RFC 8785 UTF-8 representation."""
     return hashlib.sha256(canonicalise_jcs(value).encode("utf-8")).hexdigest()

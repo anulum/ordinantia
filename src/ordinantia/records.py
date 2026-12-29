@@ -15,7 +15,7 @@ import unicodedata
 from pathlib import Path
 from typing import cast
 
-from ordinantia.jcs import canonicalise_jcs
+from ordinantia.jcs import canonicalise_jcs, unique_keys
 
 type Record = dict[str, object]
 
@@ -61,14 +61,6 @@ def check_text(value: object) -> None:
     elif isinstance(value, list):
         for entry in cast(list[object], value):
             check_text(entry)
-
-
-def unique_keys(pairs: list[tuple[str, object]]) -> Record:
-    """Reject ambiguous JSON before interpreting references or digests."""
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate key")
-    return result
 
 
 def read_record(path: Path) -> Record:

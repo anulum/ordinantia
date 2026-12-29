@@ -27,8 +27,7 @@ from urllib.parse import urlsplit
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ordinantia import __version__, generators
-from ordinantia.jcs import canonicalise_jcs, jcs_sha256
-from ordinantia.records import unique_keys
+from ordinantia.jcs import canonicalise_jcs, jcs_sha256, unique_keys
 from ordinantia.standard_packs import ED25519_SIGNATURE_MESSAGE_PREFIX
 
 Document = dict[str, object]
