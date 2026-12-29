@@ -827,28 +827,58 @@ def test_parent_closure(kind: str, reverse: bool) -> None:
     bundle = _clean_bundle()
     rows = cast(list[dict[str, object]], bundle["items"])
     parent, child = rows[1:3]
-    parent["kind"] = kind
+    parent.update({"kind": kind, "class": "feature", "intake": "plan:2"})
     parent.pop("children")
     child["parent"] = parent["id"]
     if reverse:
         rows.reverse()
 
-    def blocked() -> list[str]:
-        return [
-            finding.subject for finding in validate_work_bundle(bundle) if finding.rule == "VAL-18"
-        ]
+    def blocked() -> list[tuple[str, str]]:
+        return [(f.rule, f.subject) for f in validate_work_bundle(bundle)]
 
-    assert blocked() == ["ALPHA-2"], "native parent alone must block closure"
+    expected = [("VAL-18", "ALPHA-2")]
+    assert blocked() == expected, "native parent alone must block closure"
     assert "children" not in parent
     parent["children"] = ["ALPHA-1"]
-    assert blocked() == ["ALPHA-2"]
+    assert blocked() == expected
     parent["children"] = ["ALPHA-1", "ALPHA-3"]
-    assert blocked() == ["ALPHA-2"]
-    child["state"] = "done"
+    assert blocked() == expected
+    child.update(state="done", receipt=copy.deepcopy(parent["receipt"]))
     assert blocked() == []
     child["state"] = "ready"
+    del child["receipt"]
     parent["state"] = "ready"
     assert blocked() == []
+
+
+@pytest.mark.parametrize("kind", ["container", "programme"])
+def test_closed_parent_requires_every_child(kind: str) -> None:
+    """Closing a parent accounts for listed, native and shared children exactly once."""
+    bundle = _clean_bundle()
+    rows = cast(list[dict[str, object]], bundle["items"])
+    parent, shared = rows[1:3]
+    parent.update({"kind": kind, "class": "feature", "intake": "plan:2"})
+    parent["children"] = ["ALPHA-3", "ALPHA-4", "ALPHA-7", "ALPHA-1"]
+    listed = dict(shared, id="ALPHA-4")
+    shared["parent"] = parent["id"]
+    native = dict(shared, id="ALPHA-6")
+    rows.extend([listed, native])
+
+    def check(*unfinished: str) -> None:
+        actual = [(f.rule, f.subject, f.detail) for f in validate_work_bundle(bundle)]
+        expected = [
+            ("VAL-18", "ALPHA-2", f"container closed before {child} done") for child in unfinished
+        ]
+        assert actual == expected, (
+            "VAL-18 must identify each unfinished or missing child exactly once"
+        )
+
+    check("ALPHA-3", "ALPHA-4", "ALPHA-7", "ALPHA-6")
+    for child in (shared, listed, native):
+        child.update(state="done", receipt=copy.deepcopy(parent["receipt"]))
+    check("ALPHA-7")
+    rows.append(dict(listed, id="ALPHA-7"))
+    check()
 
 
 def test_priority_reaches_nested_and_fulfilling_items() -> None:
