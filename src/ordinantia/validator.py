@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import math
 import re
+from collections import UserList, deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from graphlib import CycleError, TopologicalSorter
@@ -259,7 +261,7 @@ def _estimate(item: dict[str, object]) -> float | None:
         if "estimate_hours" not in source:
             continue
         value = require_json_scalar(source["estimate_hours"], "estimate_hours")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0.1:
+        if (type(value) is not int and type(value) is not float) or value < 0.1:
             raise ValueError("estimate_hours must be a number of at least 0.1")
         estimate = float(value)
     return estimate
@@ -778,6 +780,27 @@ def _check_deliverable(
         out.append(ValidationFinding("VAL-28", item_id, "deliverable defect lacks change notice"))
 
 
+def _has_protected_text(item: dict[str, object]) -> bool:
+    """Scan keys and values directly, without escaping text or formatting numbers."""
+    pending: list[object] = [item]
+    seen: set[int] = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, bytes | bytearray):
+            value = value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            if _PII_RE.search(value):
+                return True
+        elif isinstance(value, (Mapping, list, tuple, set, frozenset, deque, UserList)):
+            if id(value) in seen:
+                continue
+            seen.add(id(value))
+            pending.extend(value)
+            if isinstance(value, Mapping):
+                pending.extend(value.values())
+    return False
+
+
 def _check_record_protection(
     item_id: str,
     item: dict[str, object],
@@ -786,8 +809,7 @@ def _check_record_protection(
 ) -> None:
     """Check privacy, designated roles and frozen artefacts."""
     # VAL-31: zero personal, biometric or health/PHI data in UWG records
-    serialised = str(item)
-    if _PII_RE.search(serialised):
+    if _has_protected_text(item):
         out.append(ValidationFinding("VAL-31", item_id, "personal/biometric/PHI data detected"))
 
     # VAL-32: lease capabilities (land & publish reserved to designated lander/manager)

@@ -54,7 +54,12 @@ Write a finite number of at least 0.1 hours in `requires.estimate_hours`.
 Flat offline records can use `estimate_hours`. If both fields appear,
 both must be valid and the flat field takes precedence. An invalid
 estimate anywhere in the bundle stops `why` with status `4` before it
-returns any score.
+returns any score. Python callers should use a plain `int` or `float`.
+
+The validator checks text in every field name and value, including
+nested records. If a privacy rule matches, `VAL-31` names the item
+without printing the matched text. An invalid estimate does not stop
+this check. Keep sensitive information out of task records.
 
 The score divides the effective cost of delay by the estimate, with a
 floor of 0.25 hours for this calculation only. For example, a cost of

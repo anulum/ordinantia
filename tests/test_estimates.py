@@ -12,7 +12,9 @@ from __future__ import annotations
 import io
 import json
 import math
+from collections import ChainMap, UserDict, UserList, deque
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -117,3 +119,108 @@ def test_invalid_estimate_holder() -> None:
     assert (issue.rule, issue.subject) == ("VAL-13", row["id"])
     with pytest.raises(ValueError, match="estimate_hours"):
         explain_priorities(frozenset({str(row["id"])}), [row])
+
+
+class _Hours(int):
+    """A caller-defined counter outside the native JSON types."""
+
+
+class _Duration(float):
+    """A caller-defined measurement outside the native JSON types."""
+
+
+@pytest.mark.parametrize("where", ["item", "requires"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(10**6000, id="large"),
+        pytest.param(-(10**6000), id="negative"),
+        pytest.param(_Hours(2), id="integer-subclass"),
+        pytest.param(_Duration(0.5), id="float-subclass"),
+    ],
+)
+def test_unusable_estimate_keeps_other_findings(where: str, bad: object) -> None:
+    """A bad estimate must not mask record checks or produce a partial score."""
+    row = _item(where, bad)
+    (estimate,) = validate_work_bundle({"items": [row]})
+    assert estimate.rule == "VAL-13" and "estimate_hours" in estimate.detail
+    with pytest.raises(ValueError, match="estimate_hours"):
+        explain_priorities(frozenset({str(row["id"])}), [row])
+    row.update(
+        notes=[{"tag": "patient_id"}, {"biometric_raw": None}],
+        lease_capability="land",
+        modified_frozen_paths={"spec": "changed"},
+    )
+    findings = validate_work_bundle({"items": [row], "frozen_artefacts": {"spec": "fixed"}})
+    assert [finding.rule for finding in findings] == ["VAL-13", "VAL-31", "VAL-32", "VAL-33"]
+    assert all(finding.subject == row["id"] for finding in findings)
+    assert findings[0] == estimate
+    assert findings[1].detail == "personal/biometric/PHI data detected"
+
+
+@pytest.mark.parametrize(
+    "text", ["patient_id", "Biometric_Raw", "HEALTH_DIAGNOSIS", "eeg_raw_sample", "000-00-0000"]
+)
+def test_check_text_after_line_breaks(tmp_path: Path, text: str) -> None:
+    """Check literal text and nested keys without returning their contents."""
+    row = _item("requires", 0.5)
+    path = tmp_path / "bundle.json"
+    for note in ({"message": f"line one\n{text}"}, {text: "entry"}):
+        row["notes"] = [note]
+        path.write_text(json.dumps({"items": [row]}), encoding="utf-8")
+        output = io.StringIO()
+        args = ["validate", "--offline", "--root", str(tmp_path), "--bundle", str(path), "--json"]
+        assert main(args, stdout=output) == 2
+        (issue,) = json.loads(output.getvalue())["issues"]
+        assert (issue["rule"], issue["subject"]) == ("VAL-31", row["id"])
+        assert text.casefold() not in output.getvalue().casefold()
+
+
+def test_deep_and_shared_notes() -> None:
+    """Check shared structures once and keep looking beyond a cycle."""
+    row = _item("requires", 1)
+    note: list[object] = ["not_patient_id", "health_diagnosis_code", 10**6000]
+    note.append(note)
+    layer: object = [note, note]
+    for _ in range(1500):
+        layer = {"detail": [layer]}
+    row["notes"] = layer
+    assert validate_work_bundle({"items": [row]}) == ()
+    note.insert(0, "eeg_raw_sample")
+    (issue,) = validate_work_bundle({"items": [row]})
+    assert issue.rule == "VAL-31"
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        MappingProxyType({"patient_id": 0}),
+        UserDict({"type": "biometric_raw"}),
+        deque(["health_diagnosis"]),
+        UserList(["eeg_raw_sample"]),
+        ChainMap[str, str | None]({"test": "safe"}, {"patient_id": None}),
+        (b"patient_id",),
+        {b"biometric_raw"},
+        frozenset({"health_diagnosis"}),
+        bytearray(b"\xffeeg_raw_sample"),
+    ],
+)
+def test_native_notes_keep_the_privacy_check(note: object) -> None:
+    """The Python interface also accepts in-memory annotations."""
+    row = _item("requires", 1)
+    row["notes"] = note
+    (issue,) = validate_work_bundle({"items": [row]})
+    assert issue.rule == "VAL-31"
+
+
+def test_shared_wrappers_do_not_hide_a_later_entry() -> None:
+    """Walk keys and values in cyclic standard wrappers once each."""
+    notes: UserList[object] = UserList()
+    wrapped: UserDict[str, object] = UserDict({"loop": notes})
+    notes.extend([wrapped, MappingProxyType(wrapped)])
+    row = _item("item", 1)
+    row["notes"] = deque([notes, notes])
+    assert validate_work_bundle({"items": [row]}) == ()
+    wrapped["after"] = {"tag": "eeg_raw_sample"}
+    (issue,) = validate_work_bundle({"items": [row]})
+    assert issue.rule == "VAL-31"
