@@ -22,6 +22,55 @@ from ordinantia.landing import Inspection, Permit, Target, inspect_work
 from ordinantia.schema_validation import validate_instance
 
 
+def _footer_cases() -> list[tuple[str, list[str]]]:
+    """Pair complete commit messages with the ordered fields a receipt can copy."""
+    author = "Authored by Anulum Fortis & Arcane Sapience (protoscience@anulum.li)"
+    seat = "Seat: 01234567"
+    stamp = "Hooks-Verified: pre-commit sha256:0123456789abcdef"
+    first = "Work-Item: AGENTIC-42"
+    second = "Work-Item: OTHER-3/plan.2"
+    prefix = "fix: keep the reviewed handoff\n\n"
+    ordered = [first, second, stamp, seat]
+    parity = "Parity: the command is provisional and has no editor counterpart."
+    metric = "Benchmarks: a bundle of 2.7 MB is read and judged in 0.85 s here."
+    custom = [parity, metric, seat]
+    mixed = [first, parity, second, stamp, metric, seat]
+    named = [first, "Seat: editor"]
+    return [
+        ("subject only", []),
+        (prefix + "\n".join([*custom, author]), custom),
+        (prefix + "\n".join([*mixed, author]), mixed),
+        (prefix + "\n".join([*named, author]), named),
+        (prefix + f"Notes on the proposal\nauthored by the reviewers.\n\n{seat}\n{author}", [seat]),
+        (prefix + f"{seat}\n{metric}\n{author}", []),
+        (prefix + f"{stamp}\n{parity}\n{first}\n{seat}\n{author}", []),
+        (prefix + f"seat: duplicate\n{seat}\n{author}", []),
+        (prefix + f"work-item: OTHER-3\n{seat}\n{author}", []),
+        (prefix + f"{first}\nHooks-Verified: wrong\n{metric}\n{seat}\n{author}", []),
+        (prefix + f"unmarked prose\n{seat}\n{author}", []),
+        (prefix + f"{seat}\n\n{author}", []),
+        (prefix + f"{first}\n\n{parity}\n{seat}\n{author}", []),
+        (prefix + f"{seat}\n{author}", [seat]),
+        (prefix + f"{stamp}\n{seat}\n{author}", [stamp, seat]),
+        (prefix + f"{first}\n{seat}\n{author}", [first, seat]),
+        (prefix + "\n".join([*ordered, author]), ordered),
+        (prefix + "Audit: local\n" + seat, ["Audit: local", seat]),
+        (prefix + f"The example uses a Seat: field.\n\n{seat}\n{author}", [seat]),
+        (prefix + f"{stamp}\n{first}\n{seat}\n{author}", []),
+        (prefix + f"{first}\n\n{seat}\n{author}", []),
+        (prefix + f"{seat}\n{stamp}\n{author}", []),
+        (prefix + f"{stamp}\n{stamp}\n{seat}\n{author}", []),
+        (prefix + f"{seat}\n{seat}\n{author}", []),
+        (prefix + f"{first}\n{author}", []),
+        (prefix + f"{seat}\n{author}!", []),
+        (prefix + f"{seat}\n{author}\nbody", []),
+        (prefix + f"Seat: not-valid\n{author}", []),
+        (prefix + f"Work-Item: OTHER-0\n{seat}\n{author}", []),
+        (prefix + f"Hooks-Verified: malformed\n{seat}\n{author}", []),
+        (prefix + f"{author}\n\n{seat}\n{author}", []),
+    ]
+
+
 @pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
 def test_landing_set(tmp_path: Path, algorithm: str) -> None:
     """Reject incomplete, unsigned, corrupt or changing repository sets."""
@@ -128,6 +177,15 @@ def test_landing_set(tmp_path: Path, algorithm: str) -> None:
 
     with pytest.raises(PermissionError, match="changed during"):
         inspect_work(permit, sources, moved)
+    git(path, "update-ref", "HEAD", one.canonical.measured)
+
+    for message, expected in _footer_cases():
+        commit = git(path, "commit-tree", "-S", a.tree, "-p", a.base, "-m", message)
+        git(path, "update-ref", "HEAD", commit)
+        pin = HistoryPin(path, commit, a.base)
+        single = replace(permit, targets=(a,))
+        (row,) = inspect_work(single, {"a": Inspection(pin)}, signed)
+        assert row["trailers"] == expected, message
     git(path, "update-ref", "HEAD", one.canonical.measured)
 
     def obj(oid: str) -> Path:

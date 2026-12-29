@@ -149,6 +149,37 @@ class Inspection:
 type SignatureCheck = Callable[[str, HistoryPin], bool]
 
 
+# UWG v0.4 puts this unkeyed line immediately after the last field.
+_AUTHORSHIP = "Authored by Anulum Fortis & Arcane Sapience (protoscience@anulum.li)"
+_UWG_FIELDS = re.compile(
+    r"(?:Work-Item: [A-Z]{2,8}-[1-9][0-9]*(?:/[A-Za-z0-9._-]+)?\n)*"
+    r"(?:Hooks-Verified: pre-commit sha256:[0-9a-f]{16}\n)?"
+    r"Seat: [A-Za-z0-9][A-Za-z0-9_.]{0,31}"
+)
+_SHARED_KEY = re.compile(r"(?im)^[ \t]*(?:work-item|hooks-verified|seat)[ \t]*:")
+
+
+def _receipt_trailers(message: str) -> list[str]:
+    """Copy a complete final paragraph without interpreting local fields as shared keys."""
+    parts = re.split(r"\n[ \t]*\n", message.replace("\r\n", "\n").rstrip("\n"))
+    if len(parts) < 2:
+        return []
+    lines = parts[-1].split("\n")
+    signed_off = lines[-1] == _AUTHORSHIP
+    fields = lines[:-1] if signed_off else lines
+    if not all(re.fullmatch(r"[A-Za-z0-9-]+: [^\r\n]+", line) for line in fields):
+        return []
+    if not signed_off:
+        return fields  # Ordinary key/value paragraphs predate the authorship convention.
+    if not fields or not fields[-1].startswith("Seat: "):
+        return []
+    if any(_SHARED_KEY.search(p) or _AUTHORSHIP in p.split("\n") for p in parts[:-1]):
+        return []
+    # Validate only the shared subsequence. Seat policy belongs to the commit gate.
+    shared = "\n".join(line for line in fields if _SHARED_KEY.match(line))
+    return fields if _UWG_FIELDS.fullmatch(shared) else []
+
+
 def _inspect_one(target: Target, source: Inspection, check: SignatureCheck) -> dict[str, object]:
     pin = source.canonical
     observed = inspect_history(pin, target.tree)
@@ -165,11 +196,6 @@ def _inspect_one(target: Target, source: Inspection, check: SignatureCheck) -> d
         raise PermissionError("stand-in base tree mismatch")
     if check(target.repository, pin) is not True:
         raise PermissionError("unverified landing signature")
-    # Only the final trailer paragraph counts, never a body assertion.
-    paragraphs = re.split(r"\n[ \t]*\n", message.rstrip("\n"))
-    trailers = paragraphs[-1].splitlines() if len(paragraphs) > 1 else []
-    if not all(re.fullmatch(r"[A-Za-z0-9-]+: [^\r\n]+", line) for line in trailers):
-        trailers = []
     return {
         "repository": target.repository,
         "commit": pin.measured,
@@ -177,7 +203,7 @@ def _inspect_one(target: Target, source: Inspection, check: SignatureCheck) -> d
         "base": target.base,
         "canonical_base": pin.base,
         "base_tree": base_tree,
-        "trailers": trailers,
+        "trailers": _receipt_trailers(message),
         "commit_signature": {"verified": True},
     }
 
