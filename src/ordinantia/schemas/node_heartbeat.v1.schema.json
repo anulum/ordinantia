@@ -31,11 +31,13 @@
       "type": "array"
     },
     "psi_memory_some_avg10": {
+      "description": "Linux memory pressure (PSI some avg10), in percent from 0 to 100. This 10-second average tracks time when at least one task was waiting for memory.",
       "maximum": 100.0,
       "minimum": 0.0,
       "type": "number"
     },
     "ram_free_ratio": {
+      "description": "Fraction of the node's RAM that is free, from 0 to 1. For example, 0.62 means 62 percent.",
       "maximum": 1.0,
       "minimum": 0.0,
       "type": "number"
@@ -48,6 +50,7 @@
         "additionalProperties": false,
         "properties": {
           "free_ratio": {
+            "description": "Fraction of capacity free in this scratch pool, from 0 to 1. For example, 0.45 means 45 percent.",
             "maximum": 1.0,
             "minimum": 0.0,
             "type": "number"
@@ -57,6 +60,7 @@
             "type": "string"
           },
           "uwg_store_bytes": {
+            "description": "Size of the work graph store in this scratch pool, in bytes.",
             "minimum": 0,
             "type": "integer"
           }

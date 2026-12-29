@@ -40,8 +40,43 @@ completeness gate, five-locale compliance/practices/profile generators, the
 hybrid `Ed25519 + ML-DSA` DSSE and RFC 9162 Merkle verifier, deterministic
 benchmarks, property-based tests, and local repository checks.
 
-Live online daemon coordination (`ordinantia serve-uwg`), remote publication,
-and package releases remain gated on separate owner authorisation.
+## Write a plan offline
+
+Start with [native work items](#offline-plans-and-task-briefs). Keep the
+original notes as evidence. For each task, record the intended result,
+owner, dependencies and acceptance criteria. Use `parent` to group work
+and `depends_on` to say which results a task needs. Keep `claimable`
+false. Save a private draft with `plan-write`. Read it back with
+`plan-read` and the digest from the write receipt.
+[Check the complete plan](#check-a-complete-private-plan) before
+adding that revision to the plan history.
+
+The CLI starts no service. A host application can run
+`ordinantia.service_runtime.WorkHost.serve_uwg` with its own transport,
+storage and policy. Live coordination, remote publication and package
+releases each require separate owner approval.
+
+### Read operating measurements
+
+A node report carries two different scales. For example, a node with
+62 percent of its RAM free reports `0.62`. If the Linux memory pressure
+reading is 1.2 percent, the node reports `1.2`.
+
+| Field | Unit |
+| --- | --- |
+| `requires.estimate_hours` | Hours, at least 0.1 |
+| `ram_free_ratio` | Fraction of RAM free, from 0 to 1 |
+| `scratch_pools[].free_ratio` | Fraction of the pool free, from 0 to 1 |
+| `psi_memory_some_avg10` | Percent from 0 to 100, averaged over 10 seconds |
+| `scratch_pools[].uwg_store_bytes` | Size of the work graph store in bytes |
+| `retry_delays_ms` on the host | Positive milliseconds per retry |
+
+The pressure reading uses the [Linux PSI memory metric](https://docs.kernel.org/accounting/psi.html)
+for time when at least one task is waiting for memory. The fields in
+`node_heartbeat.v1` describe resources. The host configures retry delays
+separately. Estimates and readings must be finite. In Python, pass them
+as an `int` or `float` within the finite range of a `float`. The byte count
+is a nonnegative integer and keeps its full precision.
 
 ## Check schemas before an import
 
