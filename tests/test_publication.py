@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -80,6 +81,122 @@ def invalid_criteria() -> Iterator[list[Record]]:
     yield [{**gate, "condition": scope.to_dict(), "spec": {"scope_sha256": "b" * 64}}]
     yield [{"gate_id": "proof", "kind": "command"}]
     yield [{"gate_id": "proof", "kind": "command", "spec": {"criterion": "checked"}}] * 2
+
+
+def check_publication_proof(
+    db: sqlite3.Connection, request: journal.Request, plan: publication.Publication, response: str
+) -> None:
+    """Compare each stored representation with the independently signed plan."""
+    change_id = plan.changeset["changeset_id"]
+    proof = hashlib.sha256(plan.attestation).hexdigest()
+    graph = plan.snapshot.graph_sha256
+    planned = plan.snapshot.read(plan.graph_envelope, plan.service_key)
+    definitions = {key: item["definition_sha256"] for key, item in planned.items()}
+    expected = {
+        "state": "ready",
+        "changeset_id": change_id,
+        "changeset_sha256": plan.approved_sha256,
+        "attestation_sha256": proof,
+        "graph_sha256": graph,
+        "definition_sha256s": definitions,
+    }
+    stored = db.execute(
+        "SELECT changeset_id,changeset_sha256,attestation_sha256,graph_sha256 FROM uwg_publications"
+    ).fetchall()
+    assert stored == [(change_id, plan.approved_sha256, proof, graph)]
+    assert response == canonicalise_jcs(expected)
+    receipts = db.execute(
+        "SELECT caller_seat,idempotency_key,response_jcs FROM uwg_idempotency"
+    ).fetchall()
+    assert receipts == [(request.caller, request.key, response)]
+    ((payload,),) = db.execute("SELECT payload_jcs FROM uwg_events").fetchall()
+    event = json.loads(payload)
+    assert event["data"] == {
+        "namespace": request.namespace,
+        "seat": request.caller,
+        "result": expected,
+    }
+    assert event["type"] == "li.anulum.uwg." + request.method
+    assert event["epoch"] == 1 and event["subject"] == request.subject
+    assert list(journal.verified_digests(db)) == [(request.namespace, jcs_sha256(event))]
+    tasks = db.execute(
+        "SELECT item_id,namespace,state,definition_sha256,current_epoch "
+        "FROM uwg_items ORDER BY item_id"
+    ).fetchall()
+    assert tasks == [
+        (item, request.namespace, "ready", definitions[item], 1) for item in ("ABC-1", "ABC-2")
+    ]
+
+
+def check_publication_bases(
+    root: Path,
+    binding: seats.SeatBinding,
+    authority: publication.Authority,
+    plan: publication.Publication,
+) -> None:
+    """Reopen each journal after refusing the second item of an approved pair."""
+    now = plan.policy.anchor.datetime_utc
+    request = journal.Request(
+        binding.peer.destination.receiver,
+        "publish",
+        "ABC",
+        "ABC-1",
+        publication.METHOD,
+        {"changeset_sha256": plan.approved_sha256},
+    )
+
+    def apply(db: sqlite3.Connection, req: journal.Request) -> journal.Outcome:
+        return publication.publish(db, req, binding, authority, lambda: now)
+
+    before = "b" * 64
+    second = ("ABC-2", "ABC", "draft", before, 0)
+    for case, row in (
+        ("state", ("ABC-2", "ABC", "ready", before, 0)),
+        ("epoch", ("ABC-2", "ABC", "draft", before, 1)),
+        ("owner", ("ABC-2", "DEF", "draft", before, 0)),
+        ("definition", ("ABC-2", "ABC", "draft", "c" * 64, 0)),
+        ("absent", None),
+        ("current", second),
+    ):
+        path = root / f"bases-{case}.db"
+        original = [("ABC-1", "ABC", "draft", before, 0)]
+        if row is not None:
+            original.append(row)
+        response: str | None = None
+        with service_store.open_journal(path, provision=True) as db:
+            with db:
+                db.executemany(
+                    "INSERT INTO uwg_items(item_id,namespace,state,"
+                    "definition_sha256,current_epoch) VALUES (?,?,?,?,?)",
+                    original,
+                )
+            with authority.hold():
+                if case == "current":
+                    saved = journal.commit(db, request, now, apply)
+                    assert not saved.replayed
+                    response = saved.response_jcs
+                else:
+                    with pytest.raises(PermissionError, match="stale draft"):
+                        journal.commit(db, request, now, apply)
+            assert not db.in_transaction
+        with service_store.open_journal(path) as db:
+            if response is not None:
+                assert case == "current"
+                check_publication_proof(db, request, plan, response)
+                with authority.hold():
+                    replay = journal.commit(db, request, now, apply)
+                assert replay.replayed and replay.response_jcs == response
+                check_publication_proof(db, request, plan, response)
+            else:
+                assert case != "current"
+                rows = db.execute(
+                    "SELECT item_id,namespace,state,definition_sha256,current_epoch "
+                    "FROM uwg_items ORDER BY item_id"
+                ).fetchall()
+                assert rows == original, case
+                assert list(journal.verified_digests(db)) == []
+                assert not db.execute("SELECT 1 FROM uwg_publications").fetchall()
+                assert not db.execute("SELECT 1 FROM uwg_idempotency").fetchall()
 
 
 def exercise(
@@ -461,6 +578,7 @@ def exercise(
             with pytest.raises(PermissionError, match="unknown publication"):
                 controlled.dispatch(request)
             registry.install(pins, binding, approved, proof)
+            check_publication_bases(path, binding, authority, approved)
             isolated = authority.resolve(binding, approved.approved_sha256)
             assert isolated is not None
             isolated.changeset.clear()
