@@ -963,6 +963,39 @@ def test_offline_attempt_limit(tmp_path: Path) -> None:
         check("scratch directory not reaped to 0 B")
 
 
+def test_checkpoint_and_attempt_count() -> None:
+    """A clean checkpoint costs no attempt and a stale receipt cannot hide an expiry."""
+    bundle = _clean_bundle()
+    item = cast(list[dict[str, object]], bundle["items"])[0]
+    receipt = cast(dict[str, object], item["receipt"])
+    record = cast(list[dict[str, object]], receipt["segments"])[0]
+    segments = cast(list[dict[str, object]], item["segments"])
+    segments[0]["ended_by"] = "checkpoint"
+    segments.insert(0, dict(segments[0], ended_by="lease_expired"))
+    history = [dict(record, ended_by=s["ended_by"]) for s in segments]
+    receipt["segments"] = history
+    item["max_unclean_attempts"] = 1
+
+    def check(*details: str) -> None:
+        actual = [(f.rule, f.subject, f.detail) for f in validate_work_bundle(bundle)]
+        expected = [("VAL-11", "ALPHA-1", detail) for detail in details]
+        assert actual == expected, (
+            "VAL-11 must retain the expiry count and require zero integer bytes"
+        )
+
+    item["scratch_reaped_bytes_remaining"] = 0
+    check()
+    for remaining in (False, 0.0, -1):
+        item["scratch_reaped_bytes_remaining"] = remaining
+        check("scratch directory not reaped to 0 B")
+    item["scratch_reaped_bytes_remaining"] = 0
+    segments.insert(0, dict(segments[0]))
+    exceeded = "unclean lease_expired attempt cap exceeded"
+    check("inconsistent execution expiry history", exceeded)
+    history.insert(0, dict(history[0]))
+    check(exceeded)
+
+
 def test_receipt_expiry_accounting() -> None:
     """Use execution outcomes in a completed receipt even without a second history."""
     bundle = _clean_bundle()
