@@ -67,6 +67,22 @@ floor of 0.25 hours for this calculation only. For example, a cost of
 If the estimate is absent, `why` uses one hour. The validator still
 requires an estimate for every item except a container.
 
+A flat offline record may set `strategic_weight`. Use a finite,
+nonnegative JSON number. The default is 1. The work item schema
+`work_item.v1` has no such field. Keep it out of native plans.
+
+The weight scales the item's own cost of delay. For example, a weight
+of 0 gives a task no cost of its own. If another task depends on it,
+it still inherits that task's urgency. The optional `lambda_fan`
+argument in Python controls the bonus for dependent tasks. It follows
+the same numeric rules and defaults to 0.15.
+
+The validator reports an invalid weight or an overflowing weighted
+cost under `VAL-13`. Correct that item even if you requested the
+priority of a different one. If an inherited cost or final score
+exceeds the numeric range, `why` exits with status `4` and withholds
+the explanation.
+
 ## 3. Run Local Repository Governance Gates
 
 Before committing changes to an Ordinantia checkout, run the full local

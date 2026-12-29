@@ -639,11 +639,28 @@ def _check_publication_permit(
             )
 
 
-def _check_required_fields(
+def _nonnegative(value: object, field: str) -> float:
+    """Read a finite JSON number without coercing strings or booleans."""
+    number = require_json_scalar(value, field)
+    if isinstance(number, bool) or not isinstance(number, (int, float)) or number < 0:
+        raise ValueError(f"{field} must be a non-negative number")
+    return float(number)
+
+
+def _local_priority(item: dict[str, object]) -> tuple[float, int]:
+    """Keep the cost of delay and the inherited priority band independent."""
+    severity = str(item.get("severity", "S2")).replace("P", "S", 1)
+    cost = _SEV_COD.get(severity, 30.0)
+    if "strategic_weight" in item:
+        cost *= _nonnegative(item["strategic_weight"], "strategic_weight")
+        require_json_scalar(cost, "strategic_weight cost")
+    return cost, _BAND_ORDER.index(_SEV_BAND.get(severity, "P2"))
+
+
+def _check_priority_fields(
     item_id: str, item: dict[str, object], kind: str, out: list[ValidationFinding]
 ) -> None:
-    """Check work metadata and request routing."""
-    # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
+    """Report independent estimate and weight errors against the item that supplied them."""
     try:
         estimate = _estimate(item)
     except ValueError as exc:
@@ -653,6 +670,19 @@ def _check_required_fields(
             out.append(
                 ValidationFinding("VAL-13", item_id, "missing required field estimate_hours")
             )
+    if "strategic_weight" in item:
+        try:
+            _local_priority(item)
+        except ValueError as exc:
+            out.append(ValidationFinding("VAL-13", item_id, str(exc)))
+
+
+def _check_required_fields(
+    item_id: str, item: dict[str, object], kind: str, out: list[ValidationFinding]
+) -> None:
+    """Check work metadata and request routing."""
+    # VAL-13: non-container completeness (exempt untriaged kind: review from severity per RIGOR B1)
+    _check_priority_fields(item_id, item, kind, out)
     if kind != "container":
         required_keys = ["owner_group", "class", "intake"]
         if requires_severity(kind):
@@ -904,6 +934,17 @@ def _priority_hours(
     return estimates
 
 
+def _fan_out_log(costs: list[float]) -> float:
+    """Compute log(1 + total) even if only the intermediate sum overflows."""
+    try:
+        return math.log1p(math.fsum(costs))
+    except OverflowError:
+        # All inputs are finite and non-negative. Only a positive sum can overflow.
+        scale = max(costs)
+        scaled = math.fsum(cost / scale for cost in costs)
+        return math.log(scale) + math.log(scaled + 1.0 / scale)
+
+
 def explain_priority(
     item_id: str,
     items: list[dict[str, object]],
@@ -927,6 +968,7 @@ def explain_priorities(
         raise ValueError(f"unknown work item: {min(missing)}")
     if len(by_id) != len(items):
         raise ValueError("duplicate work item")
+    factor = _nonnegative(lambda_fan, "lambda_fan")
     estimates = _priority_hours(by_id, item_ids)
     consumers: dict[str, set[str]] = {k: set() for k in by_id}
     # Intersecting a set with a dict iterates the full mapping even for a leaf.
@@ -938,26 +980,30 @@ def explain_priorities(
 
     scores: dict[str, tuple[float, int, float, float]] = {}
     for uid in TopologicalSorter(consumers).static_order():
-        item = by_id[uid]
-        severity = str(item.get("severity", "S2")).replace("P", "S", 1)
-        own = _SEV_COD.get(severity, 30.0) * float(cast(float, item.get("strategic_weight", 1.0)))
-        band = _BAND_ORDER.index(_SEV_BAND.get(severity, "P2"))
+        own, band = _local_priority(by_id[uid])
+        if not consumers[uid]:
+            scores[uid] = own, band, 0.0, own
+            continue
         children = [scores[key] for key in sorted(consumers[uid])]
         costs = [child[0] for child in children]
-        bonus = lambda_fan * math.log1p(math.fsum(costs))
+        bonus = factor * _fan_out_log(costs)
+        effective = max([own, *costs]) + bonus
+        require_json_scalar(effective, "effective_cod")
         floor = min([band, *(child[1] for child in children)])
-        scores[uid] = max([own, *costs]) + bonus, floor, bonus, own
+        scores[uid] = effective, floor, bonus, own
 
     result: dict[str, dict[str, object]] = {}
     for item_id in sorted(item_ids):
         eff_cod, band_idx, fan_bonus, own_cost = scores[item_id]
+        score = eff_cod / estimates[item_id]
+        require_json_scalar(score, "wsjf_score")
         result[item_id] = {
             "item_id": item_id,
             "own_cod": round(own_cost, 4),
             "effective_cod": round(eff_cod, 4),
             "fan_out_bonus": round(fan_bonus, 4),
             "inherited_band": _BAND_ORDER[band_idx],
-            "wsjf_score": round(eff_cod / estimates[item_id], 4),
+            "wsjf_score": round(score, 4),
         }
     return result
 
