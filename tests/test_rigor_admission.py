@@ -29,7 +29,7 @@ from tests.hang_guard import HANG_GUARD_SECONDS
 from tests.test_admission import Pilot, Record
 
 _ITEM = "AGENTIC-42"
-_VERSION = "1.0.0"
+_VERSION = "1.1.0"
 _PIN = "plan_admission_attestation_sha256"
 
 
@@ -133,6 +133,9 @@ def test_rigor_plan_admission(tmp_path: Path) -> None:
     assert verify_plan_attestation(bound, proof, policy=policy, chain=chain) == issued["sha256"]
     assert bound["approvals"] == [] and change[_PIN] is None
     stale = {_ITEM: change["patches"][0]["value"]["definition_sha256"]}
+    previous = replace(policy, rigor_version="1.0.0")
+    with pytest.raises(ValueError, match="ADMISSION_ATTESTATION_REFUSED"):
+        verify_plan_attestation(bound, proof, policy=previous, chain=chain)
     different = replace(policy, findings_sha256=jcs_sha256([]))
     with pytest.raises(ValueError, match="ADMISSION_ATTESTATION_REFUSED"):
         verify_plan_attestation(bound, proof, policy=different, chain=chain)

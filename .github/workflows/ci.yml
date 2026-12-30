@@ -169,7 +169,7 @@ jobs:
           mypy --strict src tools tests benchmarks
           reuse lint
           # Check standard packs and plan admissions with the pinned RIGOR runtime.
-          ref=4dbc326ee0cbbbb6153b0641a7b5202ffc65b2ce
+          ref=4a41b157dcddf870e86d4fbe03357e0dfac87d32
           repo="$RUNNER_TEMP/rigor-ref"
           git init --quiet "$repo"
           git -C "$repo" fetch --quiet --no-tags --depth=1 https://github.com/anulum/rigor-foundry.git "$ref"
