@@ -327,6 +327,98 @@ def test_metadata_gate_catches_each_drift_mode(tmp_path: Path) -> None:
     assert preflight_main(["--root", str(repo3)], stdout=io.StringIO()) == 2
 
 
+def test_inventory_binds_the_exact_descriptor_bytes(tmp_path: Path) -> None:
+    """Changing only line endings invalidates the digest until the inventory is updated."""
+    repo = _copy_repo(tmp_path)
+    path = repo / "repository-domain.json"
+    inventory = repo / "capability-inventory.json"
+    original = path.read_bytes()
+    document = json.loads(inventory.read_bytes())
+    assert document["source_metadata"] == {
+        "path": path.name,
+        "sha256": hashlib.sha256(original).hexdigest(),
+    }
+    changed = original.replace(b"\n", b"\r\n")
+    assert original != changed and json.loads(changed) == json.loads(original)
+    path.write_bytes(changed)
+    out = io.StringIO()
+    assert meta_main(["--root", str(repo), "--json"], stdout=out) == 2
+    expected = [{"path": inventory.name, "code": "inventory_digest_mismatch"}]
+    assert json.loads(out.getvalue()) == {
+        "gate": "repository_metadata",
+        "status": "refused",
+        "reasons": expected,
+    }
+    status, report = run_preflight(repo)
+    assert status == 2
+    checks = report["checks"]
+    assert isinstance(checks, dict) and checks["repository_metadata"] == expected
+    document["source_metadata"]["sha256"] = hashlib.sha256(changed).hexdigest()
+    inventory.write_text(json.dumps(document), encoding="utf-8")
+    assert validate_repository_metadata(repo) == ()
+
+
+def test_inventory_checks_the_source_path_before_the_digest(tmp_path: Path) -> None:
+    """A file with identical bytes elsewhere is not the public descriptor."""
+    repo = _copy_repo(tmp_path)
+    path = repo / "capability-inventory.json"
+    copy = tmp_path / "other.json"
+    shutil.copyfile(repo / "repository-domain.json", copy)
+    document = json.loads(path.read_bytes())
+    document["source_metadata"]["path"] = "../other.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert [(i.path, i.code) for i in validate_repository_metadata(repo)] == [
+        (path.name, "inventory_source_mismatch")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        (b"[]", "json_not_object"),
+        (b'{"source_metadata":{"sha256":"a","sha256":"b"}}', "invalid_json"),
+        (b'{"source_metadata":NaN}', "invalid_json"),
+        (b"\xff", "invalid_json"),
+        (b"{}", "inventory_source_mismatch"),
+        (b'{"source_metadata":[]}', "inventory_source_mismatch"),
+        (b'{"source_metadata":{"path":"repository-domain.json"}}', "inventory_digest_mismatch"),
+    ],
+)
+def test_inventory_requires_an_unambiguous_source(tmp_path: Path, raw: bytes, code: str) -> None:
+    """Report a malformed inventory against the inventory itself."""
+    repo = _copy_repo(tmp_path)
+    path = repo / "capability-inventory.json"
+    path.write_bytes(raw)
+    assert [(i.path, i.code) for i in validate_repository_metadata(repo)] == [(path.name, code)]
+
+
+@pytest.mark.parametrize("name", ["capability-inventory.json", "repository-domain.json"])
+def test_inventory_pair_requires_regular_files(tmp_path: Path, name: str) -> None:
+    """A missing file or a redirect to a copy fails even if its contents are identical."""
+    repo = _copy_repo(tmp_path)
+    path = repo / name
+    other = path.rename(tmp_path / name)
+    issues = {(i.path, i.code) for i in validate_repository_metadata(repo)}
+    assert (name, "missing_required_path") in issues
+    path.symlink_to(other)
+    assert [(i.path, i.code) for i in validate_repository_metadata(repo)] == [
+        (name, "invalid_json")
+    ]
+
+
+@pytest.mark.parametrize("field", ["repository_name", "lifecycle", "claims", "evidence_maturity"])
+def test_inventory_agrees_on_the_shared_fields(tmp_path: Path, field: str) -> None:
+    """A current digest alone cannot vouch for a different repository or maturity."""
+    repo = _copy_repo(tmp_path)
+    path = repo / "capability-inventory.json"
+    document = json.loads(path.read_bytes())
+    document[field] = "different"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert [(i.path, i.code) for i in validate_repository_metadata(repo)] == [
+        (path.name, "inventory_descriptor_mismatch")
+    ]
+
+
 @pytest.mark.parametrize("change", ["additional", "missing"])
 def test_descriptor_has_exactly_the_fields_of_its_schema(tmp_path: Path, change: str) -> None:
     """A field that the schema does not name, or a missing one, is refused."""

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -57,6 +58,7 @@ REQUIRED_PATHS = (
     "SECURITY.md",
     "SUPPORT.md",
     "VALIDATION.md",
+    "capability-inventory.json",
     "changelog.d/README.md",
     "codemeta.json",
     "docs/ARCHITECTURE.md",
@@ -124,7 +126,15 @@ class MetadataIssue:
     code: str
 
 
-def _load_unique_json(path: Path) -> dict[str, object] | str:
+@dataclass(frozen=True)
+class _JsonDocument:
+    """Keep the exact bytes together with the fields parsed from them."""
+
+    fields: dict[str, object]
+    raw: bytes
+
+
+def _load_unique_json(path: Path) -> _JsonDocument | str:
     """Parse a JSON object while refusing duplicate keys and non-finite numbers."""
 
     def _pairs(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -139,13 +149,17 @@ def _load_unique_json(path: Path) -> dict[str, object] | str:
         raise ValueError("nonfinite constant")
 
     try:
-        raw = path.read_text(encoding="utf-8")
-        parsed = json.loads(raw, object_pairs_hook=_pairs, parse_constant=_reject_const)
-    except (OSError, ValueError):
+        if path.is_symlink() or not path.is_file():
+            return "invalid_json"
+        raw = path.read_bytes()
+        parsed = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_reject_const
+        )
+    except (OSError, ValueError, RecursionError):
         return "invalid_json"
     if not isinstance(parsed, dict):
         return "json_not_object"
-    return parsed
+    return _JsonDocument(parsed, raw)
 
 
 def _fragment_issues(root: Path) -> list[MetadataIssue]:
@@ -250,28 +264,53 @@ def _licence_issues(root: Path, version: str) -> list[MetadataIssue]:
         if isinstance(doc, str):
             issues.append(MetadataIssue(rel, doc))
             continue
-        if doc.get("license") != expected_lic:
+        if doc.fields.get("license") != expected_lic:
             issues.append(MetadataIssue(rel, "wrong_licence"))
-        if version and doc.get("version") != version:
+        if version and doc.fields.get("version") != version:
             issues.append(MetadataIssue(rel, "version_mismatch"))
-        if check_repo and doc.get("codeRepository") != PUBLIC_REMOTE:
+        if check_repo and doc.fields.get("codeRepository") != PUBLIC_REMOTE:
             issues.append(MetadataIssue(rel, "wrong_repository_url"))
     return issues
+
+
+def _inventory_issues(root: Path, descriptor: _JsonDocument) -> list[MetadataIssue]:
+    """Verify the declared source without opening any path supplied by the inventory."""
+    name = "capability-inventory.json"
+    inventory = _load_unique_json(root / name)
+    if isinstance(inventory, str):
+        return [MetadataIssue(name, inventory)]
+
+    source = inventory.fields.get("source_metadata")
+    if not isinstance(source, dict) or source.get("path") != "repository-domain.json":
+        return [MetadataIssue(name, "inventory_source_mismatch")]
+    if source.get("sha256") != hashlib.sha256(descriptor.raw).hexdigest():
+        return [MetadataIssue(name, "inventory_digest_mismatch")]
+
+    # The inventory also lists package capabilities and schemas beyond the descriptor.
+    shared = ("repository_name", "lifecycle", "claims", "evidence_maturity")
+    if any(
+        key not in descriptor.fields or inventory.fields.get(key) != descriptor.fields[key]
+        for key in shared
+    ):
+        return [MetadataIssue(name, "inventory_descriptor_mismatch")]
+    return []
 
 
 def _domain_issues(root: Path) -> list[MetadataIssue]:
     issues: list[MetadataIssue] = []
     schema_doc = _load_unique_json(root / "schemas/repository-domain.schema.json")
     fields: object = None
-    if isinstance(schema_doc, str) or schema_doc.get("type") != "object":
+    if isinstance(schema_doc, str) or schema_doc.fields.get("type") != "object":
         issues.append(MetadataIssue("schemas/repository-domain.schema.json", "invalid_schema"))
     else:
-        fields = schema_doc.get("required")
+        fields = schema_doc.fields.get("required")
 
-    dom = _load_unique_json(root / "repository-domain.json")
-    if isinstance(dom, str):
-        issues.append(MetadataIssue("repository-domain.json", dom))
-    elif (
+    descriptor = _load_unique_json(root / "repository-domain.json")
+    if isinstance(descriptor, str):
+        issues.append(MetadataIssue("repository-domain.json", descriptor))
+        return issues
+    dom = descriptor.fields
+    if (
         dom.get("repository_name") != REPOSITORY_NAME
         or dom.get("owner_group") != OWNER_GROUP
         or dom.get("lifecycle") != LIFECYCLE
@@ -279,6 +318,8 @@ def _domain_issues(root: Path) -> list[MetadataIssue]:
         or sorted(dom) != fields
     ):
         issues.append(MetadataIssue("repository-domain.json", "descriptor_mismatch"))
+    else:
+        issues.extend(_inventory_issues(root, descriptor))
     return issues
 
 
