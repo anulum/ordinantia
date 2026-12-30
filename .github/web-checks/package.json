@@ -10,8 +10,8 @@
     "pyright": "1.1.414"
   },
   "overrides": {
-    "katex": "0.19.4",
-    "markdown-it": "15.2.2",
+    "katex": "0.19.5",
+    "markdown-it": "15.3.0",
     "re2js": "2.13.1",
     "smol-toml": "1.9.1"
   }
