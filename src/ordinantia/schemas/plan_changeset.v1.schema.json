@@ -55,6 +55,7 @@
       "uniqueItems": true
     },
     "patches": {
+      "description": "A draft may hold every operation listed here. An admission and a publication accept one alone: replace, for one whole item under /items/ and its id.",
       "items": {
         "additionalProperties": false,
         "properties": {

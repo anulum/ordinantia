@@ -142,6 +142,21 @@ def test_rigor_plan_admission(tmp_path: Path) -> None:
         )
 
 
+def test_the_published_example_is_admitted(tmp_path: Path) -> None:
+    """The positive example of the schema passes the evaluation without a change to its patches."""
+    example: Record = json.loads(
+        (Path(__file__).parent / "fixtures/positive/plan_changeset.v1.json").read_bytes()
+    )
+    change: Record = {**example, "approvals": [], "pending_requests": [], _PIN: None}
+    request = _request(Pilot(tmp_path), tmp_path)
+    claim = dict(request["claim"], profile_lock_sha256=example["effective_profile_lock_sha256"])
+    request.update(change=change, claim=claim, prior=example["base_definitions"])
+    assert "envelope" in _emit(request)
+    (patch,) = change["patches"]
+    added = dict(request, change=dict(change, patches=[dict(patch, op="add")]))
+    assert _emit(added) == {"refused": "changeset.patches[0] must replace one whole item"}
+
+
 def test_rigor_requires_evaluation_and_owner(tmp_path: Path) -> None:
     """Refuse each incomplete review without returning an envelope or a key bundle."""
     request = _request(Pilot(tmp_path), tmp_path)
