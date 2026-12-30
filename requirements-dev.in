@@ -38,9 +38,9 @@ ruff==0.17.8
 twine==7.0.0
 typeguard==4.8.0
 types-defusedxml==0.7.0.20261226
-types-jsonschema==4.26.0.20261224
+types-jsonschema==4.26.0.20261230
 types-Markdown==3.11.5.20261229
-types-PyYAML==6.0.12.20261229
+types-PyYAML==6.0.12.20261230
 uv==0.14.0
 validate-pyproject==0.27
 vulture==2.16
