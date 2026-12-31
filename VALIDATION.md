@@ -410,3 +410,118 @@ The caller and independent verifier remain responsible for repository
 ownership, revision ancestry, inventory provenance, decision dates,
 generator eligibility, freshness, signer enrolment and revocation. This API
 does not provision credentials, publish files or activate a release.
+
+## Checking a task before work starts
+
+Use the source tool in `tools/wait_report` to explain why a task must wait.
+The tool compares a published graph with evidence that a trusted host has
+already collected. A report has no authority to start work, reserve a path,
+notify a peer or publish a change. The installed commands stay unchanged.
+
+### Run the examples
+
+Use the approved RIGOR checkout from
+[Standard pack interoperability](#standard-pack-interoperability). The
+comparison uses its three-valued condition evaluator at version 1.1.0.
+The tests check the module paths. They use disposable local repositories,
+in-memory test identities and a private output directory.
+
+```sh
+python -m pytest -q tests/test_wait_*.py tests/test_build_policy.py
+```
+
+Start with `test_burst_release_and_reassignment` in
+`tests/test_wait_leases.py`. The first reservation ends. A different
+requester then takes the same space. The old report remains available,
+and the next report lists the new obstacle. The tests in
+`tests/test_wait_report.py` show how to keep an independent decision
+open when another condition is already true.
+
+### Prepare the two readings
+
+The host checks the origin, scope and current authority of each input.
+It provides a separate SHA-256 digest for the reviewed plan, an approved
+snapshot with its service key and repository list, and a function that
+returns a fresh capture. Keep source paths and trusted Git verification
+receipts in the host. Never take them from a work item or a message.
+
+| Input | Fields the host must check |
+| --- | --- |
+| Plan (`waits.v1`) | Graph digest, namespace heads, policy digest, item, definition digest, epoch, phase (`build` or `land`) and waits. |
+| Wait | ID and revision, kind, subject, source, scope digest, role, author, authority, validity, target and bound expression. |
+| Capture (`capture.v1`) | Plan digest, UTC instant, clock revision, current policy, observations and decisions. Pin the exact bytes independently for each reading. |
+| Observation | Wait binding, source, position, preceding digest, observation time, validity, state and proof. Only known observations carry a value. |
+| Decision | Wait binding, issuer, role, position, receipt, observation time, validity, outcome and the receipt it replaces. Keep the full history. |
+
+`contracts.Plan.read` computes each wait binding from the plan context
+and that wait. Use `contracts.condition` for the item, scope and fact
+expression. Use UTC times ending in `Z`. An interval includes its start
+and excludes its end. A null end covers the start instant alone.
+
+The four readers apply different checks.
+
+| Kind | Required evidence |
+| --- | --- |
+| `WORK` | A declared predecessor, definition and epoch, repository, commit, tree, and signature receipt when the plan requires one. The host supplies the policy result, lease and cleanup state. |
+| `READ` | A sealed independent review for the requested commit and project. The host verifies independence and scope. The reader checks the header and the detached digest. |
+| `DATA` | An approved producer, manifest digest, complete file list, sizes and hashes. The reader checks the whole packet. |
+| `TREE` | A complete baseline and journal range for the requester. The host resolves worktree and file aliases and projects each reservation onto the requested scope. |
+
+For `WORK`, the default minimum is `done`. An early input needs the
+approved candidate digest, matching record and grant epoch. A verified
+interface can satisfy an explicit `needs_artifact` build dependency.
+Landing requires the applicable landing receipt or completed work. Implicit
+edges and conflicting requirements keep the default minimum.
+
+For `TREE`, compare a historical sequence at its own event time. To advance
+the clock without another event, cover the journal through its observed end
+and the new instant. A gap, a changed prefix or a different journal requires
+a fresh baseline. A denial or a message cannot release a reservation.
+
+The remaining kinds (`REL`, `GATE`, `TIME`, `CAP`, `PEER` and `OWNER`)
+have no automatic positive source here. Only an explicit `simulate=True`
+accepts test values for them. A peer's availability and a delegated
+selection use separate references. A simulation has its own report key.
+
+### Read and retain a result
+
+A host with the inputs above can perform a comparison as follows.
+Use a fresh reader for an independent full check.
+
+```python
+from wait_report.comparison import Reader
+
+reader = Reader()
+report = reader.compare(
+    plan_bytes,
+    plan_sha256=approved_digest,
+    publication=publication,
+    capture=read_capture,
+)
+result = report.read()
+```
+
+The two reads must agree on the clock. A contract error raises
+`ValueError`. A changed capture or a broken history prevents a checkpoint.
+Keep the last verified report when a check fails. Each result lists its
+truth value, decision, disposition, reasons, receipt digests and next known
+time boundary. Inspect `missing` for declared inputs without a wait and
+`unresolved` for waits that still need attention.
+
+An authorised withdrawal can retire an external factual requirement.
+For active waits the summary gives priority to `held`, then `blocked`,
+then `unknown`. Only a complete positive comparison reports
+`would_recheck`. The host must check current policy again before acting.
+An entirely retired set reports `retired`.
+
+On a local POSIX filesystem, give `report.save` an absolute, private
+directory owned by the caller. It writes the report and checkpoint together.
+Keep the returned digest and `result["cut"]` in independent custody.
+Use `Report.load(directory, cut, digest)` from `wait_report.archive`
+before passing a previous report to `compare`. A conflicting result for
+the same cut stops the write.
+
+With `indexed=True`, the reader can reuse one validated plan and unchanged
+condition results. It checks the plan bytes, signed graph, current evidence
+and decisions on every call. Compare the returned `payload` bytes with
+a full run on the same inputs before relying on a measurement.
